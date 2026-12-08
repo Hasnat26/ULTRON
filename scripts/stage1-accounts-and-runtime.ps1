@@ -18,8 +18,10 @@ How to run (owner only): open "Windows PowerShell" (5.1, not pwsh 7; the LocalAc
 cmdlets are a Windows PowerShell module) with "Run as administrator", then:
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\stage1-accounts-and-runtime.ps1
 
-Passwords are read with Read-Host -AsSecureString and passed straight to New-LocalUser.
-They are never written to a file, the transcript or the screen.
+Passwords are read twice each with Read-Host -AsSecureString (no echo), must match, and are
+collected before any change is made. They are passed straight to New-LocalUser and are never
+written to a file, the transcript or the screen. A separate YES is required for copying the
+third-party packages found in the source install's Lib\site-packages.
 ASSUMPTION: Start-Transcript does not record the characters typed into Read-Host -AsSecureString.
 #>
 
@@ -38,6 +40,34 @@ $Accounts   = @(
 function Write-Action([string]$Text) { Write-Host "ACTION: $Text" -ForegroundColor Cyan }
 function Write-Check([string]$Text)  { Write-Host "CHECK:  $Text" }
 function Stop-Script([string]$Text)  { throw "STOPPED: $Text" }
+
+function Read-NewPassword([string]$Account) {
+    # Asks twice, no echo. The two entries are compared in unmanaged memory, which is
+    # zeroed immediately; the plain text is never assigned to a PowerShell variable,
+    # written to a file or printed. Returns the first SecureString.
+    for ($try = 1; $try -le 3; $try++) {
+        $first  = Read-Host -AsSecureString "Password for $Account"
+        $second = Read-Host -AsSecureString "Repeat password for $Account"
+        $p1 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($first)
+        $p2 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($second)
+        try {
+            $len1 = [Runtime.InteropServices.Marshal]::ReadInt32($p1, -4)
+            $len2 = [Runtime.InteropServices.Marshal]::ReadInt32($p2, -4)
+            $same = ($len1 -eq $len2) -and ($len1 -gt 0)
+            for ($i = 0; $same -and $i -lt $len1; $i++) {
+                if ([Runtime.InteropServices.Marshal]::ReadByte($p1, $i) -ne [Runtime.InteropServices.Marshal]::ReadByte($p2, $i)) { $same = $false }
+            }
+        } finally {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p1)
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p2)
+        }
+        $second.Dispose()
+        if ($same) { return $first }
+        $first.Dispose()
+        Write-Host "The two entries do not match (or are empty). Try again ($try of 3)." -ForegroundColor Yellow
+    }
+    Stop-Script "passwords for $Account did not match three times"
+}
 
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp      = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -71,6 +101,19 @@ try {
     if ($freeMB -lt ($needMB + 1024)) { Stop-Script "D: has $freeMB MB free; need $needMB MB plus 1 GB margin" }
     Write-Check "space: need about $needMB MB, D: has $freeMB MB free"
 
+    # --- Third-party packages in the source install (separate confirmation) -----
+    $sp = Join-Path $Source 'Lib\site-packages'
+    Write-Host ''
+    Write-Host "Contents of $sp that will be copied into BOTH runtimes:"
+    Write-Host '  Directories:'
+    Get-ChildItem $sp -Directory -Force | Where-Object { $_.Name -notlike '*.dist-info' } | Sort-Object Name | ForEach-Object { Write-Host "    $($_.Name)" }
+    Write-Host '  *.dist-info (installed distributions):'
+    Get-ChildItem $sp -Directory -Force -Filter '*.dist-info' | Sort-Object Name | ForEach-Object { Write-Host "    $($_.Name)" }
+    Write-Host 'NOTE: in the copies, run pip only as "python -m pip". The Scripts\*.exe launchers (pip.exe etc.)'
+    Write-Host '      were built for the original install path and may point back to it (ASSUMPTION).'
+    $answerSp = Read-Host 'Type YES (capitals) to copy these packages into both runtimes, anything else to stop'
+    if ($answerSp -cne 'YES') { Stop-Script 'site-packages copy not confirmed; no changes made' }
+
     # --- Plan and confirmation --------------------------------------------------
     Write-Host ''
     Write-Host 'This script will:'
@@ -84,9 +127,14 @@ try {
     $answer = Read-Host 'Type YES (capitals) to continue, anything else to stop'
     if ($answer -cne 'YES') { Stop-Script 'not confirmed; no changes made' }
 
+    # --- Passwords (collected before any change) ---------------------------------
+    $passwords = @{}
+    foreach ($a in $Accounts) { $passwords[$a.Name] = Read-NewPassword $a.Name }
+
     # --- Changes ----------------------------------------------------------------
     foreach ($a in $Accounts) {
-        $pw = Read-Host -AsSecureString "Password for $($a.Name)"
+        $pw = $passwords[$a.Name]
+        $passwords.Remove($a.Name)
         Write-Action "New-LocalUser -Name $($a.Name) -Description '$($a.Description)' -PasswordNeverExpires -AccountNeverExpires -Password <hidden>"
         New-LocalUser -Name $a.Name -Description $a.Description -Password $pw -PasswordNeverExpires -AccountNeverExpires | Out-Null
         $pw.Dispose()
