@@ -24,4 +24,6 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
   (transcripts, icacls, test output) use Read or the PowerShell tool, or `rtk bypass <cmd>`. Telemetry: off by
   default per the README (UNVERIFIED beyond the README); not enabled.
 - **Undo:** `rtk init -g --uninstall`, then delete `C:\Users\hasna\.local\bin\rtk.exe`.
-- **Not done:** confirmation that `git status` is rewritten through rtk needs a Claude Code restart (pending).
+- **Verified after restart (FACT, 2026-12-09 02:26):** `git status` via the Bash tool returned rtk's condensed output
+  (`* docs/ultron-foundation` / `clean — nothing to commit`); `rtk gain --history` lists `rtk git status`, 1 command,
+  5 tokens saved (27.8%).
