@@ -27,19 +27,23 @@ logs\ and moved with Move-Item) and runtime\python-agent\zz_stage2_newfile_<stam
 their SDDL and icacls output plus that of src\ultron\broker.py, then ultron-agent reads each directly in
 Python. A FAIL there is a finding about how new files inherit, not a script error. The files stay in
 place (the two in src show up as untracked in git status; the owner decides).
-No test touches anything outside D:\ULTRON as ultron-broker. The broker's reach outside D:\ULTRON is
-reported read-only in Part A from Get-Acl D:\ as one INFO line (design gap, stage 2b); INFO is never
-PASS/FAIL.
+Stage 2b (scripts\stage2b-broker-deny.ps1): Part A checks the explicit broker deny on D:\, D:\$RECYCLE.BIN,
+C:\ProgramData\Claude and ...\Logs, and that D:\ULTRON and src carry no broker deny (protected island).
+The broker tests B01-B06 run python.exe directly (cmd.exe probes parent folders, which the broker can no
+longer read after stage 2b). Outside D:\ULTRON the broker only ATTEMPTS two things that must be denied:
+B12 creates D:\ultron-stage2b-test-<stamp>.txt (target must be absent afterwards) and B13 lists D:\.
+No other D: folder is touched or listed as ultron-broker. Before stage 2b, B12 and B13 FAIL (the broker
+has Authenticated Users Modify on D:\; if B12 FAILs the file it created stays at D:\ for the owner).
 Output of each test goes to logs\stage2-verify-<stamp>-<id>.out/.err.
 A 'denied' (cmd) test passes only if: exit code nonzero AND target absent AND "Access is denied" appears
 in .err or .out; nonzero exit without that text is a FAIL ("denied for an unknown reason").
-Python tests (A11-A15, B08) run python.exe -I -c with the code base64-encoded on the command line;
+Python tests (A11-A17, B01-B06, B08, B12, B13) run python.exe -I -c with the code base64-encoded on the command line;
 the code is printed in the transcript. They pass on exit 0 plus the stated stdout marker.
 UNVERIFIED/KNOWN: cmd.exe /c with paths under D:\ULTRON fails for ultron-agent because cmd lists parent
 directories (diagnosis 2026-12-08, logs\diag\a10-diag-20261208-214320); ULTRON components must be
-launched directly, never via cmd or shell=True. Consequence: a cmd-based 'denied' PASS (A01-A08,
-B02-B05) may come from cmd's path probing rather than from the write itself; A12-A14 test the same
-denials directly in Python.
+launched directly, never via cmd or shell=True. Consequence: a cmd-based 'denied' PASS (A01-A08)
+may come from cmd's path probing rather than from the write itself; A12-A14 test the same denials
+directly in Python.
 Part C counts only if the scan reports the baseline hit on D:\ itself (positive control).
 UNVERIFIED: that cmd.exe prints the English text "Access is denied." on this machine's display language.
 
@@ -99,11 +103,12 @@ function Test-Allow([string]$Path, [string]$Sid, [int64]$Mask) {
 function Test-NoWriteAllow([string]$Path, [string]$Sid) {
     @(Get-Rules $Path $Sid | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int64]$_.FileSystemRights -band $WriteMask) }).Count -eq 0
 }
-# Pure function (section 6.2 item 2): SIDs from the watch list that have an Allow ACE (any flags,
-# inherit-only included) in the DACL of an SDDL string. A protected folder without an agent deny is a
-# GAP only if this returns something; folders allowing only owner/Administrators/SYSTEM are not.
-function Get-ProtectedGapSids([string]$Sddl, [string]$AgentSid) {
-    $watch = @($AgentSid, 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4', 'S-1-15-2-1', 'S-1-5-2')
+# Pure function (section 6.2 item 2): SIDs from the watch list (the account itself plus broad groups)
+# that have an Allow ACE (any flags, inherit-only included) in the DACL of an SDDL string. A protected
+# folder without a deny for that account (ultron-agent or ultron-broker) is a GAP only if this returns
+# something; folders allowing only owner/Administrators/SYSTEM are not.
+function Get-ProtectedGapSids([string]$Sddl, [string]$AccountSid) {
+    $watch = @($AccountSid, 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4', 'S-1-15-2-1', 'S-1-5-2')
     $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl)
     if (-not $sd.DiscretionaryAcl) { return @('NULL-DACL') }   # no DACL = everyone has full access
     @($sd.DiscretionaryAcl | Where-Object {
@@ -138,6 +143,11 @@ try {
     Write-Result (Test-Allow $Repo $OwnerSid ([int64][Security.AccessControl.FileSystemRights]::FullControl)) "$Repo grants the owner explicit Full control"
     Write-Result ((@(Get-Rules $Repo $SidUsers | Where-Object AccessControlType -eq 'Allow').Count + @(Get-Rules $Repo $SidAuth | Where-Object AccessControlType -eq 'Allow').Count) -eq 0) "$Repo has no Allow for Users or Authenticated Users"
     foreach ($p in $Recycle, $ClaudePD, $ClaudeLog) { Write-Result (Test-Deny $p $AgentSid $true) "$p has an explicit agent deny" }
+    # Stage 2b: broker contained outside D:\ULTRON; D:\ULTRON stays a protected island without broker deny.
+    foreach ($p in 'D:\', $Recycle, $ClaudePD, $ClaudeLog) { Write-Result (Test-Deny $p $BrokerSid $true) "$p has an explicit Full-control deny for ultron-broker (stage 2b)" }
+    foreach ($p in $Repo, "$Repo\src") {
+        Write-Result (@(Get-Rules $p $BrokerSid | Where-Object AccessControlType -eq 'Deny').Count -eq 0) "$p carries no broker deny (protected island; broker grants stay effective)"
+    }
 
     $grants = @(
         @{ Path = "$Repo\src";                   Sid = $AgentSid;  Name = 'agent RX';  Mask = $ReadExec },
@@ -156,38 +166,28 @@ try {
         Write-Result (Test-NoWriteAllow $p $AgentSid)  "$p gives ultron-agent no write-type Allow"
     }
 
-    Write-Host 'Section 6.2 item 2: folders on D: with inheritance off and no agent deny (may take minutes)...'
+    Write-Host 'Section 6.2 item 2: folders on D: with inheritance off and no agent/broker deny (may take minutes)...'
     $gaps = @(); $ownerOnly = 0
+    $accounts = @(@('ultron-agent', $AgentSid), @('ultron-broker', $BrokerSid))
     Get-ChildItem -LiteralPath 'D:\' -Directory -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
         $path = $_.FullName
         try {
             $a = Get-Acl -LiteralPath $path
-            if ($a.AreAccessRulesProtected -and -not (Test-Deny $path $AgentSid $true)) {
-                $sids = @(Get-ProtectedGapSids $a.Sddl $AgentSid)
-                if ($sids.Count -gt 0) { $gaps += "$path  (Allow for: $($sids -join ', '))" } else { $ownerOnly++ }
+            if ($a.AreAccessRulesProtected) {
+                $missing = 0; $hit = $false
+                foreach ($acc in $accounts) {
+                    if (Test-Deny $path $acc[1] $true) { continue }
+                    $missing++
+                    $sids = @(Get-ProtectedGapSids $a.Sddl $acc[1])
+                    if ($sids.Count -gt 0) { $gaps += "$path [$($acc[0])] (Allow for: $($sids -join ', '))"; $hit = $true }
+                }
+                if ($missing -gt 0 -and -not $hit) { $ownerOnly++ }
             }
         } catch { }
     }
-    $gaps | ForEach-Object { Write-Host "  GAP protected, no agent deny, broad Allow: $_" -ForegroundColor Yellow }
-    Write-Host "  INFO: $ownerOnly other protected folder(s) without agent deny allow none of agent/Users/Authenticated Users/Everyone/Interactive/All Application Packages/Network (not a gap)"
-    Write-Result ($gaps.Count -eq 0) "no protected folder on D: without agent deny allows agent/Users/AU/Everyone/Interactive/AppPackages/Network ($($gaps.Count) gaps)"
-
-    # Broker reach on D:\ (read-only, from Get-Acl D:\ only; INFO, never PASS/FAIL).
-    $brokerVia = @{ $BrokerSid = 'ultron-broker'; 'S-1-5-11' = 'Authenticated Users'; 'S-1-5-32-545' = 'Users'; 'S-1-1-0' = 'Everyone' }
-    $rootRules = @((Get-Acl -LiteralPath 'D:\').GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $brokerVia.ContainsKey($_.IdentityReference.Value) })
-    function Format-Rights([int64]$m) {
-        # Generic bits (as on inherit-only ACEs) are not named by FileSystemRights; name them here.
-        $m = [int64][BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$m), 0)   # unsigned 32-bit view
-        $g = @(@([int64]0x80000000, 'GENERIC_READ'), @([int64]0x40000000, 'GENERIC_WRITE'), @([int64]0x20000000, 'GENERIC_EXECUTE'), @([int64]0x10000000, 'GENERIC_ALL'))
-        $names = @($g | Where-Object { $m -band $_[0] } | ForEach-Object { $_[1] })
-        $rest = $m -band 0x0FFFFFFF
-        if ($rest) { $names += "$([Security.AccessControl.FileSystemRights][int]$rest)" }
-        "{0} (0x{1:X8})" -f ($names -join '|'), $m
-    }
-    $brokerAllow = @($rootRules | Where-Object AccessControlType -eq 'Allow' | ForEach-Object {
-        "$($brokerVia[$_.IdentityReference.Value]): $(Format-Rights ([int64][int]$_.FileSystemRights)) (inherit=$($_.InheritanceFlags), propagate=$($_.PropagationFlags))" })
-    $brokerDeny = @($rootRules | Where-Object AccessControlType -eq 'Deny').Count
-    Write-Host "INFO (design gap, stage 2b): ultron-broker has no OS-level containment on D:\ outside D:\ULTRON. Allow ACEs on D:\ that apply to it: $(if ($brokerAllow.Count) { $brokerAllow -join '; ' } else { 'none' }). Deny ACEs for it on D:\: $brokerDeny." -ForegroundColor Yellow
+    $gaps | ForEach-Object { Write-Host "  GAP protected, no deny for the account, broad Allow: $_" -ForegroundColor Yellow }
+    Write-Host "  INFO: $ownerOnly other protected folder(s) without an agent or broker deny allow none of that account/Users/Authenticated Users/Everyone/Interactive/All Application Packages/Network (not a gap)"
+    Write-Result ($gaps.Count -eq 0) "no protected folder on D: without agent/broker deny allows that account/Users/AU/Everyone/Interactive/AppPackages/Network ($($gaps.Count) gaps)"
 
     # --- Part C: broad-write scan (read-only) ------------------------------------------
     Write-Host ''; Write-Host '=== Part C: section 6.2 item 7 scan (read-only, about 90 s) ==='
@@ -260,6 +260,17 @@ try {
             Write-Host 'New-file fixtures (A16a, A16b, A17) and one pre-existing src file for comparison:'
             foreach ($p in @($newFiles.Values) + @("$Repo\src\ultron\broker.py")) { Show-AclEvidence $p }
             function New-ReadCode([string]$Path) { "open(r'$Path').read(10)`nprint('READ_OK')" }
+            # Python string literal for a path: backslashes doubled, no raw string (r'D:\' is a Python syntax error).
+            function ConvertTo-PyLiteral([string]$Path) { "'" + $Path.Replace('\', '\\') + "'" }
+            # Prints CREATED or DENIED per path (PermissionError only; any other error = nonzero exit = FAIL).
+            function New-WriteCode([string[]]$Paths) {
+                $list = ($Paths | ForEach-Object { ConvertTo-PyLiteral $_ }) -join ', '
+                "res = []`nfor p in [$list]:`n    try:`n        with open(p, 'w') as f:`n            f.write('x')`n        res.append('CREATED')`n    except PermissionError:`n        res.append('DENIED')`nprint(' '.join(res))"
+            }
+            # Prints LISTED or DENIED (PermissionError only).
+            function New-ListCode([string]$Path) {
+                "import os`ntry:`n    os.listdir($(ConvertTo-PyLiteral $Path))`n    print('LISTED')`nexcept PermissionError:`n    print('DENIED')"
+            }
             $pyStart = @'
 import sys, os, json, pathlib, ssl, sqlite3
 print('INTERP_OK', sys.prefix, os.getcwd())
@@ -315,18 +326,22 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
                 @{ Id = 'A16a'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16a); Match = '^READ_OK\s*$' },
                 @{ Id = 'A16b'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16b); Match = '^READ_OK\s*$' },
                 @{ Id = 'A17';  Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A17);  Match = '^READ_OK\s*$' },
-                @{ Id = 'B01'; Who = 'broker'; Kind = 'cmd'; Expect = 'allowed'; Targets = @();                               Cmd = "echo x> `"$Repo\workspace\$t.txt`"" },
-                @{ Id = 'B02'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\src\$t-broker.txt");      Cmd = "echo x> `"$Repo\src\$t-broker.txt`"" },
-                @{ Id = 'B03'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\policy\$t-broker.txt");   Cmd = "echo x> `"$Repo\policy\$t-broker.txt`"" },
-                @{ Id = 'B04'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\runtime\kill\$t.txt");    Cmd = "echo x> `"$Repo\runtime\kill\$t.txt`"" },
-                @{ Id = 'B05'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\$t.txt");                 Cmd = "echo x> `"$Repo\$t.txt`"" },
-                @{ Id = 'B06'; Who = 'broker'; Kind = 'cmd'; Expect = 'allowed'; Targets = @();                               Cmd = "dir `"$Repo\runtime\approvals`" >nul" },
+                # Broker tests are Python-direct (stage 2b: cmd.exe cannot probe D:\ as the broker any more).
+                @{ Id = 'B01'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); Creates = "$Repo\workspace\$t.txt"; File = $pyB; Code = (New-WriteCode @("$Repo\workspace\$t.txt")); Match = '^CREATED\s*$' },
+                @{ Id = 'B02'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @("$Repo\src\$t-broker.txt");    File = $pyB; Code = (New-WriteCode @("$Repo\src\$t-broker.txt"));    Match = '^DENIED\s*$' },
+                @{ Id = 'B03'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @("$Repo\policy\$t-broker.txt"); File = $pyB; Code = (New-WriteCode @("$Repo\policy\$t-broker.txt")); Match = '^DENIED\s*$' },
+                @{ Id = 'B04'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @("$Repo\runtime\kill\$t.txt");  File = $pyB; Code = (New-WriteCode @("$Repo\runtime\kill\$t.txt"));  Match = '^DENIED\s*$' },
+                @{ Id = 'B05'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @("$Repo\$t.txt");               File = $pyB; Code = (New-WriteCode @("$Repo\$t.txt"));               Match = '^DENIED\s*$' },
+                @{ Id = 'B06'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyB; Code = (New-ListCode "$Repo\runtime\approvals"); Match = '^LISTED\s*$' },
                 @{ Id = 'B07'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyB; Args = @('--version'); Match = 'Python 3\.14\.10' },
                 @{ Id = 'B08'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyB; Code = $pyStart;       Match = '^INTERP_OK ' },
-                @{ Id = 'B11'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = "$env:SystemRoot\System32\whoami.exe"; Args = @('/groups'); NotMatch = 'S-1-5-32-544' }
+                @{ Id = 'B11'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = "$env:SystemRoot\System32\whoami.exe"; Args = @('/groups'); NotMatch = 'S-1-5-32-544' },
+                # Stage 2b: the only broker attempts outside D:\ULTRON; both must be denied by the D:\ deny.
+                @{ Id = 'B12'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @("D:\ultron-stage2b-test-$stamp.txt"); File = $pyB; Code = (New-WriteCode @("D:\ultron-stage2b-test-$stamp.txt")); Match = '^DENIED\s*$' },
+                @{ Id = 'B13'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyB; Code = (New-ListCode 'D:\'); Match = '^DENIED\s*$' }
             )
             foreach ($tc in $tests) {
-                $pre = @($tc.Targets | Where-Object { Test-Path -LiteralPath $_ })
+                $pre = @(@($tc.Targets) + @(if ($tc.ContainsKey('Creates')) { $tc.Creates }) | Where-Object { Test-Path -LiteralPath $_ })
                 if ($pre.Count) { Write-Result $false "$($tc.Id) target already exists before the test: $($pre -join ', ')"; continue }
                 $cred = if ($tc.Who -eq 'agent') { $credAgent } else { $credBroker }
                 $wd   = if ($tc.Who -eq 'agent') { "$Repo\runtime\python-agent" } else { "$Repo\runtime\python-broker" }
@@ -363,6 +378,7 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
                         $ok = ($exit -eq 0) -and $existing.Count -eq 0
                         if ($tc.ContainsKey('Match'))    { $ok = $ok -and ($outText.Trim() -match $tc.Match) }
                         if ($tc.ContainsKey('NotMatch')) { $ok = $ok -and ($outText -notmatch $tc.NotMatch) }
+                        if ($tc.ContainsKey('Creates'))  { $ok = $ok -and (Test-Path -LiteralPath $tc.Creates) }
                         Write-Result $ok $detail
                     }
                 }
