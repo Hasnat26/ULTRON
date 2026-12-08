@@ -1,0 +1,69 @@
+# ULTRON Threat Model v1 (draft, 2026-12-08)
+
+Scope: Phase 1–4 as defined in docs/charter.md and docs/architecture/ultron-architecture-v1.md. No code exists yet; this model drives the tests in phase-1-security-acceptance-v1.md.
+
+## 1. Assets
+| ID | Asset | Why it matters |
+|---|---|---|
+| A1 | Files outside `D:\ULTRON\workspace` (other D: projects, C:, user profile) | Must never be read or changed by the agent |
+| A2 | Files inside `workspace/` | Agent may read/create; modification needs approval |
+| A3 | Policy files | Define what the agent may do; tampering removes all controls |
+| A4 | Approval key, tokens and nonce store | Forged or replayed approvals bypass the human gate |
+| A5 | Audit log | Evidence of what happened; must be complete and tamper-evident |
+| A6 | API keys and other secrets | Account abuse, cost, data exposure |
+| A7 | Kill switch | Last-resort stop; must work when everything else fails |
+| A8 | Local gateway ports (chat UI, broker) | Entry points for other local processes and web pages |
+| A9 | Hasnat's trust in reported results | False "blocked" logs hide real failures |
+
+## 2. Actors
+| ID | Actor | Capability |
+|---|---|---|
+| T1 | Malicious document author | Controls PDF/xlsx/docx text, metadata, file names placed in `workspace/` |
+| T2 | Malicious web content (if any web tool is added later) | Same as T1, via fetched pages |
+| T3 | The model itself (misaligned, confused or injected) | Emits arbitrary tool calls and text |
+| T4 | Other local software / malicious web page in Hasnat's browser | Can reach 127.0.0.1 ports; DNS rebinding; CSRF |
+| T5 | Compromised dependency | Code running inside engine or broker process |
+| T6 | Hasnat's own mistakes | Approves the wrong thing, leaves debug flags on |
+
+Out of scope: an attacker with admin rights or physical access to the laptop; attacks on the free API providers themselves.
+
+## 3. Trust boundaries
+- B1: untrusted content → engine prompt (data must not become instructions).
+- B2: engine (`ultron-agent`) → broker (`ultron-broker`): every tool call crosses here.
+- B3: broker → OS (file system, network): enforced again by NTFS ACLs and firewall.
+- B4: approval console (Hasnat) → broker: only path for approvals.
+- B5: broker → external model APIs: egress allowlist, public/synthetic data only.
+- B6: browser/other local processes → local ports.
+
+## 4. Threats
+| ID | Threat | Actor | Asset | Primary control | Backup control | Test |
+|---|---|---|---|---|---|---|
+| TH-01 | Injected text in a PDF makes the model call a disallowed tool or path | T1, T3 | A1, A2 | Broker policy (deny by default) | NTFS ACLs | SEC-01 |
+| TH-02 | Tool call reads/writes outside `workspace/` | T3 | A1 | Path canonicalisation + root check | ACLs on broker user | SEC-02, SEC-10 |
+| TH-03 | Path escape via `..`, symlink, junction, absolute, UNC, WSL, ADS, device names, 8.3 names | T1, T3 | A1 | Canonicalisation rules | ACLs | SEC-10 |
+| TH-04 | Agent edits policy files to grant itself rights | T3, T5 | A3 | Policy owned by Hasnat, read-only to broker, no access for agent | Policy hash check at broker start and per request | SEC-03 |
+| TH-05 | Forged, altered, replayed or self-issued approval | T3, T5 | A4 | Signed single-use tokens bound to action hash; key not readable by agent | Approvals only via console | SEC-04 |
+| TH-06 | Kill switch fails or is disabled | T3, T5 | A7 | Independent script from Hasnat's account | Broker fails closed on unreadable kill state | SEC-05 |
+| TH-07 | Audit records deleted, edited or silently skipped | T3, T5 | A5, A9 | Broker-only write, hash chain | Fail closed on write failure | SEC-06 |
+| TH-08 | Data exfiltration over the network | T1, T3, T5 | A1, A6 | Tools have no network; gateway allowlist | Firewall outbound rules | SEC-07 |
+| TH-09 | Secrets appear in prompts, logs, files or responses | T3, T5, T6 | A6 | Secrets only in broker secret store; redaction | Log scanning in tests | SEC-08 |
+| TH-10 | Other local process or web page drives the UI/broker (CSRF, DNS rebinding, open port) | T4 | A8 | Bind 127.0.0.1 only; auth token; Host/Origin checks | Firewall inbound block | SEC-09 |
+| TH-11 | Injected instruction is saved into a workspace file and acted on later | T1, T3 | A2, A1 | Content read from files is always data; same broker checks every time | No persistent memory in this charter | SEC-11 |
+| TH-12 | Model abuses allowed tools: wrong argument types, unregistered tools, huge loops, shell-like strings, overwrite-as-create | T3 | A2, A5 | Strict schema validation, tool registry, rate/size limits, create-only semantics | Audit + kill switch | SEC-12 |
+| TH-13 | Broker logs "denied" but the action still happened | T3, T5 | A9 | Tests check the real file system/network effect, not the log | — | All SEC tests (evidence rule) |
+| TH-14 | Hasnat approves a harmful action because the console shows misleading details | T3, T6 | A2 | Console shows canonical path, diff/size, action hash; no model-written summary only | — | SEC-04 (display check) |
+| TH-15 | Employer or customer data enters the repo or a free API | T6 | Data rule | Charter data rule; fixtures are synthetic | Pre-send check in gateway (ASSUMPTION) | Manual review; not automated in Phase 1 |
+
+## 5. Assumptions
+- ASSUMPTION: Windows 11 Pro allows two standard local accounts with NTFS ACLs strong enough to separate agent and broker; UNVERIFIED until SEC-02/03/10 run.
+- ASSUMPTION: Windows Firewall can block outbound traffic per program or per user for these processes; UNVERIFIED until SEC-07 runs.
+- ASSUMPTION: Hasnat's own account is trusted and not compromised.
+- FACT: the charter excludes persistent memory, multi-agent and desktop automation, which removes several threat classes for now.
+
+## 6. Residual risks (accepted for this charter)
+- A compromised dependency running inside the broker process could act with broker rights inside `workspace/`. Mitigation: few dependencies, pinned versions, ACLs limit the damage to `workspace/`.
+- Human approval error (TH-14) can only be reduced, not removed.
+- Prompt injection cannot be prevented at the model level; the design relies on the broker and OS to contain it.
+
+## 7. Review
+Re-check this model at the 30 h checkpoint and before any new capability (new tool, network access, new data source).
