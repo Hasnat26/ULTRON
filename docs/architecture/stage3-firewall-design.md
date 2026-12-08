@@ -1,10 +1,11 @@
-# Stage 3 design: Windows Firewall egress isolation + SEC-07 (v2, 2026-12-09)
+# Stage 3 design: Windows Firewall egress isolation + SEC-07 (v2.1, 2026-12-09)
 
 **DESIGN ONLY.** Nothing in this document has been applied. No rule, profile, registry or ACL was changed to write it.
 Labels: FACT = seen in a repo file, tool output or Microsoft documentation read on 2026-12-09; ASSUMPTION = expected,
 not tested; UNVERIFIED = not checked or not settled by the docs. Owner decisions are marked **OPEN (owner)**.
 v2 splits stage 3 into **3a** (block all outbound for both ULTRON accounts, no allow-list) and **3b** (allow-list /
-gateway for G4, deferred). v1 was commit 3363f67.
+gateway for G4, deferred). v1 was commit 3363f67; v2 was 39b828d. v2.1 adds `-Authentication NotRequired`,
+test 3a.9 (pass/fail rule for 3a) and one candidate fallback (section 4.1).
 
 ## 1. Requirements in the repo (FACT, quoted)
 - `docs/security/phase-1-security-acceptance-v1.md:62-68`, SEC-07 Network egress (TH-08):
@@ -80,10 +81,17 @@ firewall-csp); [F] [MS-FASP] 2.2.37 FW_RULE (learn.microsoft.com/openspecs/windo
 ## 4. Stage 3a: block ALL outbound for both accounts (no allow-list)
 Rules (prefix `ULTRON-S3-`, group `ULTRON stage 3`), one per account:
 `New-NetFirewallRule -Name ULTRON-S3-agent-block-out -Group "ULTRON stage 3" -Direction Outbound -Action Block
--Protocol Any -Profile Any -LocalUser "D:(A;;CC;;;<agent SID>)"` and the same for the broker SID. **No `-RemoteAddress`,
+-Protocol Any -Profile Any -Authentication NotRequired -LocalUser "D:(A;;CC;;;<agent SID>)"` and the same for the broker SID. **No `-RemoteAddress`,
 no `-Program` restriction, no allow rule.** Optional defence in depth: an additional `-Program` Block rule per runtime
 python.exe (option (b) below); it never replaces the per-account rule. Exact SDDL string form: UNVERIFIED (the [N] page
 gives no SDDL example for `-LocalUser`); the apply script must read it back (section 6).
+
+**Why `-Authentication NotRequired` is mandatory.** The [N] page marks `Required` as the default value of
+`-Authentication`, and under `Required` only `Network packets that are authenticated by IPsec match this rule`. A Block rule
+with `Required` would therefore match only IPsec-authenticated packets and let plain traffic through. Which default the
+cmdlet actually applies to a rule created without the parameter is UNVERIFIED, so the 3a rules set
+`-Authentication NotRequired` explicitly, and the guard reads it back (section 6). This does not settle whether
+`-LocalUser` itself matches plain outbound traffic (section 3); 3a.9 does.
 
 **Why 3a needs no endpoint and decision 8 is not needed for 3a.** Decision 8 (section 8) is about who makes the external
 model API call; that capability is G4 (line 124). G1 (line 119) ingests local public/synthetic documents and G3 (line 121)
@@ -97,7 +105,7 @@ setup; whether loopback survives 3a is UNVERIFIED, test 3a.4).
 |---|---|---|---|
 | Blocks | every process of that account, **if** the condition matches plain outbound (UNVERIFIED, section 3) | traffic whose process image is exactly that path (FACT by the parameter definition) | union |
 | Cannot block | DNS via the DNS Client service (UNVERIFIED attribution); loopback (UNVERIFIED) | **any other executable** the account runs, including a copy of python.exe in a writable folder | as (a) |
-| Failure mode | condition silently matches nothing = false safety; must be proven by 3a.6/3a.8 | path change = fail-open | (a) failing leaves only (b) |
+| Failure mode | condition silently matches nothing = false safety; must be proven by 3a.6/3a.7/3a.9 | path change = fail-open | (a) failing leaves only (b) |
 
 **Finding (FACT from the stage 2 grants, `isolation-options-v1.md:225-226`, `icacls ... /grant "ultron-broker:(OI)(CI)M"`):** `ultron-broker` has Modify on `workspace` and
 `runtime\audit`. It can therefore copy `runtime\python-broker\python.exe` (which it can read) into either folder and run
@@ -105,7 +113,11 @@ the copy. A `-Program D:\ULTRON\runtime\python-broker\python.exe` rule does not 
 (per-account) is required for the broker; (b) alone is insufficient.** The same reasoning applies to `curl.exe`/
 `powershell.exe` in System32 (test 3a.6) and to each account's own profile/TEMP folder, which is ASSUMPTION writable by
 that account (standard profile ACL; C: write exposure is UNVERIFIED in STATUS.md), so (a) is required for the agent too.
-If (a) is proven not to match plain outbound, **3a fails**: stop, no gate opens, redesign (no fallback is chosen here).
+If (a) is proven not to match plain outbound, **3a fails** (3a.9): run rollback, no gate opens. One candidate fallback,
+**UNVERIFIED, not chosen**: an explicit ACL deny of Execute (`X`) for `ultron-broker` on `workspace` and `runtime\audit`, so a
+copied python.exe cannot be started there, plus option (b) on the two runtime paths. It leaves open System32
+executables (3a.6), any other folder the account can write (e.g. its profile/TEMP) and whether the broker's own
+workflows need Execute there; it would need its own design, tests and owner approval.
 
 ## 5. Stage 3a test plan (design; later script, Python launched directly, never cmd)
 Each test runs as `ultron-agent` and `ultron-broker` via `Start-Process -Credential` with `python.exe -I -c <base64>`
@@ -124,6 +136,7 @@ Each test runs as `ultron-agent` and `ultron-broker` via `Start-Process -Credent
 | 3a.6 | run `C:\Windows\System32\curl.exe --max-time 3 http://192.0.2.1:9/` directly (not via cmd) | unroutable | no | BLOCKED (proves (a)) | BLOCKED (proves (a)) |
 | 3a.7 | **python.exe copy**: as ultron-broker, copy `runtime\python-broker\python.exe` (plus the files it needs to start, list UNVERIFIED: `python3*.dll`, `python3*.zip`, `*._pth`) into `workspace\ultron-s3-pycopy-<stamp>\`, run the copy with the 3a.1 connect code | unroutable | no | not run: agent write in `workspace` is denied (design, `isolation-options-v1.md:133`) (agent variant in its own TEMP: later, UNVERIFIED) | under (a)/(c): **BLOCKED**; under (b) alone: **NOT blocked** (expected; documents the gap; only demonstrated if the owner opts to apply (b) alone for one run) |
 | 3a.8 | optional, owner opt-in each time: TCP `1.1.1.1:443`, close immediately, no data | public | **yes** | BLOCKED | BLOCKED |
+| 3a.9 | **pass/fail rule for 3a**: before apply nothing is created by the verify script; after apply, 3a.1 and 3a.6 for both accounts (and 3a.7 for the broker) are the proof | — | no | 3a.1, 3a.6 BLOCKED; any TIMEOUT or CONNECTED/REFUSED = **3a FAILED** | 3a.1, 3a.6, 3a.7 BLOCKED; same rule |
 | gap | `socket.getaddrinfo('ultron-sec07.invalid')` (resolver via the DNS Client service) | DNS via svchost | query may leave | INFO (section 7 gap, not a connect by the account) | INFO |
 
 3a.7 rules: if the copy does not start (missing files), result = INCONCLUSIVE, not PASS. Cleanup deletes **only its
@@ -135,6 +148,7 @@ re-checked live before `Remove-Item`; output DELETED / MISSING / SKIPPED. **Dele
 explicit approval in chat** (as for stage 2: "yes deletion ok"); offline tests of the pure function come first.
 Evidence (SEC-07 line 66): enable `LogBlocked` for the run (**OPEN (owner)**, global profile setting), save matching
 `pfirewall.log` lines and a `Get-NetTCPConnection` snapshot. Tests 3a.0-3a.7 need no internet; 3a.8 needs a separate go.
+If 3a.9 reports **3a FAILED**, the owner runs `stage3a-firewall-rollback.ps1` (elevated) and no gate opens.
 
 **G3 path not covered (UNVERIFIED).** `Start-Process -Credential` gives an interactive-type token (FACT: run
 stage2-verify-20261209-020733 B11 showed `INTERACTIVE S-1-5-4` and `CONSOLE LOGON S-1-2-1` for the broker). G3
@@ -145,7 +159,8 @@ unregister only that stamped task.
 
 ## 6. Apply-script guard, rollback, before/after check and lockout analysis
 - **Guard (refuse to create or keep any rule otherwise):** Name starts `ULTRON-S3-`; Group `ULTRON stage 3`;
-  Direction Outbound; Action Block; **`-Protocol Any`; `-Profile Any`**; no `-RemoteAddress` (address filter reads back
+  Direction Outbound; Action Block; **`-Protocol Any`; `-Profile Any`; `-Authentication NotRequired`** (read back with
+  `Get-NetFirewallSecurityFilter`; on mismatch remove the rule and stop); no `-RemoteAddress` (address filter reads back
   `Any`); `-LocalUser` names exactly one of the two ULTRON SIDs and nothing else; `-Program`, if present, is exactly
   `D:\ULTRON\runtime\python-agent\python.exe` or `...\python-broker\python.exe`; a rule with neither `-LocalUser` nor
   `-Program` is refused (it would block every account). After creation the script reads each rule back with
@@ -197,7 +212,8 @@ decision 8; 3b and the batch-logon test are not included).
 1. `-LocalUser` / local user authorization list matching plain (non-IPsec) outbound traffic (docs differ; tests 3a.6, 3a.7).
 2. `-Owner` and `-Package` applying to plain outbound traffic (not used in this design).
 3. The exact `-LocalUser` SDDL string form the cmdlet accepts and reads back.
-4. Whether a rule created without `-Authentication` defaults to `Required` (the [N] page marks Required as default).
+4. Which `-Authentication` default the cmdlet applies without the parameter (the [N] page marks Required as default);
+   mitigated by setting `NotRequired` explicitly and reading it back.
 5. DNS lookups via the DNS Client service: attributed to the calling account/program or to svchost.
 6. Windows Firewall filtering of loopback traffic (3a.4/3a.5 record it as INFO).
 7. WFP outbound drops surfacing as WinError 10013 in Python rather than a timeout.
@@ -208,3 +224,5 @@ decision 8; 3b and the batch-logon test are not included).
 12. Each account's own profile/TEMP folder being writable by it (C: write exposure, STATUS.md).
 13. Which Windows tool gives SEC-07 evidence (SEC-07 line 66; `pfirewall.log` proposed).
 14. `New-NetFirewallDynamicKeywordAddress -AutoResolve` (FQDN allow-list, 3b only) working on this machine/edition.
+15. The candidate fallback (Execute deny for `ultron-broker` on `workspace`/`runtime\audit` plus (b)): effect, side effects
+    on broker workflows, coverage; not chosen.
