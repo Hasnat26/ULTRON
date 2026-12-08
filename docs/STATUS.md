@@ -27,15 +27,15 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
   or the PowerShell tool, or `rtk bypass <cmd>` (CLAUDE.md working rule). Before /clear run /handoff.
 
 ## Current state (FACT unless marked)
-- Isolation design: Option A, two local accounts `ultron-agent` (SID ...-1002) and `ultron-broker` (...-1003), NTFS ACLs.
-  Details and run history: `docs/architecture/isolation-options-v1.md` sections 6.7-6.13.
+- Isolation: Option A, `ultron-agent` (SID ...-1002), `ultron-broker` (...-1003), NTFS ACLs; history in isolation doc 6.7-6.13.
 - Stage 0 (read-only scans): done. Stage 1 (accounts, two Python 3.14.10 runtime copies in `runtime\python-agent|broker`): done.
 - Stage 2 (D:\ agent deny, `D:\ULTRON` inheritance off, explicit grants) and stage 2b (broker deny on `D:\`,
   `D:\$RECYCLE.BIN`, `C:\ProgramData\Claude`, `...\Logs`): **verified on this machine, file-level isolation only**
   (NTFS ACLs on D: and the named C: folders). Not covered: see "Open decisions and UNVERIFIED items".
 - Known limitation L1 reproduced and repaired in the verify run (A16b-L1 INFO, then A16b PASS after `icacls /reset`).
-- No fixture files left: none matching `zz_stage2*` / `ultron-stage2-test*` in `src\ultron`, `runtime\python-agent`,
-  `workspace`; B12 target `D:\ultron-stage2b-test-20261209-020733.txt` absent (FACT, checked 2026-12-09 02:38).
+- No stage 2 fixtures left (FACT, checked 2026-12-09 02:38); the 3a.7 copy of run 031219 was DELETED (6 files + folder, transcript).
+- **Stage 3a:** rules applied in run `stage3a-apply-20261209-030939` (2 `ULTRON-S3-*` rules, LogBlocked on, rules still in place);
+  verify run 031219 formally FAILED on classification of 3a.6 and 3a.2; BLOCKED evidence below; gate not opened; re-verify pending.
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
 - G0 security tests (`tests/security/`): 41 failing / 7 skipped against the Broker stub (FACT from `docs/hours-log.md`,
   2026-12-08; not re-run since, current count UNVERIFIED). No Broker implementation yet.
@@ -48,9 +48,10 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 | Stage 2 verify | `stage2-verify-20261208-215642` | 57/58 PASS; A16b FAIL = L1 |
 | Engine ACL reset | `reset-engine-acls-20261208-221008` | check before exit 1, after exit 0 CLEAN |
 | Stage 2b apply | `stage2b-20261209-015315` | all checks passed; D:\ULTRON 10 SDDLs identical; engine check CLEAN |
-| Stage 2 + 2b verify (-EffectTests) | `stage2-verify-20261209-020733` | "Summary: 66 passed, 0 failed."; 1 INFO (A16b-L1 SEEN); cleanup 4 DELETED, 0 missing |
+| Stage 2 + 2b verify (-EffectTests) | `stage2-verify-20261209-020733` | "Summary: 66 passed, 0 failed."; 1 INFO (A16b-L1 SEEN); cleanup 4 DELETED, 0 missing; git tree clean before the run |
+| Stage 3a apply (-LogBlocked) | `stage3a-apply-20261209-030939` | both read-backs pass the guard; 512 -> 514 rules; other rules hash-identical; owner control TIMEOUT before and after |
+| Stage 3a verify (script 5489A0F4) | `stage3a-verify-20261209-031219` | "Summary: 11 passed, 5 failed."; 3a FAILED (3a.6 OSERROR both). BLOCKED:10013 for both accounts: 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 copy BLOCKED:10013; 3a.6 curl exit 7 after 0 ms (hasna control exit 28 after 3011 ms); 3a.2 UDP SENT but 2 DROP UDP SEND lines to 192.168.68.1:53; loopback 3a.4/3a.5b CONNECTED (INFO) |
 | Engine ACL check (hasna) | UNVERIFIED: reported by Claude Code in-session; no transcript on disk; re-run check-engine-acls.ps1 and save its output to confirm | CLEAN, 10200 items, 0 failures (UNVERIFIED) |
-Git tree was clean before the 020733 run (FACT: `git status --porcelain` empty at the pre-launch check; the transcript itself does not record git state).
 
 ## Script hashes (SHA-256 of the LF working-tree files; review status in isolation doc 6.11)
 | Script | SHA-256 | Run |
@@ -62,9 +63,9 @@ Git tree was clean before the 020733 run (FACT: `git status --porcelain` empty a
 | scripts\stage2-verify.ps1 | BD9F571B567A1849FA16D5B66D9DCBBC106BB7FFAEE65A0285E844A1CCD7BB28 | yes (run 020733) |
 | scripts\stage2b-broker-deny.ps1 | E69AF03C95045D89701500CD633EAEE1C75433E947BF3C98E55529A2DB8743A0 | yes |
 | scripts\stage2b-rollback.ps1 | 5B931934F7CE41D20D2397CADBA5AC30137CD2117C671C7985EFBEB309905BED | no |
-| scripts\stage3a-firewall-apply.ps1 | F3BBD7B05A50E61D9499032B83EFFFADA2C6530CCDD671693531D61CE85B325C | no |
+| scripts\stage3a-firewall-apply.ps1 | F3BBD7B05A50E61D9499032B83EFFFADA2C6530CCDD671693531D61CE85B325C | yes (run 030939) |
 | scripts\stage3a-firewall-rollback.ps1 | 0781F896E48876786EB78DAF858701700C9133E61FBA6478AA665B18D08589D2 | no |
-| scripts\stage3a-firewall-verify.ps1 | 5489A0F4E87BF811555D75C1032CDC31395833D8A3897472EF01F9FB312B387C | no |
+| scripts\stage3a-firewall-verify.ps1 | A18F697A48AC334DC11C662D1D14CD7868152D41D6612113C108D24CD39B3E97 | no (previous 5489A0F4 ran 031219) |
 | scripts\check-engine-acls.ps1 | B5ADA59F72CFB0D7B5467670F5F9C511D400AED3D816086179DD2F304FE23626 | yes (read-only) |
 | scripts\reset-engine-acls.ps1 | A51A897C393843149A0A2852ED6B31ABDDB3940188DF855D01B4CA2A52AA8F80 | yes |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
@@ -73,11 +74,10 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
 
 ## Next steps, in order (each needs the owner's go)
 1. **Next:** owner fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
-2. Stage 3a (`stage3-firewall-design.md` v2.1; scripts NOT run, offline 192/0): review, apply, verify (3a.9; FAILED = rollback).
+2. Stage 3a: owner re-runs the fixed verify script (offline test17 192/0, test18 63/0); 3a.9 decides; rollback optional on FAILED.
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
 4. Broker implementation to turn the G0 tests green (`docs/architecture/broker-interface-v1.md`, `tests/security/`).
-Also still open from stage 2 (isolation doc 6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run`
-launch-model test (not created by any script yet).
+Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run` launch-model test.
 
 ## Known limitation L1 and launch rules (isolation doc 6.12)
 - L1 (FACT): a file MOVED into `src` or `runtime\python-*` keeps its old ACL; the engine accounts cannot read it (fails closed).
@@ -109,7 +109,7 @@ launch-model test (not created by any script yet).
 - Security: `docs/security/phase-1-security-acceptance-v1.md` (release gates), `threat-model-v1.md`, `g0-test-cases-v1.md`.
 - Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md`, `isolation-options-v1.md`.
 - Scripts: `scripts\` (table above). Tests: `tests/security/`. Transcripts: `logs\` (ignored). ACL backups and SID files: `backups\` (ignored).
-- Offline helper tests for the scripts (throwaway, ignored): `.pytest_tmp\eap-test\test*.ps1`, `.pytest_tmp\stage3a\test17-*.ps1`.
+- Offline helper tests for the scripts (throwaway, ignored): `.pytest_tmp\eap-test\test*.ps1`, `.pytest_tmp\stage3a\test17-*.ps1`, `test18-*.ps1`.
 - Decisions: `docs/decision-log.md` (DL-045 RTK). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
 
 ## How to resume
