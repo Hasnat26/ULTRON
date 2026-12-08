@@ -41,3 +41,4 @@ Security work follows docs/security/phase-1-security-acceptance-v1.md and docs/s
 - Distinguish FACT / ASSUMPTION / UNVERIFIED when reporting.
 - Commit each logical change separately with a dated message (YYYY-MM-DD: ...).
 - Log hours spent per session in docs/hours-log.md.
+- Security evidence (icacls, transcripts, test output, hashes) must never be reported from Bash output that RTK may condense; read it with Read or the PowerShell tool, or run `rtk bypass <cmd>`.
