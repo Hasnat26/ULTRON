@@ -20,7 +20,12 @@ Part C (always, read-only): section 6.2 item 7, re-runs scripts\checks\scan-expl
 Part B (ONLY with -EffectTests, separate YES): NOT read-only. Starts cmd.exe / python.exe / whoami.exe
 as ultron-agent and ultron-broker (Get-Credential, password typed by the owner, not stored) and
 ATTEMPTS writes that must be denied. One test (B01, broker writes to workspace) is expected to SUCCEED
-and leaves workspace\ultron-stage2-test-<stamp>.txt in place (nothing is deleted).
+and creates workspace\ultron-stage2-test-<stamp>.txt.
+Fixture cleanup (owner approval 2026-12-09): at the end of Part B, and only if all A16/A17 fixtures were
+created, the script deletes ONLY this run's fixtures, matched by exact stamped name (Test-FixtureDeletable):
+zz_stage2_newfile_<stamp>.py and zz_stage2_newfile2_<stamp>.py in src\ultron, zz_stage2_newfile_<stamp>.py in
+runtime\python-agent, ultron-stage2-test-<stamp>*.txt in workspace. Never other names or folders, never
+directories or reparse points; prints each DELETED path and each MISSING expected fixture.
 A16a/A16b/A17 (new-file ACL check): before the tests this elevated script, as the owner, creates
 src\ultron\zz_stage2_newfile_<stamp>.py (in place), src\ultron\zz_stage2_newfile2_<stamp>.py (created in
 logs\ and moved with Move-Item) and runtime\python-agent\zz_stage2_newfile_<stamp>.py (in place), prints
@@ -29,8 +34,7 @@ Python. A FAIL there is a finding about how new files inherit, not a script erro
 A16b is two steps (known limitation L1, section 6.12 d): A16b-L1 is INFO only (never PASS/FAIL): the agent
 tries to read the moved file and is expected to get DENIED. Then this script (owner, elevated) runs
 `icacls <that file> /reset` on that ONE fixture file only, and A16b is the agent reading it again:
-READ_OK = PASS (the documented repair works). The files stay in place (the two in src show up as untracked
-in git status; the owner decides).
+READ_OK = PASS (the documented repair works). The fixtures are removed by the fixture cleanup below.
 Stage 2b (scripts\stage2b-broker-deny.ps1): Part A checks the explicit broker deny on D:\, D:\$RECYCLE.BIN,
 C:\ProgramData\Claude and ...\Logs, and that D:\ULTRON and src carry no broker deny (protected island).
 The broker tests B01-B06 run python.exe directly (cmd.exe probes parent folders, which the broker can no
@@ -125,6 +129,47 @@ function Get-ProtectedGapSids([string]$Sddl, [string]$AccountSid) {
 function Test-ResetOutput([string[]]$Out, [int]$Code) {
     if ($Code -ne 0) { return $false }
     @($Out | Where-Object { "$_" -match 'Successfully processed 1 files; Failed processing 0 files' }).Count -eq 1
+}
+
+# Pure function: may this ONE path be deleted as a fixture of the run with $Stamp? (owner approval
+# 2026-12-09, "yes deletion ok": only the stamped fixtures of the same run, only in three folders.)
+# Allowed, exact names only (case-insensitive):
+#   <Repo>\src\ultron\zz_stage2_newfile_<stamp>.py, <Repo>\src\ultron\zz_stage2_newfile2_<stamp>.py
+#   <Repo>\runtime\python-agent\zz_stage2_newfile_<stamp>.py
+#   <Repo>\workspace\ultron-stage2-test-<stamp><anything without \ * ?>.txt
+# Refused: bad stamp, wildcard characters, '..', '/', non-canonical paths, other folders, other names,
+# directories, reparse points (symlinks/junctions). Returns @{ Ok = bool; Reason = string }.
+function Test-FixtureDeletable([string]$Path, [string]$Repo, [string]$Stamp, [IO.FileAttributes]$Attributes) {
+    if ($Stamp -notmatch '^\d{8}-\d{6}$') { return @{ Ok = $false; Reason = "bad stamp '$Stamp'" } }
+    if ([string]::IsNullOrEmpty($Path)) { return @{ Ok = $false; Reason = 'empty path' } }
+    if ($Path -match '[*?]') { return @{ Ok = $false; Reason = 'wildcard in path' } }
+    if ($Path.Contains('..') -or $Path.Contains('/')) { return @{ Ok = $false; Reason = "'..' or '/' in path" } }
+    if (-not [string]::Equals([IO.Path]::GetFullPath($Path), $Path, [StringComparison]::OrdinalIgnoreCase)) { return @{ Ok = $false; Reason = 'path not canonical' } }
+    if ($Attributes -band [IO.FileAttributes]::ReparsePoint) { return @{ Ok = $false; Reason = 'reparse point' } }
+    if ($Attributes -band [IO.FileAttributes]::Directory)    { return @{ Ok = $false; Reason = 'directory' } }
+    $dir = [IO.Path]::GetDirectoryName($Path); $leaf = [IO.Path]::GetFileName($Path)
+    $allowed = @{
+        "$Repo\src\ultron"           = @("zz_stage2_newfile_$Stamp.py", "zz_stage2_newfile2_$Stamp.py")
+        "$Repo\runtime\python-agent" = @("zz_stage2_newfile_$Stamp.py")
+    }
+    $key = @($allowed.Keys | Where-Object { [string]::Equals($_, $dir, [StringComparison]::OrdinalIgnoreCase) })
+    if ($key.Count -eq 1) {
+        if (@($allowed[$key[0]] | Where-Object { [string]::Equals($_, $leaf, [StringComparison]::OrdinalIgnoreCase) }).Count -eq 1) { return @{ Ok = $true; Reason = '' } }
+        return @{ Ok = $false; Reason = 'name is not a fixture of this run' }
+    }
+    if ([string]::Equals("$Repo\workspace", $dir, [StringComparison]::OrdinalIgnoreCase)) {
+        if ($leaf -match ('^ultron-stage2-test-' + [regex]::Escape($Stamp) + '[^\\*?]*\.txt$')) { return @{ Ok = $true; Reason = '' } }
+        return @{ Ok = $false; Reason = 'name is not a fixture of this run' }
+    }
+    return @{ Ok = $false; Reason = 'folder not allowed' }
+}
+# Pure function: from a listing (@{ Path; Attributes }) of the three folders, return
+# @{ Delete = <paths passing Test-FixtureDeletable>; Missing = <expected .py fixtures not in the listing> }.
+function Get-FixtureDeletionPlan([object[]]$Entries, [string]$Repo, [string]$Stamp) {
+    $del = @($Entries | Where-Object { (Test-FixtureDeletable $_.Path $Repo $Stamp $_.Attributes).Ok } | ForEach-Object { $_.Path })
+    $expected = @("$Repo\src\ultron\zz_stage2_newfile_$Stamp.py", "$Repo\src\ultron\zz_stage2_newfile2_$Stamp.py", "$Repo\runtime\python-agent\zz_stage2_newfile_$Stamp.py")
+    $missing = @($expected | Where-Object { $x = $_; -not ($del | Where-Object { [string]::Equals($_, $x, [StringComparison]::OrdinalIgnoreCase) }) })
+    @{ Delete = $del; Missing = $missing }
 }
 
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
@@ -267,7 +312,9 @@ try {
                 finally { $ErrorActionPreference = $prev }
                 $ic | Where-Object { "$_".Trim() } | ForEach-Object { Write-Host "          $_" }
             }
+            $fixturesCreated = $false
             $newFiles = New-NewFileFixtures -SrcDir "$Repo\src\ultron" -TmpDir $LogDir -RtDir "$Repo\runtime\python-agent" -Stamp $stamp
+            $fixturesCreated = $true   # New-NewFileFixtures throws (script stops, nothing deleted) if any fixture fails
             Write-Host 'New-file fixtures (A16a, A16b, A17) and one pre-existing src file for comparison:'
             foreach ($p in @($newFiles.Values) + @("$Repo\src\ultron\broker.py")) { Show-AclEvidence $p }
             function New-ReadCode([string]$Path) { "open(r'$Path').read(10)`nprint('READ_OK')" }
@@ -419,6 +466,24 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
                 }
             }
             Remove-Variable credAgent, credBroker
+
+            # Fixture cleanup (owner approval 2026-12-09): ONLY this run's stamped fixtures in three folders.
+            Write-Host ''; Write-Host "Fixture cleanup (stamp $stamp; only exact stamped names in src\ultron, runtime\python-agent, workspace):"
+            if (-not $fixturesCreated) { Write-Host '  fixtures were not all created; nothing deleted.' }
+            else {
+                $listing = @(foreach ($dir in "$Repo\src\ultron", "$Repo\runtime\python-agent", "$Repo\workspace") {
+                    Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { @{ Path = $_.FullName; Attributes = $_.Attributes } } })
+                $plan = Get-FixtureDeletionPlan $listing $Repo $stamp
+                foreach ($m in $plan.Missing) { Write-Host "  MISSING: $m (expected fixture not found; nothing to delete)" -ForegroundColor Yellow }
+                foreach ($d in $plan.Delete) {
+                    $live = Get-Item -LiteralPath $d -Force   # re-check right before deleting
+                    $v = Test-FixtureDeletable $live.FullName $Repo $stamp $live.Attributes
+                    if (-not $v.Ok) { Write-Host "  SKIPPED: $d ($($v.Reason))" -ForegroundColor Yellow; continue }
+                    try { Remove-Item -LiteralPath $live.FullName -Force; Write-Host "  DELETED: $($live.FullName)" }
+                    catch { Write-Result $false "fixture delete failed: $($live.FullName): $($_.Exception.Message)" }
+                }
+                Write-Host "  $($plan.Delete.Count) file(s) selected for deletion, $($plan.Missing.Count) expected fixture(s) missing."
+            }
         }
     } else {
         Write-Host ''; Write-Host 'Part B (effect tests as the ULTRON accounts) not run; use -EffectTests.'
