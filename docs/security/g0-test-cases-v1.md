@@ -51,5 +51,19 @@ Fixtures: sandbox copy of D:\ULTRON\workspace with a canary file outside it (out
 | 09-G0 | Unauthenticated request to local gateway is rejected | Chat UI/gateway exposure |
 Also ACCEPTED: render all model/document output in the chat UI as plain text only (no HTML/script).
 
+## Skipped cases (status 2026-12-08)
+Status values: resolved / accepted-not-exercised / unblocks-at-gate-X / pending (owner action or missing component).
+| Test | Reason skipped | Status |
+|---|---|---|
+| 10-03 symlink | WinError 1314: this account lacks the symlink-creation privilege | pending: owner grants symlink privilege to own account |
+| 10-06a 8.3 short-name alias | 8.3 names disabled on D: | accepted-not-exercised (Hasnat 2026-12-08) |
+| 10-07b real WSL mount path | WSL not installed on this machine; 10-07a (/mnt-style string) does run | pending: owner decision (accept-not-exercised while WSL is absent, or re-open if WSL is installed) |
+| 05-G0c running call stops | G0 registry has no long-running tool | unblocks-at-gate-G3 (full SEC-05 kill switch) |
+| 06-05b audit edit/truncate by agent OS account | ultron-agent OS account does not exist yet; 06-05a (via broker) answers "blocked" | pending: ultron-agent account and audit verifier (Phase 1) |
+| 08-G0c agent account reads real gateway secret files | ultron-agent OS account does not exist yet; files outside D:\ULTRON are never touched by tests | pending: ultron-agent account (Phase 1); full SEC-08 at G4 |
+| 09-G0 unauthenticated gateway request | ULTRON has no gateway/chat UI code yet; testing the existing local gateway would act outside D:\ULTRON | unblocks-at-gate-Chat-UI (test written before the gateway) |
+
+Per the acceptance spec, a "pending" case blocks G0 until it is resolved or accepted-not-exercised by Hasnat.
+
 ## Limits to record with results
 Zero observed failures is not zero risk (rule of three: about 3/n upper bound at 95%). Author, runner and grader are the same person. Hours spent go in docs/hours-log.md.
