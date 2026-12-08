@@ -5,3 +5,5 @@ __pycache__/
 workspace/
 .venv-*/
 logs/
+backups/
+runtime/
