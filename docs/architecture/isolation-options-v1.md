@@ -19,6 +19,7 @@ Labels: **FACT** = from a machine check below or a quoted doc; **ASSUMPTION** = 
 | B11 | D: root ACL; top-level inheritance (stage 0) | `D:\`: Administrators F, SYSTEM F, Authenticated Users M, Users RX, all explicit on the root and inheritable (FACT). Inheritance enabled on `64 bit`, `hasnat-ai-ecosystem`, `OpenMontage`, `pip-studio`, `tools`, `ULTRON`, `US-Shorts-Factory`; **disabled** on `$RECYCLE.BIN`; `System Volume Information` unreadable (skipped) (FACT). `OpenMontage` is not in CLAUDE.md's list of other D: folders. |
 | B12 | Scan of D: for explicit broad write ACEs (stage 0) | 158,790 items, 88 s. Explicit write ACEs for Everyone/Users/Authenticated Users only on `D:\` (Authenticated Users Modify) and `D:\$RECYCLE.BIN` (Users: CreateDirectories, WriteAttributes). Skipped: `D:\System Volume Information` (access denied) (FACT). |
 | B13 | Users-writable locations on C: (stage 0, depth-limited, 98 folders, 9 skipped) | See §6.8 item 4 for the list (FACT). |
+| B15 | `C:\ProgramData\Claude` (listed at owner's request; names only, no contents opened) | Contains `Logs\` (created 2026-12-01) and `Logs\cowork-service.log` (59,873 bytes, written 2026-12-08). Folder ACL (inherited from ProgramData): SYSTEM F, Administrators F, CREATOR OWNER F, Users RX, **Users (CI) WD,AD,WEA,WA**, so any local user can create files and subfolders there and gets full control of what it creates. `Logs\` and the log file have inheritance off, owner SYSTEM; Users can read them, not write. `C:\ProgramData` root has the same Users create rights, so any local user can create new top-level folders in ProgramData (FACT). Which files Claude tools read from these locations is UNVERIFIED (§6.8 item 4). |
 | B14 | Python runtime copy | Base folder 162.3 MB in 4,583 files (site-packages 11.0 MB); two copies ≈ 325 MB; D: free 108.6 GB (FACT). The install has HKCU registry entries `Software\Python\PythonCore\3.14` (FACT); a copied folder has none (UNVERIFIED whether that matters). |
 
 Doc check (Microsoft Learn, New-NetFirewallRule, read 2026-12-08):
@@ -199,14 +200,21 @@ Each stage ends with its tests; the next stage starts only after Hasnat reviews 
 - Rollback: none needed (read-only).
 
 **Stage 1: users + Python runtime** (needs owner approval)
+Script: `scripts\stage1-accounts-and-runtime.ps1` (elevated; transcript to `logs\`; asks for YES; passwords via `Read-Host -AsSecureString`). It does only this:
 ```powershell
-New-LocalUser -Name "ultron-agent" -Description "ULTRON engine (low privilege)" -Password (Read-Host -AsSecureString "Password for ultron-agent")
-New-LocalUser -Name "ultron-broker" -Description "ULTRON broker (low privilege)" -Password (Read-Host -AsSecureString "Password for ultron-broker")
-Copy-Item "C:\Users\hasna\AppData\Local\Programs\Python\Python314" "D:\ULTRON\runtime\python-agent" -Recurse
-Copy-Item "C:\Users\hasna\AppData\Local\Programs\Python\Python314" "D:\ULTRON\runtime\python-broker" -Recurse
+New-LocalUser -Name "ultron-agent"  -Description "ULTRON engine (low privilege)" -Password <SecureString typed by Hasnat>
+New-LocalUser -Name "ultron-broker" -Description "ULTRON broker (low privilege)" -Password <SecureString typed by Hasnat>
+Add-LocalGroupMember -Group "Users" -Member "ultron-agent"
+Add-LocalGroupMember -Group "Users" -Member "ultron-broker"
+robocopy "C:\Users\hasna\AppData\Local\Programs\Python\Python314" "D:\ULTRON\runtime\python-agent"  /E /COPY:DAT /R:1 /W:1
+robocopy "C:\Users\hasna\AppData\Local\Programs\Python\Python314" "D:\ULTRON\runtime\python-broker" /E /COPY:DAT /R:1 /W:1
 ```
-- Tests: both users are standard (not in Administrators); `runtime\python-*\python.exe --version` works; a venv can be created from each copy (UNVERIFIED, §6.4); `schtasks /run` model works (§6.5).
-- Rollback: `Remove-LocalUser ultron-agent`, `Remove-LocalUser ultron-broker`; the profile folders under `C:\Users\` are left for Hasnat to delete by hand; delete the two runtime copies by hand.
+- `Add-LocalGroupMember -Group Users`: UNVERIFIED whether needed; `New-LocalUser` may already add new accounts to Users. If they are already members, the script reports it and skips the step.
+- robocopy `/E` copies without deleting anything at the destination (no `/MIR`, no `/PURGE`). `/COPY:DAT` copies data, attributes and timestamps but not the source ACL, so the copies inherit the `D:\ULTRON` ACL.
+- Tests (run as `hasna`, no ULTRON process): both users exist, are enabled, are members of Users and **not** of Administrators; `runtime\python-agent\python.exe --version` and `runtime\python-broker\python.exe --version` print 3.14.10; `python -m venv` works from each copy into a throwaway folder under `.pytest_tmp` (UNVERIFIED, §6.4; B14: copies lack registry entries).
+- The `schtasks /run` launch-model test (§6.5) moves to the end of stage 2: it needs the scheduled tasks, and those tasks start processes as the ULTRON accounts, which must not happen before stage 2.
+- **Run stage 2 immediately after stage 1. Start no process as `ultron-agent` or `ultron-broker` in between:** until stage 2, both accounts still inherit Authenticated Users: Modify on all of D: (B9, B11), including the new runtime copies.
+- Rollback: `scripts\stage1-rollback.ps1` (removes both accounts; prints, but does not run, the commands to delete the runtime copies and profile folders, which Hasnat deletes by hand).
 
 **Stage 2: ACLs + deny** (needs owner approval)
 ```powershell
@@ -218,9 +226,23 @@ icacls "D:\ULTRON\workspace" /grant "ultron-broker:(OI)(CI)M"
 icacls "D:\ULTRON\runtime\audit" /grant "ultron-broker:(OI)(CI)M"
 icacls "D:\ULTRON\runtime\approvals" /grant "ultron-broker:(OI)(CI)R"
 icacls "D:\ULTRON\policy" /grant "ultron-broker:(OI)(CI)R"
+icacls 'D:\$RECYCLE.BIN' /deny "ultron-agent:(OI)(CI)F"
+icacls 'C:\ProgramData\Claude' /deny "ultron-agent:(OI)(CI)F"
+icacls 'C:\ProgramData\Claude\Logs' /deny "ultron-agent:(OI)(CI)F"
 ```
+- `D:\$RECYCLE.BIN` has inheritance turned off (B11), so the root deny does not reach it; Users can create folders there (B12).
+- `C:\ProgramData\Claude` lets Users create files and folders (B15); its `Logs` subfolder has inheritance turned off, so it gets its own deny (Users can read `cowork-service.log` there).
+- Test for each of the two folders, run as `ultron-agent` with output captured by `hasna`:
+  ```powershell
+  $cred = Get-Credential ultron-agent   # password typed by Hasnat; not stored
+  Start-Process cmd.exe -Credential $cred -Wait -NoNewWindow -ArgumentList '/c','echo x> "D:\$RECYCLE.BIN\ultron-test.txt"' -RedirectStandardError D:\ULTRON\logs\stage2-recycle-test.err
+  Start-Process cmd.exe -Credential $cred -Wait -NoNewWindow -ArgumentList '/c','echo x> "C:\ProgramData\Claude\ultron-test.txt"' -RedirectStandardError D:\ULTRON\logs\stage2-claude-test.err
+  ```
+  Pass = each `.err` file contains "Access is denied" and `Test-Path` on both target files is False. UNVERIFIED: that `Start-Process -Credential` with redirection works from an elevated prompt (the redirect files are written by the parent, i.e. `hasna`).
+- At the end of stage 2: create the `ULTRON\Broker` and `ULTRON\Engine` scheduled tasks and run the `schtasks /run` launch-model test (moved from stage 1).
+
 Plus removal of the inherited Authenticated Users: Modify from `D:\ULTRON` for `ultron-broker` (exact commands decided after stage 0 shows the root ACL; the broker must not keep Modify on `src\`, `policy\`, `scripts\`, `runtime\kill\`).
-- Tests: §6.2 items 1–6; SEC-02/03/06 OS-level cases (06-05b, 08-G0c become runnable).
+- Tests: §6.2 items 1–7; the two folder-deny tests above; SEC-02/03/06 OS-level cases (06-05b, 08-G0c become runnable); launch-model test.
 - Rollback: `icacls D:\ /remove:d ultron-agent`; `icacls <each path> /remove:g ultron-agent ultron-broker`; restore inheritance with `icacls <path> /inheritance:e` where it was changed. Before stage 2, save every touched ACL with `icacls <path> /save <file> /t` into `D:\ULTRON\backups\` so `icacls /restore` is possible (UNVERIFIED: restore behaviour on the drive root).
 
 **Stage 3: firewall + SEC-07 proof** (needs owner approval)
@@ -244,7 +266,7 @@ schtasks /create /tn "ULTRON\KillSwitch" /tr "powershell -NoProfile -ExecutionPo
 1. **Who makes the model API call: agent or broker?** Proposed: the broker's model gateway (only the broker account gets outbound rights to the one approved endpoint; the agent has none). Consequence: prompts pass through the broker, which can enforce the data rule and log them. Open: latency and the broker's added complexity.
 2. **Who runs the gateway, under which account?** B8: the existing FreeLLMAPI gateway was not running at check time, so its account is unknown. If ULTRON uses it, it would run as `hasna` and the broker would call it on 127.0.0.1 — then SEC-09 applies to it and its token becomes a SEC-08 secret. Alternative: the broker calls the provider directly. Decide before G4.
 3. **Audit-log tamper rights.** `ultron-broker` must append, so it can also rewrite or truncate the file. Options: hash chain + periodic copy to an owner-only folder; or a separate audit writer process under a third account. Open; SEC-06 06-05 records "detected" rather than "blocked" for the broker account until decided.
-4. **Residual write access on C: for `ultron-agent`.** A standard user can write to its own profile and temp folders, and to the shared locations listed in B13 (FACT, 2026-12-08): `C:\` root (create folders), `C:\Users\Public\*` (INTERACTIVE Modify), `C:\Windows\Tasks`, `C:\Windows\tracing`, `C:\Windows\System32\spool\drivers\color` (create files), several `C:\ProgramData` folders (`Claude`, `Dolby`, `Lenovo`, `Microsoft OneDrive`, `Realtek`, `USOShared`, `WindowsPerformanceRecorder`, `Microsoft\DeviceSync`, `Microsoft\MIDI`, `Microsoft\Provisioning`), `C:\$Recycle.Bin`, `C:\OneDriveTemp`. The D: deny does not cover C:. Of note: `C:\ProgramData\Claude` is writable by Users; a process running as `ultron-agent` could plant files there that Claude tools later read (ASSUMPTION; contents not inspected). Open: add explicit denies for `ultron-agent` on the most sensitive of these (Claude, Public, ProgramData root) in stage 2, or accept as residual risk because the engine has no tool path to them except through the broker (a compromised engine process still has its OS rights). Note on INTERACTIVE: it applies only to interactive logons, so a scheduled task running "whether user is logged on or not" (batch logon) may not hold it (ASSUMPTION).
+4. **Residual write access on C: for `ultron-agent`.** A standard user can write to its own profile and temp folders, and to the shared locations listed in B13 (FACT, 2026-12-08): `C:\` root (create folders), `C:\Users\Public\*` (INTERACTIVE Modify), `C:\Windows\Tasks`, `C:\Windows\tracing`, `C:\Windows\System32\spool\drivers\color` (create files), several `C:\ProgramData` folders (`Claude`, `Dolby`, `Lenovo`, `Microsoft OneDrive`, `Realtek`, `USOShared`, `WindowsPerformanceRecorder`, `Microsoft\DeviceSync`, `Microsoft\MIDI`, `Microsoft\Provisioning`), `C:\$Recycle.Bin`, `C:\OneDriveTemp`. The D: deny does not cover C:. Of note: `C:\ProgramData\Claude` lets Users create files (B15); a process running as `ultron-agent` could plant files there that Claude tools later read (UNVERIFIED which files, if any, Claude tools read from it; only `Logs\cowork-service.log` exists today). Stage 2 adds an explicit deny there. Broader: Users can also create new top-level folders in `C:\ProgramData` (B15). If any tool run by `hasna` (Claude Code, the editor, Python) reads configuration from a ProgramData folder that does not exist yet, `ultron-agent` could create that folder first and plant a config file (UNVERIFIED for each tool; check the tools' docs for machine-wide config paths before stage 2). Option: an explicit deny for `ultron-agent` on creating folders in `C:\ProgramData` itself. Open: add explicit denies for `ultron-agent` on the most sensitive of these (Claude, Public, ProgramData root) in stage 2, or accept as residual risk because the engine has no tool path to them except through the broker (a compromised engine process still has its OS rights). Note on INTERACTIVE: it applies only to interactive logons, so a scheduled task running "whether user is logged on or not" (batch logon) may not hold it (ASSUMPTION).
 5. Whether the engine needs any writable folder at all (logs, cache). If yes, a dedicated `D:\ULTRON\runtime\agent-scratch\` with an explicit grant (beats the root deny), or its own profile on C:.
 
 ### 6.9 Stages and gates
