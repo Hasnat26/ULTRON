@@ -62,15 +62,18 @@ Git tree was clean before the 020733 run (FACT: `git status --porcelain` empty a
 | scripts\stage2-verify.ps1 | BD9F571B567A1849FA16D5B66D9DCBBC106BB7FFAEE65A0285E844A1CCD7BB28 | yes (run 020733) |
 | scripts\stage2b-broker-deny.ps1 | E69AF03C95045D89701500CD633EAEE1C75433E947BF3C98E55529A2DB8743A0 | yes |
 | scripts\stage2b-rollback.ps1 | 5B931934F7CE41D20D2397CADBA5AC30137CD2117C671C7985EFBEB309905BED | no |
+| scripts\stage3a-firewall-apply.ps1 | F3BBD7B05A50E61D9499032B83EFFFADA2C6530CCDD671693531D61CE85B325C | no |
+| scripts\stage3a-firewall-rollback.ps1 | 0781F896E48876786EB78DAF858701700C9133E61FBA6478AA665B18D08589D2 | no |
+| scripts\stage3a-firewall-verify.ps1 | 5489A0F4E87BF811555D75C1032CDC31395833D8A3897472EF01F9FB312B387C | no |
 | scripts\check-engine-acls.ps1 | B5ADA59F72CFB0D7B5467670F5F9C511D400AED3D816086179DD2F304FE23626 | yes (read-only) |
 | scripts\reset-engine-acls.ps1 | A51A897C393843149A0A2852ED6B31ABDDB3940188DF855D01B4CA2A52AA8F80 | yes |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
 | scripts\checks\scan-c-user-writable.ps1 | 9668891E438B012AB8F7F47EE49ABDB45D5FB1574F63636B6245ADEB15D8E26D | yes (read-only) |
-Rollback order if ever needed: stage2b-rollback, then stage2-rollback, then stage1-rollback.
+Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stage2-rollback, stage1-rollback.
 
 ## Next steps, in order (each needs the owner's go)
 1. **Next:** owner fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
-2. Stage 3: firewall rules + SEC-07 proof (isolation doc 6.7 "Stage 3"; unblocks G1, G3, G4). Needs owner approval.
+2. Stage 3a (`stage3-firewall-design.md` v2.1; scripts NOT run, offline 192/0): review, apply, verify (3a.9; FAILED = rollback).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
 4. Broker implementation to turn the G0 tests green (`docs/architecture/broker-interface-v1.md`, `tests/security/`).
 Also still open from stage 2 (isolation doc 6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run`
@@ -106,7 +109,7 @@ launch-model test (not created by any script yet).
 - Security: `docs/security/phase-1-security-acceptance-v1.md` (release gates), `threat-model-v1.md`, `g0-test-cases-v1.md`.
 - Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md`, `isolation-options-v1.md`.
 - Scripts: `scripts\` (table above). Tests: `tests/security/`. Transcripts: `logs\` (ignored). ACL backups and SID files: `backups\` (ignored).
-- Offline helper tests for the scripts (throwaway, ignored): `.pytest_tmp\eap-test\test*.ps1`.
+- Offline helper tests for the scripts (throwaway, ignored): `.pytest_tmp\eap-test\test*.ps1`, `.pytest_tmp\stage3a\test17-*.ps1`.
 - Decisions: `docs/decision-log.md` (DL-045 RTK). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
 
 ## How to resume
