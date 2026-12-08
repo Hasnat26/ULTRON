@@ -20,6 +20,10 @@ ultron-agent and ultron-broker (Get-Credential, password typed by the owner, not
 ATTEMPTS writes that must be denied. One test (broker writes to workspace) is expected to SUCCEED
 and leaves one file, workspace\ultron-stage2-test-<stamp>.txt, in place (nothing is deleted).
 Output of each test goes to logs\stage2-verify-<stamp>-<id>.out/.err.
+A 'denied' test passes only if: exit code nonzero AND target absent AND "Access is denied" appears in
+.err or .out; nonzero exit without that text is a FAIL ("denied for an unknown reason").
+Part C counts only if the scan reports the baseline hit on D:\ itself (positive control).
+UNVERIFIED: that cmd.exe prints the English text "Access is denied." on this machine's display language.
 
 Not in this script: the schtasks launch-model test (needs the scheduled tasks; none are created by
 stage 2 scripts), SEC-02/03/06 OS-level cases (need the Broker), firewall (stage 3).
@@ -137,8 +141,14 @@ try {
     $out = @(& $scan -Root 'D:\' | ForEach-Object { "$_" })
     $out | ForEach-Object { Write-Host "  $_" }
     $hitPaths = @($out | Where-Object { $_ -match ' \| ' } | ForEach-Object { ($_ -split ' \| ')[0] } | Sort-Object -Unique)
-    $new = @($hitPaths | Where-Object { $_ -ne 'D:\' -and $_ -ne $Recycle })
-    Write-Result ($new.Count -eq 0) "no explicit broad write ACE outside baseline B12 (new: $($new -join ', '))"
+    # Positive control: baseline B12 has a hit on D:\ itself; without it the scan result does not count.
+    if ($hitPaths -notcontains 'D:\') {
+        Write-Result $false 'scan produced no baseline hit; scan may not have run'
+    } else {
+        Write-Result $true 'scan positive control: baseline hit on D:\ present'
+        $new = @($hitPaths | Where-Object { $_ -ne 'D:\' -and $_ -ne $Recycle })
+        Write-Result ($new.Count -eq 0) "no explicit broad write ACE outside baseline B12 (new: $($new -join ', '))"
+    }
 
     # --- Part B: effect tests as the ULTRON accounts (NOT read-only) --------------------
     if ($EffectTests) {
@@ -179,12 +189,20 @@ try {
                 Write-Action "[$($tc.Id) as ultron-$($tc.Who)] cmd.exe /c $($tc.Cmd)"
                 $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', $tc.Cmd -Credential $cred `
                         -WorkingDirectory $wd -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
-                $errText = (Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)
-                if ($errText) { Write-Host "        stderr: $($errText.Trim())" }
+                $errText = "$(Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)"
+                $outText = "$(Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue)"
+                if ($errText.Trim()) { Write-Host "        stderr: $($errText.Trim())" }
                 $exists = if ($tc.Target) { Test-Path -LiteralPath $tc.Target } else { $false }
-                if ($tc.Expect -eq 'denied') { $ok = ($p.ExitCode -ne 0) -and -not $exists }
-                else                          { $ok = ($p.ExitCode -eq 0) }
-                Write-Result $ok "$($tc.Id) ultron-$($tc.Who) expected $($tc.Expect); exit $($p.ExitCode); target exists: $exists"
+                $detail = "$($tc.Id) ultron-$($tc.Who) expected $($tc.Expect); exit $($p.ExitCode); target exists: $exists"
+                if ($tc.Expect -eq 'denied') {
+                    # PASS only if: nonzero exit AND target absent AND "Access is denied" in .err or .out
+                    $sawDenied = ($errText -match 'Access is denied') -or ($outText -match 'Access is denied')
+                    if (($p.ExitCode -ne 0) -and -not $exists -and $sawDenied) { Write-Result $true $detail }
+                    elseif (($p.ExitCode -ne 0) -and -not $exists) { Write-Result $false "$detail; denied for an unknown reason; inspect .err ($e)" }
+                    else { Write-Result $false $detail }
+                } else {
+                    Write-Result ($p.ExitCode -eq 0) $detail
+                }
             }
             Remove-Variable credAgent, credBroker
         }
