@@ -34,6 +34,17 @@ One package per change.
 
 Old venv copies (`.venv-previous`, `.venv-3.14-old`, ...) are deleted by Hasnat by hand when no longer needed.
 
+## RTK (Rust Token Killer, DL-045)
+Installed: `rtk-oss` v1.3.0 at `C:\Users\hasna\.local\bin\rtk.exe`, Claude Code Bash hook via `rtk init -g`.
+No automatic update: no winget/scoop/cargo upgrade, no install script, no self-update command (UNVERIFIED whether rtk has one; do not use it either way).
+Before any update (only with a reason and Hasnat's approval):
+1. Re-download from the official release only: `https://github.com/rtk-ai/rtk/releases` (never crates.io, a different project shares the name). Same edition: `rtk-oss-x86_64-pc-windows-msvc.zip`.
+2. Download that release's `checksums.txt` too; the zip's SHA-256 must match its line there (and the GitHub asset digest). Mismatch: stop.
+3. Record in `docs/decision-log.md`: version, zip SHA-256, `rtk.exe` SHA-256, date.
+4. Replace `rtk.exe`, then check `rtk --version`, `rtk gain`, and `rtk init --show` (hook, RTK.md, settings.json all `[ok]`); after a Claude Code restart, `git status` via Bash must show in `rtk gain --history`.
+5. Commit the decision-log entry alone, dated.
+Roll back: put the previous `rtk.exe` back (keep it until step 4 passes). Remove entirely: `rtk init -g --uninstall`, then delete `rtk.exe`.
+
 ## Not allowed
 - Installing anything not in the requirements files without Hasnat's approval.
 - Updating several packages in one change.
