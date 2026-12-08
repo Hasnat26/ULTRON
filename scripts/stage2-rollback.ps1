@@ -46,8 +46,16 @@ function Stop-Script([string]$Text)  { throw "STOPPED: $Text" }
 function Invoke-Icacls([string[]]$IcaclsArgs, [switch]$TolerateKnown) {
     $shown = ($IcaclsArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
     Write-Action "icacls $shown"
-    $out = & icacls.exe @IcaclsArgs 2>&1 | ForEach-Object { "$_" }
-    $code = $LASTEXITCODE
+    # Windows PowerShell 5.1: under ErrorActionPreference=Stop each stderr line of a native command
+    # redirected with 2>&1 becomes a terminating NativeCommandError. Use Continue only around the call.
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = & icacls.exe @IcaclsArgs 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     $out | ForEach-Object { Write-Host "        $_" }
     if ($code -ne 0) {
         if (-not $TolerateKnown) { Stop-Script "icacls exit code $code" }
