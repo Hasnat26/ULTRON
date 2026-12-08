@@ -107,3 +107,4 @@ Phase 1–4 enable at most L0–L2. L3 tools are not built in this charter (ASSU
 2. How the two OS users are created and processes launched under them without giving either admin rights.
 3. Whether a local model is practical on this laptop (Phase 2).
 4. Audit storage format and verifier.
+5. PDF library: open. Phase 4 tests pypdf 7.3.0 first on a synthetic tender PDF; fallback pymupdf 1.28.2 (AGPL-3.0 or commercial) if pypdf structure is insufficient and the owner accepts AGPL. pymupdf 2.x rejected: 11 extra packages incl. an ML runtime.
