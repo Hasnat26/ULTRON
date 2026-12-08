@@ -310,8 +310,8 @@ Comparison with the charter: Phase 1 has **12 h + 7 h reserve = 19 h**. Option A
 |---|---|---|---|
 | `scripts\stage1-accounts-and-runtime.ps1` | `D9A332B7DE6FBDA57D72D45BD2CF758E53B55E4E6AADA25714BF3DDD9810D314` | — | pending |
 | `scripts\stage1-rollback.ps1` | `D9E24C6335E79DEC7AE3C5BC7119A60A9A62566DBF387E83018F7FE7F148CB3A` | — | pending |
-| `scripts\stage2-acls.ps1` | `5241189063430749A1C89F725D49B79AD7E3FB54F91A6B2E54F8F781DEC448C1` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
-| `scripts\stage2-rollback.ps1` | `F0127D20CC6FA2AD864E1BF70B4E1820397CFC7A41375EB384D8E8F9386933AA` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
+| `scripts\stage2-acls.ps1` | `346B3F8835A304C252BEACB88E480DC09494A7CC3A90104CCAE53874CCFC3673` | reviewed by Claude (red-team) 2026-12-08, fixes applied; first run 21:07 stopped at the D: tree backup (PS 5.1 stderr bug, no ACL changed), fixed | pending |
+| `scripts\stage2-rollback.ps1` | `25E940E6051C79F1737F9E3EA68DB47A456F64965BA9240F4C8D46636C540F2C` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
 | `scripts\stage2-verify.ps1` | `D8818C746DE17414C03983828309F6406BC5B6615792131F00E46DAF5AAD077F` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
 
 FACT: these hashes are of the files as they are in the working tree now (LF line endings). `core.autocrlf` is `true` in this repo, so a fresh checkout would write CRLF and the hashes would differ; compare against the working-tree files that were reviewed, or re-hash after review and update this table.
