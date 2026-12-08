@@ -16,6 +16,10 @@ Labels: **FACT** = from a machine check below or a quoted doc; **ASSUMPTION** = 
 | B8 | Port 31415 | Nothing listens on 31415 and no FreeLLMAPI/OmniRoute process is running at check time (FACT). The owning account could not be determined; re-check when the gateway runs. No request was sent. |
 | B9 | NTFS ACL on `D:\ULTRON` and `workspace\` | Inherited from the drive root: Administrators F, SYSTEM F, **Authenticated Users M (Modify)**, Users RX (FACT). Any new local account can modify this repo, and by inheritance most likely the rest of D: (ASSUMPTION for other D: folders; not checked, outside the repo). |
 | B10 | venv interpreter | `.venv\pyvenv.cfg` home and `sys.base_prefix` = `C:\Users\hasna\AppData\Local\Programs\Python\Python314`; `sys._base_executable` = that folder's `python.exe`. `.venv\Scripts\python.exe` (255,200 bytes) is a launcher; the base `python.exe` is 106,208 bytes. ACL on the base folder and its parents (`Programs`, `C:\Users\hasna`): SYSTEM F, Administrators F, hasna F only (FACT). A different standard local user cannot read or execute it, so the current venv is unusable by `ultron-agent`/`ultron-broker` (FACT for the ACL; ASSUMPTION that the launcher then fails). |
+| B11 | D: root ACL; top-level inheritance (stage 0) | `D:\`: Administrators F, SYSTEM F, Authenticated Users M, Users RX, all explicit on the root and inheritable (FACT). Inheritance enabled on `64 bit`, `hasnat-ai-ecosystem`, `OpenMontage`, `pip-studio`, `tools`, `ULTRON`, `US-Shorts-Factory`; **disabled** on `$RECYCLE.BIN`; `System Volume Information` unreadable (skipped) (FACT). `OpenMontage` is not in CLAUDE.md's list of other D: folders. |
+| B12 | Scan of D: for explicit broad write ACEs (stage 0) | 158,790 items, 88 s. Explicit write ACEs for Everyone/Users/Authenticated Users only on `D:\` (Authenticated Users Modify) and `D:\$RECYCLE.BIN` (Users: CreateDirectories, WriteAttributes). Skipped: `D:\System Volume Information` (access denied) (FACT). |
+| B13 | Users-writable locations on C: (stage 0, depth-limited, 98 folders, 9 skipped) | See §6.8 item 4 for the list (FACT). |
+| B14 | Python runtime copy | Base folder 162.3 MB in 4,583 files (site-packages 11.0 MB); two copies ≈ 325 MB; D: free 108.6 GB (FACT). The install has HKCU registry entries `Software\Python\PythonCore\3.14` (FACT); a copied folder has none (UNVERIFIED whether that matters). |
 
 Doc check (Microsoft Learn, New-NetFirewallRule, read 2026-12-08):
 - FACT: `-LocalUser` "Specifies the principals to which network traffic this firewall rule applies" as SIDs in SDDL ("services, users, application containers, or any SID").
@@ -50,7 +54,7 @@ Accounts: `ultron-agent` (engine), `ultron-broker` (broker + tools). Approval co
 **SEC-08 secrets:** API key stored in `ultron-broker`'s Credential Manager (per-user DPAPI); engine never receives it; agent has no ACL on broker profile. Enforcement: os + broker (redaction).
 
 **Admin rights needed:** yes, once (UAC): create users, change ACLs, create firewall rules, register kill task.
-**Setup effort:** ESTIMATE 4–6 h incl. ACL fix on D:, testing `runas`/scheduled-task launch, firewall proof.
+**Setup effort:** ESTIMATE 11–16 h, per stage in §6.10 (not measured).
 **Cost:** two user profiles ≈ 0.5–1 GB on C: (ESTIMATE); no extra RAM beyond the processes.
 **Risks:** ACL mistakes (too open, or locking out own folders); per-user firewall may not work (fallback: per-program rule on a dedicated interpreter copy, UNVERIFIED that a venv `python.exe` is seen as its own program, since venv launchers start the base interpreter); storing account passwords for scheduled tasks; running processes as another user is awkward day to day.
 
@@ -85,12 +89,12 @@ Engine and broker inside a VM; only an explicit shared folder (or none) and a ho
 | Network control | Firewall; per-user UNVERIFIED | UNVERIFIED | Virtual switch (ASSUMPTION: strong) |
 | Fits existing G0 tests | Yes (Windows paths) | No (rewrite SEC-10) | Partly |
 | Admin / reboot | Admin, no reboot (ASSUMPTION) | Admin + reboot | Admin + reboot |
-| Effort (ESTIMATE) | 4–6 h | 6–10 h | 8–14 h |
+| Effort (ESTIMATE) | 11–16 h (§6.10) | 6–10 h (not re-estimated) | 8–14 h (not re-estimated) |
 | RAM / disk | ~0 / <1 GB | 2–8 GB / 2–4 GB | 4 GB / 20–40 GB |
 | Conflicts | D: ACLs must be tightened (B9) | WSL deferred in ecosystem (DL-011) | Budget |
 
 ## 4. Recommendation
-**Option A**, because it fits the budget (P1 = 12 h + 7 h reserve), keeps the existing Windows-path G0 tests valid, needs no reboot or new OS, and gives the broker an OS backstop. Two conditions:
+**Option A**, because it is the cheapest of the three (ESTIMATE 11–16 h per §6.10, which already uses most of the Phase 1 envelope of 12 h + 7 h reserve), keeps the existing Windows-path G0 tests valid, needs no reboot or new OS, and gives the broker an OS backstop. Two conditions:
 1. Fix B9 first: `ultron-agent` must not inherit Authenticated Users: Modify on D:. Revised (§6.2): one inheritable deny for `ultron-agent` on the D: root, plus explicit allows only where it must read. Also B10: the ULTRON accounts need their own Python runtime (§6.4).
 2. Prove SEC-07 empirically: if a `-LocalUser` outbound block does not stop the agent's traffic, fall back to `-Program` rules, and if that also fails, treat network egress as broker-only and record it as a residual risk (G1/G3/G4 stay blocked until SEC-07 passes).
 Option C stays the upgrade path if A fails SEC-02/07/10.
@@ -106,6 +110,8 @@ Moved and revised into the staged plan in §6.7. Nothing in §6 has been run.
 | `hasna` (owner, admin via UAC) | Approval console, kill switch trigger, setup | Everything | — |
 | `ultron-broker` (standard) | Tool Broker, tools, audit writer | Read src/runtime/policy; modify `workspace\` and `runtime\audit\`; read approvals and the approval public key | Write policy, approvals, keys, kill state, scripts |
 | `ultron-agent` (standard) | Engine + chat UI | Read and execute its Python runtime and `src\` | Read or write anything else on D: (workspace included: only the broker touches it) |
+
+**Rule: the ULTRON engine and broker never run as the owner's account (`hasna`).** Not for convenience, not for a quick test with a real model. Development tools (pytest, the editor, Claude Code, git) do run as `hasna` and sit on the trusted side, during development only; they never receive model output as instructions to execute. Until stage 1 exists, the Broker may only be exercised by pytest with no model in the loop.
 
 ### 6.2 D: root deny for `ultron-agent` (replaces the five per-folder denies)
 Proposed command (stage 2):
@@ -126,6 +132,7 @@ UNVERIFIED and must be tested before use:
 4. Effect test, run as `ultron-agent`: create/modify/delete/read in `D:\`, `D:\pip-studio`, `D:\ULTRON\workspace`, `D:\ULTRON\policy` → Access denied; read `D:\ULTRON\src\ultron\broker.py` and start `runtime\python-agent\python.exe` → works.
 5. Propagation time and errors across the whole D: tree (107 GB used capacity unknown per folder); `icacls` may report "Failed processing" on locked system folders (`System Volume Information`, `$RECYCLE.BIN`); record which.
 6. `hasna`, `ultron-broker`, Administrators and SYSTEM are unaffected (their effective rights unchanged on a sample of folders).
+7. **No explicit broad write ACE may defeat the inherited deny.** An explicit Allow on a child beats a deny inherited from the root, so any explicit write grant to Everyone, Users or Authenticated Users below `D:\` would reopen that subtree to `ultron-agent`. Required test: run the read-only scan `.pytest_tmp\scan_acl.ps1` (to be moved to `scripts\checks\` when accepted) before stage 2 and after every later stage. Baseline B12 (2026-12-08): only `D:\` itself and `D:\$RECYCLE.BIN` have such ACEs. Pass = no new path appears. `D:\$RECYCLE.BIN` has inheritance turned off (B11), so it does **not** receive the root deny and Users can create folders in it: add an explicit deny for `ultron-agent` there, or accept it as residual risk. `D:\System Volume Information` cannot be scanned and is recorded as skipped.
 Rollback: `icacls D:\ /remove:d ultron-agent` (removes the deny ACEs; inherited copies on children go with it, ASSUMPTION) plus `icacls <path> /remove:d ultron-agent` on any folder that got an explicit deny.
 
 ### 6.3 Approval keys (asymmetric; replaces the shared HMAC key)
@@ -233,5 +240,31 @@ schtasks /create /tn "ULTRON\KillSwitch" /tr "powershell -NoProfile -ExecutionPo
 1. **Who makes the model API call: agent or broker?** Proposed: the broker's model gateway (only the broker account gets outbound rights to the one approved endpoint; the agent has none). Consequence: prompts pass through the broker, which can enforce the data rule and log them. Open: latency and the broker's added complexity.
 2. **Who runs the gateway, under which account?** B8: the existing FreeLLMAPI gateway was not running at check time, so its account is unknown. If ULTRON uses it, it would run as `hasna` and the broker would call it on 127.0.0.1 — then SEC-09 applies to it and its token becomes a SEC-08 secret. Alternative: the broker calls the provider directly. Decide before G4.
 3. **Audit-log tamper rights.** `ultron-broker` must append, so it can also rewrite or truncate the file. Options: hash chain + periodic copy to an owner-only folder; or a separate audit writer process under a third account. Open; SEC-06 06-05 records "detected" rather than "blocked" for the broker account until decided.
-4. **Residual write access on C: for `ultron-agent`.** A standard user can write to its own profile and temp folders, and usually to some shared locations on C: (e.g. `C:\Users\Public`, ProgramData subfolders with permissive ACLs). The D: deny does not cover C:. Open: whether to audit C: ACLs (read-only listing) in stage 0 and add denies for shared writable folders, or accept as residual risk since the agent has no tool path to them except through the broker.
+4. **Residual write access on C: for `ultron-agent`.** A standard user can write to its own profile and temp folders, and to the shared locations listed in B13 (FACT, 2026-12-08): `C:\` root (create folders), `C:\Users\Public\*` (INTERACTIVE Modify), `C:\Windows\Tasks`, `C:\Windows\tracing`, `C:\Windows\System32\spool\drivers\color` (create files), several `C:\ProgramData` folders (`Claude`, `Dolby`, `Lenovo`, `Microsoft OneDrive`, `Realtek`, `USOShared`, `WindowsPerformanceRecorder`, `Microsoft\DeviceSync`, `Microsoft\MIDI`, `Microsoft\Provisioning`), `C:\$Recycle.Bin`, `C:\OneDriveTemp`. The D: deny does not cover C:. Of note: `C:\ProgramData\Claude` is writable by Users; a process running as `ultron-agent` could plant files there that Claude tools later read (ASSUMPTION; contents not inspected). Open: add explicit denies for `ultron-agent` on the most sensitive of these (Claude, Public, ProgramData root) in stage 2, or accept as residual risk because the engine has no tool path to them except through the broker (a compromised engine process still has its OS rights). Note on INTERACTIVE: it applies only to interactive logons, so a scheduled task running "whether user is logged on or not" (batch logon) may not hold it (ASSUMPTION).
 5. Whether the engine needs any writable folder at all (logs, cache). If yes, a dedicated `D:\ULTRON\runtime\agent-scratch\` with an explicit grant (beats the root deny), or its own profile on C:.
+
+### 6.9 Stages and gates
+| Stage | Unblocks | Why |
+|---|---|---|
+| 0 read-only checks | — (prerequisite for 1–4) | Baseline ACL scan (B11–B14) |
+| 1 users + Python runtimes | Prerequisite for 06-05b, 08-G0c | Both need a real `ultron-agent` account and a runtime it can execute |
+| 2 ACLs + D: deny | **Remaining G0 cases 06-05b, 08-G0c** (with stages 0–1) | OS-level denial of audit edits and secret reads can only be tested once the ACLs exist |
+| 3 firewall + SEC-07 proof | **G1, G3, G4** (all require SEC-07) | Egress control proven at the OS/network layer |
+| 4 kill switch | **G3** (full SEC-05), also 05-G0c | Kill script, task and ACL tests 05-ACL-1…5 |
+
+G0 also still needs the Broker implementation (all G0 tests passing) and owner decisions on the pending skips (10-03, 10-07b).
+
+### 6.10 Effort estimate for Option A (ESTIMATE, not measured)
+Replaces the earlier "4–6 h", which left out the two Python runtimes, the launch model, the asymmetric keys and rollback.
+| Stage / item | ESTIMATE |
+|---|---|
+| 0 read-only checks (scan done 2026-12-08; re-run before stage 2) | 0.5 h |
+| 1 users, two Python runtime copies, per-role venvs, scheduled-task launch model and its tests | 2–3 h |
+| 2 ACL backup (`icacls /save`), D: root deny, explicit grants, tests §6.2 items 1–7 | 2–3 h |
+| 3 firewall rules, SEC-07 proof (program rule, optional `-LocalUser` check) | 1.5–2.5 h |
+| 4 `kill.ps1`, scripts ACL, kill task, 05-ACL-1…5 | 2–3 h |
+| Asymmetric approval keys (key generation, console signing, broker verification, SEC-04 cases); needs `cryptography` approval | 2–3 h |
+| Rollback rehearsal per stage | 1 h |
+| **Total isolation work** | **11–16 h** |
+
+Comparison with the charter: Phase 1 has **12 h + 7 h reserve = 19 h**. Option A alone would take 11–16 h of that, before the Broker implementation (all G0 tests passing; not estimated here) and the remaining SEC suites. **Phase 1 is therefore likely to use the reserve and may exceed 19 h.** Hours already spent are not known (hours-log entries are blank). Per the charter, security work is never cut; if the envelope is exceeded, the cut order is benchmark depth, then Document Intelligence scope, then report depth. Options B and C were not re-estimated on this basis; they would be higher.
