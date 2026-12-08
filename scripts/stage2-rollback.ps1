@@ -57,12 +57,20 @@ function Invoke-Icacls([string[]]$IcaclsArgs, [switch]$TolerateKnown) {
         $ErrorActionPreference = $prevEap
     }
     $out | ForEach-Object { Write-Host "        $_" }
-    if ($code -ne 0) {
-        if (-not $TolerateKnown) { Stop-Script "icacls exit code $code" }
+    # With /c, icacls exits 0 even when files fail (FACT, tested 2026-12-08), so the summary line
+    # "Failed processing N files" is checked too. No summary line = result unknown = stop (fail closed).
+    $summary = @($out | Where-Object { $_ -match 'Failed processing \d+ files' })
+    if ($summary.Count -eq 0) { Stop-Script "icacls printed no 'Failed processing N files' summary (exit code $code); result unknown" }
+    $failed = 0
+    foreach ($s in $summary) { if ($s -match 'Failed processing (\d+) files') { $failed += [int]$Matches[1] } }
+    if ($code -ne 0 -or $failed -gt 0) {
+        if (-not $TolerateKnown) { Stop-Script "icacls exit code $code, failed files $failed" }
         $failLines = @($out | Where-Object { $_ -match ':\s.*(denied|cannot|failed)' -and $_ -notmatch '^Successfully processed' })
         $unexpected = @($failLines | Where-Object { $l = $_; -not ($TolerableFailurePaths | Where-Object { $l.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) })
-        if ($unexpected.Count -gt 0 -or $failLines.Count -eq 0) { Stop-Script "icacls exit code $code with unexpected failures" }
-        Write-Check "icacls exit code $code; only tolerated paths failed"
+        if ($unexpected.Count -gt 0 -or $failLines.Count -eq 0 -or $failLines.Count -lt $failed) {
+            Stop-Script "icacls exit code $code, failed files $failed, failure lines $($failLines.Count): unexpected failures"
+        }
+        Write-Check "icacls exit code $code, failed files $failed; only tolerated paths failed"
     }
 }
 
