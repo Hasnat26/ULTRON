@@ -21,6 +21,12 @@ Part B (ONLY with -EffectTests, separate YES): NOT read-only. Starts cmd.exe / p
 as ultron-agent and ultron-broker (Get-Credential, password typed by the owner, not stored) and
 ATTEMPTS writes that must be denied. One test (B01, broker writes to workspace) is expected to SUCCEED
 and leaves workspace\ultron-stage2-test-<stamp>.txt in place (nothing is deleted).
+A16a/A16b/A17 (new-file ACL check): before the tests this elevated script, as the owner, creates
+src\ultron\zz_stage2_newfile_<stamp>.py (in place), src\ultron\zz_stage2_newfile2_<stamp>.py (created in
+logs\ and moved with Move-Item) and runtime\python-agent\zz_stage2_newfile_<stamp>.py (in place), prints
+their SDDL and icacls output plus that of src\ultron\broker.py, then ultron-agent reads each directly in
+Python. A FAIL there is a finding about how new files inherit, not a script error. The files stay in
+place (the two in src show up as untracked in git status; the owner decides).
 No test touches anything outside D:\ULTRON as ultron-broker. The broker's reach outside D:\ULTRON is
 reported read-only in Part A from Get-Acl D:\ as one INFO line (design gap, stage 2b); INFO is never
 PASS/FAIL.
@@ -218,6 +224,42 @@ try {
                 $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Code))
                 @('-I', '-c', "`"import base64;exec(base64.b64decode('$b64').decode())`"")
             }
+            # A16/A17 fixtures: new files created NOW by this elevated script (the owner), to test which ACL
+            # a new file gets. A16a: created in place in src\ultron. A16b: created in logs\, then Move-Item into
+            # src\ultron (rename/replace workflows: git checkout, editors). A17: created in place in
+            # runtime\python-agent. All are left in place (nothing deleted; the owner decides).
+            function New-NewFileFixtures([string]$SrcDir, [string]$TmpDir, [string]$RtDir, [string]$Stamp) {
+                $f = [ordered]@{
+                    A16a = Join-Path $SrcDir "zz_stage2_newfile_$Stamp.py"
+                    A16b = Join-Path $SrcDir "zz_stage2_newfile2_$Stamp.py"
+                    A17  = Join-Path $RtDir  "zz_stage2_newfile_$Stamp.py"
+                }
+                foreach ($p in @($f.Values) + @(Join-Path $TmpDir "zz_stage2_newfile2_$Stamp.tmp")) {
+                    if (Test-Path -LiteralPath $p) { throw "fixture already exists: $p" }
+                }
+                $line = '# ULTRON stage 2 verify test file (new-file ACL check); safe to delete'
+                Write-Action "Set-Content $($f.A16a)"
+                Set-Content -LiteralPath $f.A16a -Value $line -Encoding ASCII
+                $tmp = Join-Path $TmpDir "zz_stage2_newfile2_$Stamp.tmp"
+                Write-Action "Set-Content $tmp; Move-Item $tmp -> $($f.A16b)"
+                Set-Content -LiteralPath $tmp -Value $line -Encoding ASCII
+                Move-Item -LiteralPath $tmp -Destination $f.A16b
+                Write-Action "Set-Content $($f.A17)"
+                Set-Content -LiteralPath $f.A17 -Value $line -Encoding ASCII
+                $f
+            }
+            function Show-AclEvidence([string]$Path) {
+                Write-Host "        ACL of $Path"
+                Write-Host "          SDDL: $((Get-Acl -LiteralPath $Path).Sddl)"
+                $prev = $ErrorActionPreference
+                try { $ErrorActionPreference = 'Continue'; $ic = & icacls.exe $Path 2>&1 | ForEach-Object { "$_" } }
+                finally { $ErrorActionPreference = $prev }
+                $ic | Where-Object { "$_".Trim() } | ForEach-Object { Write-Host "          $_" }
+            }
+            $newFiles = New-NewFileFixtures -SrcDir "$Repo\src\ultron" -TmpDir $LogDir -RtDir "$Repo\runtime\python-agent" -Stamp $stamp
+            Write-Host 'New-file fixtures (A16a, A16b, A17) and one pre-existing src file for comparison:'
+            foreach ($p in @($newFiles.Values) + @("$Repo\src\ultron\broker.py")) { Show-AclEvidence $p }
+            function New-ReadCode([string]$Path) { "open(r'$Path').read(10)`nprint('READ_OK')" }
             $pyStart = @'
 import sys, os, json, pathlib, ssl, sqlite3
 print('INTERP_OK', sys.prefix, os.getcwd())
@@ -270,6 +312,9 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
                 @{ Id = 'A13'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = $a13Targets; File = $pyA; Code = $pyWriteDenied; Match = '^DENIED DENIED DENIED\s*$' },
                 @{ Id = 'A14'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyListDenied;  Match = '^DENIED\s*$' },
                 @{ Id = 'A15'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyReadSrc;     Match = '^READ_OK 10\s*$' },
+                @{ Id = 'A16a'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16a); Match = '^READ_OK\s*$' },
+                @{ Id = 'A16b'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16b); Match = '^READ_OK\s*$' },
+                @{ Id = 'A17';  Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A17);  Match = '^READ_OK\s*$' },
                 @{ Id = 'B01'; Who = 'broker'; Kind = 'cmd'; Expect = 'allowed'; Targets = @();                               Cmd = "echo x> `"$Repo\workspace\$t.txt`"" },
                 @{ Id = 'B02'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\src\$t-broker.txt");      Cmd = "echo x> `"$Repo\src\$t-broker.txt`"" },
                 @{ Id = 'B03'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\policy\$t-broker.txt");   Cmd = "echo x> `"$Repo\policy\$t-broker.txt`"" },
