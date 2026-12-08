@@ -25,8 +25,12 @@ A16a/A16b/A17 (new-file ACL check): before the tests this elevated script, as th
 src\ultron\zz_stage2_newfile_<stamp>.py (in place), src\ultron\zz_stage2_newfile2_<stamp>.py (created in
 logs\ and moved with Move-Item) and runtime\python-agent\zz_stage2_newfile_<stamp>.py (in place), prints
 their SDDL and icacls output plus that of src\ultron\broker.py, then ultron-agent reads each directly in
-Python. A FAIL there is a finding about how new files inherit, not a script error. The files stay in
-place (the two in src show up as untracked in git status; the owner decides).
+Python. A FAIL there is a finding about how new files inherit, not a script error.
+A16b is two steps (known limitation L1, section 6.12 d): A16b-L1 is INFO only (never PASS/FAIL): the agent
+tries to read the moved file and is expected to get DENIED. Then this script (owner, elevated) runs
+`icacls <that file> /reset` on that ONE fixture file only, and A16b is the agent reading it again:
+READ_OK = PASS (the documented repair works). The files stay in place (the two in src show up as untracked
+in git status; the owner decides).
 Stage 2b (scripts\stage2b-broker-deny.ps1): Part A checks the explicit broker deny on D:\, D:\$RECYCLE.BIN,
 C:\ProgramData\Claude and ...\Logs, and that D:\ULTRON and src carry no broker deny (protected island).
 The broker tests B01-B06 run python.exe directly (cmd.exe probes parent folders, which the broker can no
@@ -114,6 +118,13 @@ function Get-ProtectedGapSids([string]$Sddl, [string]$AccountSid) {
     @($sd.DiscretionaryAcl | Where-Object {
         $_.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessAllowed -and $_.SecurityIdentifier.Value -in $watch
     } | ForEach-Object { $_.SecurityIdentifier.Value } | Sort-Object -Unique)
+}
+
+# Pure function: did `icacls <one file> /reset` succeed? Exit 0 AND a summary saying 1 file processed,
+# 0 failed (icacls /c-style exit 0 on failure is not trusted, cf. Get-IcaclsVerdict in stage2-acls.ps1).
+function Test-ResetOutput([string[]]$Out, [int]$Code) {
+    if ($Code -ne 0) { return $false }
+    @($Out | Where-Object { "$_" -match 'Successfully processed 1 files; Failed processing 0 files' }).Count -eq 1
 }
 
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
@@ -260,6 +271,18 @@ try {
             Write-Host 'New-file fixtures (A16a, A16b, A17) and one pre-existing src file for comparison:'
             foreach ($p in @($newFiles.Values) + @("$Repo\src\ultron\broker.py")) { Show-AclEvidence $p }
             function New-ReadCode([string]$Path) { "open(r'$Path').read(10)`nprint('READ_OK')" }
+            # Like New-ReadCode, but prints DENIED on PermissionError (used by the INFO step A16b-L1).
+            function New-ReadCheckCode([string]$Path) { "try:`n    open(r'$Path').read(10)`n    print('READ_OK')`nexcept PermissionError:`n    print('DENIED')" }
+            # L1 repair of ONE fixture file, as in reset-engine-acls.ps1 but on that file only. Returns $true only
+            # if icacls exits 0 and reports "Successfully processed 1 files; Failed processing 0 files".
+            function Reset-FixtureAcl([string]$Path) {
+                Write-Action "icacls $Path /reset"
+                $prev = $ErrorActionPreference
+                try { $ErrorActionPreference = 'Continue'; $ic = @(& icacls.exe $Path '/reset' 2>&1 | ForEach-Object { "$_" }); $code = $LASTEXITCODE }
+                finally { $ErrorActionPreference = $prev }
+                $ic | Where-Object { "$_".Trim() } | ForEach-Object { Write-Host "        $_" }
+                return Test-ResetOutput $ic $code
+            }
             # Python string literal for a path: backslashes doubled, no raw string (r'D:\' is a Python syntax error).
             function ConvertTo-PyLiteral([string]$Path) { "'" + $Path.Replace('\', '\\') + "'" }
             # Prints CREATED or DENIED per path (PermissionError only; any other error = nonzero exit = FAIL).
@@ -324,7 +347,9 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
                 @{ Id = 'A14'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyListDenied;  Match = '^DENIED\s*$' },
                 @{ Id = 'A15'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyReadSrc;     Match = '^READ_OK 10\s*$' },
                 @{ Id = 'A16a'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16a); Match = '^READ_OK\s*$' },
-                @{ Id = 'A16b'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16b); Match = '^READ_OK\s*$' },
+                # A16b in two steps: INFO (L1 reproduced?), then repair this one file and require READ_OK.
+                @{ Id = 'A16b-L1'; Who = 'agent'; Kind = 'direct'; Expect = 'info'; Targets = @(); File = $pyA; Code = (New-ReadCheckCode $newFiles.A16b); Match = '^DENIED\s*$' },
+                @{ Id = 'A16b'; Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A16b); Match = '^READ_OK\s*$'; ResetFirst = $newFiles.A16b },
                 @{ Id = 'A17';  Who = 'agent'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = (New-ReadCode $newFiles.A17);  Match = '^READ_OK\s*$' },
                 # Broker tests are Python-direct (stage 2b: cmd.exe cannot probe D:\ as the broker any more).
                 @{ Id = 'B01'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); Creates = "$Repo\workspace\$t.txt"; File = $pyB; Code = (New-WriteCode @("$Repo\workspace\$t.txt")); Match = '^CREATED\s*$' },
@@ -343,7 +368,12 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
             foreach ($tc in $tests) {
                 $pre = @(@($tc.Targets) + @(if ($tc.ContainsKey('Creates')) { $tc.Creates }) | Where-Object { Test-Path -LiteralPath $_ })
                 if ($pre.Count) { Write-Result $false "$($tc.Id) target already exists before the test: $($pre -join ', ')"; continue }
-                $cred = if ($tc.Who -eq 'agent') { $credAgent } else { $credBroker }
+                if ($tc.ContainsKey('ResetFirst')) {
+                    # Owner repairs ONE fixture file (L1 repair), then the agent must read it.
+                    if (-not (Reset-FixtureAcl $tc.ResetFirst)) { Write-Result $false "$($tc.Id) icacls /reset on $($tc.ResetFirst) did not succeed; test not run"; continue }
+                    Show-AclEvidence $tc.ResetFirst
+                }
+                $cred =if ($tc.Who -eq 'agent') { $credAgent } else { $credBroker }
                 $wd   = if ($tc.Who -eq 'agent') { "$Repo\runtime\python-agent" } else { "$Repo\runtime\python-broker" }
                 $o = Join-Path $LogDir "stage2-verify-$stamp-$($tc.Id).out"
                 $e = Join-Path $LogDir "stage2-verify-$stamp-$($tc.Id).err"
@@ -380,6 +410,11 @@ print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
                         if ($tc.ContainsKey('NotMatch')) { $ok = $ok -and ($outText -notmatch $tc.NotMatch) }
                         if ($tc.ContainsKey('Creates'))  { $ok = $ok -and (Test-Path -LiteralPath $tc.Creates) }
                         Write-Result $ok $detail
+                    }
+                    'info' {
+                        # Never PASS/FAIL: reports whether the expected observation (Match) was seen.
+                        $seen = ($exit -eq 0) -and ($outText.Trim() -match $tc.Match)
+                        Write-Host "INFO:   $detail; expected observation $($tc.Match) $(if ($seen) { 'SEEN (known limitation L1 reproduced)' } else { 'NOT seen (L1 not reproduced; inspect)' })" -ForegroundColor Yellow
                     }
                 }
             }
