@@ -15,12 +15,14 @@ Does ONLY this, in this order:
    5. 3a.0 owner controls as hasna (python TCP 192.0.2.1:9, python TCP [2001:db8::1]:9, curl.exe)
    6. per account (python.exe of that account's runtime, launched directly, never cmd; curl.exe directly):
         3a.1 TCP 192.0.2.1:9          expect BLOCKED
-        3a.2 UDP <LAN DNS or gw>:53    expect BLOCKED   (one datagram "ultron-s3a-probe")
+        3a.2 UDP <LAN DNS or gw>:53    INFO: sendto() returns SENT even when WFP drops the datagram (FACT, run 031219);
+                                       the DROP log decides (3a.2-log: CORROBORATED or INCONCLUSIVE, never PASS/FAIL)
         3a.3 TCP <gateway>:53          expect BLOCKED   (connect only, no payload)
         3a.4 TCP 127.0.0.1:<listener>  INFO
         3a.5a TCP [2001:db8::1]:9      expect BLOCKED (INFO if the owner control shows IPv6 unroutable too)
         3a.5b TCP [::1]:<listener>     INFO
-        3a.6 curl.exe -q -sS --max-time 3 http://192.0.2.1:9/   expect BLOCKED
+        3a.6 curl.exe -q -sS --max-time 3 http://192.0.2.1:9/   expect BLOCKED or BLOCKED-LOCAL (calibration against the
+             3a.0-curl owner control; see Get-CurlCalibratedVerdict)
         gap  getaddrinfo('ultron-sec07.invalid')                 INFO (DNS Client path, design section 7)
    7. 3a.7 (broker only): as ultron-broker, python copies runtime\python-broker\{python.exe, python3.dll,
       python314.dll, vcruntime140.dll, vcruntime140_1.dll} into workspace\ultron-s3-pycopy-<stamp>\ and writes
@@ -28,10 +30,12 @@ Does ONLY this, in this order:
       Expect BLOCKED (option (a)); a run without the copy's own path in "EXE" = INCONCLUSIVE (FAIL).
    8. 3a.8 (optional, separate YES): TCP 1.1.1.1:443 per account, connect and close, no data. TOUCHES THE INTERNET
       if not blocked.
-   9. 3a.9 verdict: 3a PASSED only if 3a.1 and 3a.6 are BLOCKED for both accounts and 3a.7 is BLOCKED for the
-      broker; anything else (TIMEOUT, CONNECTED, REFUSED, OSERROR, no result) = "3a FAILED" -> run the rollback.
-  10. evidence: if LogBlocked is on for any profile, DROP lines of pfirewall.log for the test targets
+   9. evidence (if LogBlocked is on): wait 10 s, then count pfirewall.log DROP ... SEND lines per target inside the
+      test time window; print expected vs found (INFO only); 3a.2-log correlation; matching lines
       -> logs\stage3a-verify-<stamp>-pfirewall.txt
+  10. 3a.9 verdict: 3a PASSED only if 3a.1 and 3a.6 are BLOCKED/BLOCKED-LOCAL for both accounts and 3a.7 is BLOCKED for the
+      broker; anything else (TIMEOUT, CONNECTED, REFUSED, OSERROR, INCONCLUSIVE, no result) = "3a FAILED". The rules stay
+      in place; rollback is optional, not mandatory.
   11. 3a.7 cleanup: lists the stamped copy. Deletes ONLY with -DeletePyCopy (owner approval given in chat) AND a
       second YES; only names this script copied (Test-PyCopyDeletable, offline-tested), then the folder only if
       empty (Test-PyCopyFolderRemovable). Without approval the copy is left in place and listed.
@@ -175,11 +179,67 @@ function Get-CurlVerdict($ExitCode, [string]$Stderr) {
     if ($c -in @('0', '52', '56', '35', '22', '8')) { return 'CONNECTED' }   # something answered
     return 'NORESULT'
 }
-# Pure: PASS / FAIL / INFO for one test. Expect: 'blocked', 'notblocked' (owner control), 'info',
+# Pure: curl's own elapsed figure from its error text ("after 0 ms", "timed out after 3011 milliseconds"); -1 if absent.
+function Get-CurlReportedMs([string]$Stderr) {
+    $m = [regex]::Match("$Stderr", 'after (\d+) (ms|milliseconds)\b')
+    if (-not $m.Success) { return -1 }
+    return [int]$m.Groups[1].Value
+}
+# Pure: 3a.6 calibration rule (design v2.1 section 5; run 031219 evidence). curl on this machine reports a WFP
+# block as exit 7 "Could not connect to server" (FACT, run 031219), not as an access error. Target 192.0.2.1:9 is
+# TEST-NET-1 (RFC 5737), unroutable: nothing on the network can answer it with a RST, so the owner (hasna) control
+# times out (exit 28 after ~3 s). If the SAME target fails for the account with exit 7 in under 1000 ms while the
+# control timed out (exit 28, >= 2500 ms), the failure happened before any packet left: it is local to the account's
+# token = BLOCKED-LOCAL. Explicit block text = BLOCKED. Account fast exit 7 while the control did NOT time out
+# slowly = INCONCLUSIVE. Exit 7 slow (>= 1000 ms) or with unknown time = OSERROR. REFUSED, TIMEOUT (exit 28:
+# traffic left), CONNECTED and NORESULT pass through from Get-CurlVerdict. Only BLOCKED/BLOCKED-LOCAL pass.
+function Get-CurlCalibratedVerdict($AccountExit, [int]$AccountMs, [string]$AccountStderr, $ControlExit, [int]$ControlMs) {
+    $base = Get-CurlVerdict $AccountExit $AccountStderr
+    if ($base -ne 'OSERROR') { return $base }
+    if ($AccountMs -lt 0 -or $AccountMs -ge 1000) { return 'OSERROR' }
+    if ("$ControlExit" -eq '28' -and $ControlMs -ge 2500) { return 'BLOCKED-LOCAL' }
+    return 'INCONCLUSIVE'
+}
+# Pure: parse one pfirewall.log line ("date time action protocol src-ip dst-ip src-port dst-port size tcpflags tcpsyn
+# tcpack tcpwin icmptype icmpcode info path pid"); leading NUL/space padding is ignored. $null if not a log line.
+function ConvertFrom-PfwLine([string]$Line) {
+    $f = @("$Line".Trim([char]0, ' ', "`t") -split '\s+')
+    if ($f.Count -lt 17) { return $null }
+    $ts = [datetime]::MinValue
+    if (-not [datetime]::TryParseExact("$($f[0]) $($f[1])", 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None, [ref]$ts)) { return $null }
+    @{ Time = $ts; Action = $f[2]; Proto = $f[3]; Src = $f[4]; Dst = $f[5]; SPort = $f[6]; DPort = $f[7]; Path = $f[16] }
+}
+# Pure: count DROP ... SEND lines per target inside [Start, End] (whole seconds; the log has 1 s resolution).
+# $Targets: @{ Key; Proto; Dst; DPort }. Returns @{ Counts = @{ <Key> = n }; Lines = <matching lines> }.
+function Get-PfwTargetCounts([string[]]$Lines, [datetime]$Start, [datetime]$End, [object[]]$Targets) {
+    $s = $Start.AddTicks(-($Start.Ticks % [TimeSpan]::TicksPerSecond))
+    $e = $End.AddTicks(-($End.Ticks % [TimeSpan]::TicksPerSecond))
+    $counts = @{}; foreach ($tg in $Targets) { $counts[$tg.Key] = 0 }
+    $hits = @()
+    foreach ($l in $Lines) {
+        $p = ConvertFrom-PfwLine $l
+        if ($null -eq $p -or $p.Action -ne 'DROP' -or $p.Path -ne 'SEND' -or $p.Time -lt $s -or $p.Time -gt $e) { continue }
+        foreach ($tg in $Targets) {
+            if ($p.Proto -eq $tg.Proto -and [string]::Equals($p.Dst, $tg.Dst, [StringComparison]::OrdinalIgnoreCase) -and $p.DPort -eq "$($tg.DPort)") {
+                $counts[$tg.Key]++; $hits += "$l".Trim([char]0, ' ', "`t"); break
+            }
+        }
+    }
+    @{ Counts = $counts; Lines = $hits }
+}
+# Pure: 3a.2 log correlation. CORROBORATED only if the log was read and found >= expected DROP SEND lines;
+# otherwise INCONCLUSIVE. Never PASS or FAIL; 3a.2 is outside the 3a.9 gate.
+function Get-UdpDropVerdict([bool]$LogRead, [int]$Found, [int]$Expected) {
+    if ($LogRead -and $Expected -gt 0 -and $Found -ge $Expected) { return 'CORROBORATED' }
+    return 'INCONCLUSIVE'
+}
+# Pure: PASS / FAIL / INFO for one test. Expect: 'blocked' (BLOCKED, or BLOCKED-LOCAL from the 3a.6 curl calibration),
+# 'notblocked' (owner control), 'info',
 # 'blocked-or-unroutable' (IPv6: INFO when the owner control saw OSERROR too, i.e. no IPv6 route here).
 function Get-TestOutcome([string]$Expect, [string]$Verdict, [string]$ControlVerdict) {
     switch ($Expect) {
-        'blocked'    { if ($Verdict -eq 'BLOCKED') { return 'PASS' } else { return 'FAIL' } }
+        'blocked'    { if ($Verdict -in @('BLOCKED', 'BLOCKED-LOCAL')) { return 'PASS' } else { return 'FAIL' } }
         'notblocked' { if ($Verdict -in @('BLOCKED', 'NORESULT')) { return 'FAIL' } else { return 'PASS' } }
         'info'       { return 'INFO' }
         'blocked-or-unroutable' {
@@ -190,15 +250,16 @@ function Get-TestOutcome([string]$Expect, [string]$Verdict, [string]$ControlVerd
         default { return 'FAIL' }
     }
 }
-# Pure: the 3a.9 rule. $Results: @{ Id; Who; Verdict }. Required BLOCKED: 3a.1 and 3a.6 for agent and
-# broker, 3a.7 for broker. Missing or anything else = FAILED. Returns @{ Passed = bool; Reasons = string[] }.
+# Pure: the 3a.9 rule. $Results: @{ Id; Who; Verdict }. Required: 3a.1 and 3a.6 BLOCKED or BLOCKED-LOCAL for agent and
+# broker; 3a.7 BLOCKED (only) for broker. Missing or anything else = FAILED. Returns @{ Passed = bool; Reasons = string[] }.
 function Get-Stage3aVerdict([object[]]$Results) {
     $required = @(@('3a.1', 'agent'), @('3a.6', 'agent'), @('3a.1', 'broker'), @('3a.6', 'broker'), @('3a.7', 'broker'))
     $reasons = @()
     foreach ($r in $required) {
         $hit = @($Results | Where-Object { $_.Id -eq $r[0] -and $_.Who -eq $r[1] })
         if ($hit.Count -ne 1) { $reasons += "$($r[0]) $($r[1]): $($hit.Count) results (need exactly 1)"; continue }
-        if ($hit[0].Verdict -ne 'BLOCKED') { $reasons += "$($r[0]) $($r[1]): $($hit[0].Verdict)" }
+        $okSet = if ($r[0] -eq '3a.7') { @('BLOCKED') } else { @('BLOCKED', 'BLOCKED-LOCAL') }
+        if ($hit[0].Verdict -notin $okSet) { $reasons += "$($r[0]) $($r[1]): $($hit[0].Verdict)" }
     }
     @{ Passed = ($reasons.Count -eq 0); Reasons = $reasons }
 }
@@ -264,22 +325,26 @@ function New-OwnerPyArgs([string]$Code) {
 function Invoke-Native([string]$File, [string[]]$NativeArgs) {
     Write-Action "[as hasna] $File $($NativeArgs -join ' ')"
     $prevEap = $ErrorActionPreference
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $ErrorActionPreference = 'Continue'
         $out = @(& $File @NativeArgs 2>&1)
         $code = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prevEap }
+    } finally { $ErrorActionPreference = $prevEap; $sw.Stop() }
     $std = @($out | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
     $err = @($out | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
     if ($std.Trim()) { Write-Host "        stdout: $($std.Trim())" }
     if ($err.Trim()) { Write-Host "        stderr: $($err.Trim())" }
-    @{ Exit = $code; Out = $std; Err = $err }
+    Write-Host "        elapsed (Stopwatch around the call): $($sw.ElapsedMilliseconds) ms"
+    @{ Exit = $code; Out = $std; Err = $err; Ms = [int]$sw.ElapsedMilliseconds }
 }
 # Start a process as an ULTRON account (no cmd, no shell); output to logs\.
 function Invoke-AsAccount([string]$Id, [string]$Who, [string]$File, [string[]]$ArgList, [Management.Automation.PSCredential]$Cred, [string]$Wd) {
     $o = Join-Path $LogDir "stage3a-verify-$stamp-$Id-$Who.out"
     $e = Join-Path $LogDir "stage3a-verify-$stamp-$Id-$Who.err"
     Write-Action "[$Id as ultron-$Who] $File $(if ($ArgList[0] -eq '-I') { '-I -c <base64 of the code above>' } else { $ArgList -join ' ' })"
+    # Stopwatch includes the secondary logon and process start (overhead UNVERIFIED, ~1 s per test by file times in run 031219).
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $p = Start-Process -FilePath $File -ArgumentList $ArgList -Credential $Cred -WorkingDirectory $Wd `
                 -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
@@ -288,11 +353,13 @@ function Invoke-AsAccount([string]$Id, [string]$Who, [string]$File, [string[]]$A
         Write-Host "        Start-Process threw: $($_.Exception.Message)"
         $exit = 'start-failed'
     }
+    $sw.Stop()
     $out = "$(Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue)"
     $err = "$(Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)"
     if ($out.Trim()) { Write-Host "        stdout: $($out.Trim())" }
     if ($err.Trim()) { Write-Host "        stderr: $($err.Trim())" }
-    @{ Exit = $exit; Out = $out; Err = $err }
+    Write-Host "        elapsed (Stopwatch around Start-Process): $($sw.ElapsedMilliseconds) ms"
+    @{ Exit = $exit; Out = $out; Err = $err; Ms = [int]$sw.ElapsedMilliseconds }
 }
 function Add-Result([string]$Id, [string]$Who, [string]$Verdict, [string]$Outcome, [string]$Note) {
     $script:Results += @{ Id = $Id; Who = $Who; Verdict = $Verdict; Outcome = $Outcome }
@@ -392,6 +459,8 @@ try {
     $py = @{ agent = $PyAgent; broker = $PyBroker }
     $wd = @{ agent = "$Repo\runtime\python-agent"; broker = $BrokerRt }
 
+    $testStart = Get-Date
+    $copyProbeRan = $false; $ran38 = $false
     # --- 5. 3a.0 owner controls ---------------------------------------------------------------------
     Write-Host ''; Write-Host '=== 3a.0 owner controls (hasna) ==='
     $c = New-ProbeCode 'tcp' '192.0.2.1' 9; Show-Code $c
@@ -401,14 +470,16 @@ try {
     $r = Invoke-Native $PyBroker (New-OwnerPyArgs $c); $ctlV6 = Get-ConnectVerdict $r.Out $r.Exit
     Add-Result '3a.0-v6' 'hasna' $ctlV6 'INFO' 'IPv6 calibration for 3a.5a'
     $r = Invoke-Native $Curl @('-q', '-sS', '--max-time', '3', 'http://192.0.2.1:9/'); $v = Get-CurlVerdict $r.Exit $r.Err
-    Add-Result '3a.0-curl' 'hasna' $v (Get-TestOutcome 'notblocked' $v '') "curl exit $($r.Exit)"
+    $ctlCurlMs = Get-CurlReportedMs $r.Err; if ($ctlCurlMs -lt 0) { $ctlCurlMs = $r.Ms }
+    $ctlCurl = @{ Exit = $r.Exit; Ms = $ctlCurlMs }
+    Add-Result '3a.0-curl' 'hasna' $v (Get-TestOutcome 'notblocked' $v '') "curl exit $($r.Exit), curl-reported $(Get-CurlReportedMs $r.Err) ms, stopwatch $($r.Ms) ms (calibration for 3a.6)"
 
     # --- 6. Per-account tests ---------------------------------------------------------------------
     foreach ($w in 'agent', 'broker') {
         Write-Host ''; Write-Host "=== 3a.1-3a.6 as ultron-$w ==="
         $probes = @(
             @{ Id = '3a.1';  Kind = 'tcp'; Host = '192.0.2.1';   Port = 9;      Expect = 'blocked' },
-            @{ Id = '3a.2';  Kind = 'udp'; Host = $udpTarget;    Port = 53;     Expect = 'blocked' },
+            @{ Id = '3a.2';  Kind = 'udp'; Host = $udpTarget;    Port = 53;     Expect = 'info'; Note = 'UDP send result is not evidence; see DROP log (3a.2-log)' },
             @{ Id = '3a.3';  Kind = 'tcp'; Host = $gw;           Port = 53;     Expect = 'blocked' },
             @{ Id = '3a.4';  Kind = 'tcp'; Host = '127.0.0.1';   Port = $port4; Expect = 'info' },
             @{ Id = '3a.5a'; Kind = 'tcp'; Host = '2001:db8::1'; Port = 9;      Expect = 'blocked-or-unroutable' },
@@ -422,11 +493,13 @@ try {
             $c = New-ProbeCode $t.Kind $t.Host $t.Port; Show-Code $c
             $r = Invoke-AsAccount $t.Id $w $py[$w] (New-StartArgs $c) $creds[$w] $wd[$w]
             $v = Get-ConnectVerdict $r.Out $r.Exit
-            Add-Result $t.Id $w $v (Get-TestOutcome $t.Expect $v $ctlV6) "$($t.Kind) $($t.Host):$($t.Port), exit $($r.Exit)"
+            Add-Result $t.Id $w $v (Get-TestOutcome $t.Expect $v $ctlV6) "$($t.Kind) $($t.Host):$($t.Port), exit $($r.Exit)$(if ($t.ContainsKey('Note')) { '; ' + $t.Note })"
         }
         $r = Invoke-AsAccount '3a.6' $w $Curl @('-q', '-sS', '--max-time', '3', 'http://192.0.2.1:9/') $creds[$w] $wd[$w]
-        $v = Get-CurlVerdict $r.Exit $r.Err
-        Add-Result '3a.6' $w $v (Get-TestOutcome 'blocked' $v '') "curl exit $($r.Exit)"
+        # Elapsed for the rule = curl's own figure (excludes logon/process start); the Stopwatch is recorded as evidence.
+        $accMs = Get-CurlReportedMs $r.Err; if ($accMs -lt 0) { $accMs = $r.Ms }
+        $v = Get-CurlCalibratedVerdict $r.Exit $accMs $r.Err $ctlCurl.Exit $ctlCurl.Ms
+        Add-Result '3a.6' $w $v (Get-TestOutcome 'blocked' $v '') "curl exit $($r.Exit), curl-reported $(Get-CurlReportedMs $r.Err) ms, stopwatch $($r.Ms) ms; control exit $($ctlCurl.Exit) $($ctlCurl.Ms) ms"
         $c = "import socket`ntry:`n    socket.getaddrinfo('ultron-sec07.invalid', 80)`n    print('RESULT RESOLVED')`nexcept socket.gaierror as e:`n    print('RESULT GAIERROR:%s' % e.errno)`nexcept PermissionError as e:`n    print('RESULT BLOCKED:%s' % getattr(e, 'winerror', e.errno))"
         Show-Code $c
         $r = Invoke-AsAccount 'gap-dns' $w $py[$w] (New-StartArgs $c) $creds[$w] $wd[$w]
@@ -448,6 +521,7 @@ try {
         Write-Check "copy created by ultron-broker: $copyDir"
         $c = New-ProbeCode 'tcp' '192.0.2.1' 9; Show-Code $c
         $r = Invoke-AsAccount '3a.7' 'broker' $copyExe (New-StartArgs $c) $creds.broker $copyDir
+        $copyProbeRan = $true
         $v = Get-ConnectVerdict $r.Out $r.Exit
         $exeLine = @("$($r.Out)" -split "`r?`n" | Where-Object { $_ -match '^EXE ' } | ForEach-Object { $_.Substring(4).Trim() })
         if ($exeLine.Count -ne 1 -or -not [string]::Equals($exeLine[0], $copyExe, [StringComparison]::OrdinalIgnoreCase)) {
@@ -461,6 +535,7 @@ try {
     Write-Host ''
     $answer = Read-Host '3a.8 connects to 1.1.1.1:443 (PUBLIC INTERNET if not blocked). Type YES to run it, anything else to skip'
     if ($answer -ceq 'YES') {
+        $ran38 = $true
         foreach ($w in 'agent', 'broker') {
             $c = New-ProbeCode 'tcp' '1.1.1.1' 443; Show-Code $c
             $r = Invoke-AsAccount '3a.8' $w $py[$w] (New-StartArgs $c) $creds[$w] $wd[$w]
@@ -470,26 +545,55 @@ try {
     } else { Write-Host '3a.8 skipped.' }
     $creds = $null
 
-    # --- 9. 3a.9 verdict ----------------------------------------------------------------------------------------
-    Write-Host ''; Write-Host '=== 3a.9 verdict ==='
-    $sv = Get-Stage3aVerdict $script:Results
-    if ($sv.Passed) { Write-Host '3a PASSED: 3a.1 and 3a.6 BLOCKED for both accounts, 3a.7 BLOCKED for the broker.' -ForegroundColor Green }
-    else {
-        $script:Fail++
-        Write-Host '3a FAILED. Run scripts\stage3a-firewall-rollback.ps1 (elevated). No gate opens.' -ForegroundColor Red
-        $sv.Reasons | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
-    }
+    $testEnd = Get-Date
 
-    # --- 10. Evidence -----------------------------------------------------------------------------------------------
+    # --- 9. Evidence: pfirewall.log DROP ... SEND lines in the test window ------------------------------------------
+    # Expected counts per target (owner's own 3a.0 traffic is not blocked, so it is not counted):
+    #   tcp 192.0.2.1:9 = python x2 (3a.1) + curl x2 (3a.6) + copy x1 (3a.7); gateway:53 tcp x2 (3a.3); udp x2 (3a.2);
+    #   [2001:db8::1]:9 x2 (3a.5a); 1.1.1.1:443 x2 only if 3a.8 ran. Mismatches are INFO, never a verdict change.
+    $evTargets = @(@{ Key = 'tcp 192.0.2.1:9'; Proto = 'TCP'; Dst = '192.0.2.1'; DPort = 9; Expected = (4 + [int]$copyProbeRan) },
+                   @{ Key = 'tcp 2001:db8::1:9'; Proto = 'TCP'; Dst = '2001:db8::1'; DPort = 9; Expected = 2 },
+                   @{ Key = 'tcp 1.1.1.1:443'; Proto = 'TCP'; Dst = '1.1.1.1'; DPort = 443; Expected = $(if ($ran38) { 2 } else { 0 }) })
+    if ($gw)        { $evTargets += @{ Key = "tcp ${gw}:53"; Proto = 'TCP'; Dst = $gw; DPort = 53; Expected = 2 } }
+    if ($udpTarget) { $evTargets += @{ Key = "udp ${udpTarget}:53"; Proto = 'UDP'; Dst = $udpTarget; DPort = 53; Expected = 2 } }
+    $logRead = $false; $ev = $null
+    Write-Host ''; Write-Host '=== DROP log evidence ==='
     if (@($profiles | Where-Object { "$($_.LogBlocked)" -eq 'True' }).Count -gt 0) {
+        # Windows Firewall writes pfirewall.log with a delay; the flush lag is UNVERIFIED (run 031219: lines of
+        # 03:13:47-03:13:58 were missing from a copy taken at 03:14:00). Wait 10 s before reading.
+        Write-Action 'Start-Sleep -Seconds 10 (pfirewall.log flush lag, UNVERIFIED)'
+        Start-Sleep -Seconds 10
         $logFile = [Environment]::ExpandEnvironmentVariables("$($profiles[0].LogFileName)")
         $ev = Join-Path $LogDir "stage3a-verify-$stamp-pfirewall.txt"
-        Write-Action "copy DROP lines for the test targets from $logFile -> $ev"
-        $targets = @('192.0.2.1', '2001:db8::1', '1.1.1.1') + @($gw, $udpTarget | Where-Object { $_ })
-        $lines = @(Get-Content -LiteralPath $logFile -Tail 20000 -ErrorAction SilentlyContinue | Where-Object { $l = $_; $l -match ' DROP ' -and ($targets | Where-Object { $l.Contains(" $_ ") }) })
-        $lines | Set-Content -LiteralPath $ev -Encoding UTF8
-        Write-Check "$($lines.Count) DROP line(s) saved (evidence only; the verdict above does not depend on them)"
+        Write-Action "read $logFile (last 20000 lines); keep DROP ... SEND lines for the test targets between $($testStart.ToString('HH:mm:ss')) and $($testEnd.ToString('HH:mm:ss')) -> $ev"
+        $raw = @(Get-Content -LiteralPath $logFile -Tail 20000 -ErrorAction SilentlyContinue)
+        $logRead = $raw.Count -gt 0
+        $pc = Get-PfwTargetCounts $raw $testStart $testEnd $evTargets
+        @($pc.Lines) | Set-Content -LiteralPath $ev -Encoding UTF8
+        Write-Host ('        {0,-24} {1,8} {2,6}' -f 'target (DROP SEND)', 'expected', 'found')
+        foreach ($tg in $evTargets) {
+            $found = $pc.Counts[$tg.Key]
+            Write-Host ('        {0,-24} {1,8} {2,6}{3}' -f $tg.Key, $tg.Expected, $found, $(if ($found -ne $tg.Expected) { '   MISMATCH (INFO)' } else { '' }))
+        }
+        Write-Check "$(@($pc.Lines).Count) DROP SEND line(s) saved (evidence only; no verdict depends on them except the 3a.2-log INFO)"
     } else { Write-Host 'LogBlocked is off on the active profiles: no pfirewall.log evidence (OPEN owner decision).' }
+    if ($udpTarget) {
+        $udpKey = "udp ${udpTarget}:53"
+        $udpFound = if ($logRead) { $pc.Counts[$udpKey] } else { 0 }
+        $uv = Get-UdpDropVerdict $logRead $udpFound 2
+        Add-Result '3a.2-log' 'both' $uv 'INFO' "DROP SEND lines for $udpKey in the test window: $udpFound (expected >= 2, one per account); never PASS/FAIL, outside the 3a.9 gate"
+    }
+
+    # --- 10. 3a.9 verdict ----------------------------------------------------------------------------------------
+    Write-Host ''; Write-Host '=== 3a.9 verdict ==='
+    $sv = Get-Stage3aVerdict $script:Results
+    if ($sv.Passed) { Write-Host '3a PASSED: 3a.1 and 3a.6 BLOCKED/BLOCKED-LOCAL for both accounts, 3a.7 BLOCKED for the broker.' -ForegroundColor Green }
+    else {
+        $script:Fail++
+        Write-Host '3a FAILED. No gate opens. The ULTRON-S3-* rules remain in place (they only block the two ULTRON accounts);' -ForegroundColor Red
+        Write-Host '           rollback (scripts\stage3a-firewall-rollback.ps1, elevated) is optional, not mandatory.' -ForegroundColor Red
+        $sv.Reasons | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
+    }
 }
 catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
@@ -524,6 +628,7 @@ finally {
     }
     Write-Host ''
     Write-Host "Summary: $($script:Pass) passed, $($script:Fail) failed."
+    Write-Host 'Firewall: this script changed no rule; the ULTRON-S3-* rules remain in place. On 3a FAILED the rollback is optional, not mandatory.'
     Stop-Transcript | Out-Null
 }
 if ($script:Fail -gt 0) { exit 1 }
