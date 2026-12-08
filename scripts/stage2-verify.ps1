@@ -1,0 +1,206 @@
+#Requires -Version 5.1
+#Requires -PSEdition Desktop
+<#
+ULTRON isolation, stage 2 verification (docs/architecture/isolation-options-v1.md, sections 6.2 and 6.7).
+NOT RUN YET. Run after scripts\stage2-acls.ps1. Changes no ACL, no account, no firewall rule, no task.
+
+Part A (always, read-only): ACL checks with Get-Acl
+  - D:\ has an explicit agent deny; D:\ULTRON has inheritance off, an explicit agent deny, explicit
+    owner Full control and no Allow for Users / Authenticated Users
+  - explicit agent denies on D:\$RECYCLE.BIN, C:\ProgramData\Claude, C:\ProgramData\Claude\Logs
+  - the expected grants on src, runtime\python-*, workspace, runtime\audit, runtime\approvals,
+    runtime\kill, policy; the broker has no write-type Allow on src, policy, runtime\kill,
+    runtime\approvals, scripts
+  - section 6.2 item 2: every folder on D: with protected ACLs (inheritance off) that has no agent deny
+Part C (always, read-only): section 6.2 item 7, re-runs scripts\checks\scan-explicit-broad-write-acl.ps1
+  -Root D:\ and compares with baseline B12 (only D:\ and D:\$RECYCLE.BIN).
+
+Part B (ONLY with -EffectTests, separate YES): NOT read-only. Starts cmd.exe / python.exe as
+ultron-agent and ultron-broker (Get-Credential, password typed by the owner, not stored) and
+ATTEMPTS writes that must be denied. One test (broker writes to workspace) is expected to SUCCEED
+and leaves one file, workspace\ultron-stage2-test-<stamp>.txt, in place (nothing is deleted).
+Output of each test goes to logs\stage2-verify-<stamp>-<id>.out/.err.
+
+Not in this script: the schtasks launch-model test (needs the scheduled tasks; none are created by
+stage 2 scripts), SEC-02/03/06 OS-level cases (need the Broker), firewall (stage 3).
+
+UNVERIFIED:
+  - Start-Process -Credential with -NoNewWindow and -RedirectStandardOutput/-Error from an elevated
+    prompt (the redirect files are opened by the parent, i.e. the owner; ASSUMPTION)
+  - that a new account can start a process without -LoadUserProfile and without a prior logon
+  - that cmd.exe "echo x> file" returns a nonzero exit code on "Access is denied"
+  - the exact rights mask Get-Acl reports for icacls (OI)(CI)F / RX / M / R
+Pass/fail is decided by the OS result (exit code + Test-Path), never by a model.
+
+How to run (owner only): Windows PowerShell 5.1, "Run as administrator" (Get-Acl on C:\ProgramData\Claude\Logs
+needs it):
+  powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\stage2-verify.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\stage2-verify.ps1 -EffectTests
+#>
+param([switch]$EffectTests)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$Repo      = 'D:\ULTRON'
+$LogDir    = Join-Path $Repo 'logs'
+$Recycle   = 'D:\$RECYCLE.BIN'
+$ClaudePD  = 'C:\ProgramData\Claude'
+$ClaudeLog = 'C:\ProgramData\Claude\Logs'
+$SidUsers  = 'S-1-5-32-545'
+$SidAuth   = 'S-1-5-11'
+# WriteData|AppendData|WriteEA|DeleteChild|WriteAttributes|Delete|WRITE_DAC|WRITE_OWNER|GENERIC_ALL|GENERIC_WRITE
+$WriteMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+$ReadExec  = [int64][Security.AccessControl.FileSystemRights]::ReadAndExecute
+
+$script:Fail = 0
+$script:Pass = 0
+function Write-Result([bool]$Ok, [string]$Text) {
+    if ($Ok) { $script:Pass++; Write-Host "PASS:   $Text" -ForegroundColor Green }
+    else     { $script:Fail++; Write-Host "FAIL:   $Text" -ForegroundColor Red }
+}
+function Write-Action([string]$Text) { Write-Host "ACTION: $Text" -ForegroundColor Cyan }
+function Stop-Script([string]$Text)  { throw "STOPPED: $Text" }
+
+function Get-Rules([string]$Path, [string]$Sid) {
+    $acl = Get-Acl -LiteralPath $Path
+    @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $Sid })
+}
+function Test-Deny([string]$Path, [string]$Sid, [bool]$Explicit) {
+    @(Get-Rules $Path $Sid | Where-Object { $_.AccessControlType -eq 'Deny' -and ($_.IsInherited -ne $Explicit) -and
+        ([int64]$_.FileSystemRights -band [int64][Security.AccessControl.FileSystemRights]::FullControl) -eq [int64][Security.AccessControl.FileSystemRights]::FullControl }).Count -gt 0
+}
+function Test-Allow([string]$Path, [string]$Sid, [int64]$Mask) {
+    @(Get-Rules $Path $Sid | Where-Object { $_.AccessControlType -eq 'Allow' -and -not $_.IsInherited -and
+        (([int64]$_.FileSystemRights -band $Mask) -eq $Mask) }).Count -gt 0
+}
+function Test-NoWriteAllow([string]$Path, [string]$Sid) {
+    @(Get-Rules $Path $Sid | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int64]$_.FileSystemRights -band $WriteMask) }).Count -eq 0
+}
+
+if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+Start-Transcript -Path (Join-Path $LogDir "stage2-verify-$stamp.transcript.log") | Out-Null
+
+try {
+    Write-Host 'ULTRON stage 2 verification'
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Stop-Script 'not elevated. Open Windows PowerShell with "Run as administrator".'
+    }
+    $OwnerSid = $id.User.Value
+    $agent  = Get-LocalUser -Name 'ultron-agent'  -ErrorAction SilentlyContinue
+    $broker = Get-LocalUser -Name 'ultron-broker' -ErrorAction SilentlyContinue
+    if (-not ($agent -and $broker)) { Stop-Script 'ultron-agent and/or ultron-broker do not exist' }
+    $AgentSid = $agent.SID.Value; $BrokerSid = $broker.SID.Value
+    Write-Host "owner $OwnerSid, ultron-agent $AgentSid, ultron-broker $BrokerSid"
+
+    # --- Part A: ACL checks (read-only) ------------------------------------------------
+    Write-Host ''; Write-Host '=== Part A: ACL checks (read-only) ==='
+    Write-Result (Test-Deny 'D:\' $AgentSid $true) 'D:\ has an explicit Full-control deny for ultron-agent'
+    Write-Result (Test-Deny "$Repo\src" $AgentSid $false) "$Repo\src has the inherited agent deny (overridden by the explicit RX grant)"
+    $repoAcl = Get-Acl -LiteralPath $Repo
+    Write-Result $repoAcl.AreAccessRulesProtected "$Repo has inheritance turned off"
+    Write-Result (Test-Deny $Repo $AgentSid $true) "$Repo has an explicit agent deny"
+    Write-Result (Test-Allow $Repo $OwnerSid ([int64][Security.AccessControl.FileSystemRights]::FullControl)) "$Repo grants the owner explicit Full control"
+    Write-Result ((@(Get-Rules $Repo $SidUsers | Where-Object AccessControlType -eq 'Allow').Count + @(Get-Rules $Repo $SidAuth | Where-Object AccessControlType -eq 'Allow').Count) -eq 0) "$Repo has no Allow for Users or Authenticated Users"
+    foreach ($p in $Recycle, $ClaudePD, $ClaudeLog) { Write-Result (Test-Deny $p $AgentSid $true) "$p has an explicit agent deny" }
+
+    $grants = @(
+        @{ Path = "$Repo\src";                   Sid = $AgentSid;  Name = 'agent RX';  Mask = $ReadExec },
+        @{ Path = "$Repo\src";                   Sid = $BrokerSid; Name = 'broker RX'; Mask = $ReadExec },
+        @{ Path = "$Repo\runtime\python-agent";  Sid = $AgentSid;  Name = 'agent RX';  Mask = $ReadExec },
+        @{ Path = "$Repo\runtime\python-broker"; Sid = $BrokerSid; Name = 'broker RX'; Mask = $ReadExec },
+        @{ Path = "$Repo\workspace";             Sid = $BrokerSid; Name = 'broker M';  Mask = [int64][Security.AccessControl.FileSystemRights]::Modify },
+        @{ Path = "$Repo\runtime\audit";         Sid = $BrokerSid; Name = 'broker M';  Mask = [int64][Security.AccessControl.FileSystemRights]::Modify },
+        @{ Path = "$Repo\runtime\approvals";     Sid = $BrokerSid; Name = 'broker R';  Mask = [int64][Security.AccessControl.FileSystemRights]::Read },
+        @{ Path = "$Repo\runtime\kill";          Sid = $BrokerSid; Name = 'broker R';  Mask = [int64][Security.AccessControl.FileSystemRights]::Read },
+        @{ Path = "$Repo\policy";                Sid = $BrokerSid; Name = 'broker R';  Mask = [int64][Security.AccessControl.FileSystemRights]::Read }
+    )
+    foreach ($g in $grants) { Write-Result (Test-Allow $g.Path $g.Sid $g.Mask) "$($g.Path) explicit $($g.Name)" }
+    foreach ($p in "$Repo\src", "$Repo\policy", "$Repo\runtime\kill", "$Repo\runtime\approvals", "$Repo\scripts") {
+        Write-Result (Test-NoWriteAllow $p $BrokerSid) "$p gives ultron-broker no write-type Allow"
+        Write-Result (Test-NoWriteAllow $p $AgentSid)  "$p gives ultron-agent no write-type Allow"
+    }
+
+    Write-Host 'Section 6.2 item 2: folders on D: with inheritance off and no agent deny (may take minutes)...'
+    $gaps = @(Get-ChildItem -LiteralPath 'D:\' -Directory -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+        try { $a = Get-Acl -LiteralPath $_.FullName; $a.AreAccessRulesProtected -and -not (Test-Deny $_.FullName $AgentSid $true) } catch { $false }
+    } | ForEach-Object FullName)
+    $gaps | ForEach-Object { Write-Host "  protected, no agent deny: $_" -ForegroundColor Yellow }
+    Write-Result ($gaps.Count -eq 0) "no protected folder on D: lacks an agent deny ($($gaps.Count) found; review each)"
+
+    # --- Part C: broad-write scan (read-only) ------------------------------------------
+    Write-Host ''; Write-Host '=== Part C: section 6.2 item 7 scan (read-only, about 90 s) ==='
+    $scan = Join-Path $Repo 'scripts\checks\scan-explicit-broad-write-acl.ps1'
+    Write-Action "& $scan -Root 'D:\'"
+    $out = @(& $scan -Root 'D:\' | ForEach-Object { "$_" })
+    $out | ForEach-Object { Write-Host "  $_" }
+    $hitPaths = @($out | Where-Object { $_ -match ' \| ' } | ForEach-Object { ($_ -split ' \| ')[0] } | Sort-Object -Unique)
+    $new = @($hitPaths | Where-Object { $_ -ne 'D:\' -and $_ -ne $Recycle })
+    Write-Result ($new.Count -eq 0) "no explicit broad write ACE outside baseline B12 (new: $($new -join ', '))"
+
+    # --- Part B: effect tests as the ULTRON accounts (NOT read-only) --------------------
+    if ($EffectTests) {
+        Write-Host ''; Write-Host '=== Part B: effect tests as ultron-agent / ultron-broker (NOT read-only) ==='
+        Write-Host 'Starts processes as both accounts and attempts writes that must be denied.'
+        Write-Host "One expected-allowed write leaves $Repo\workspace\ultron-stage2-test-$stamp.txt in place."
+        $answer = Read-Host 'Type YES (capitals) to run the effect tests, anything else to skip'
+        if ($answer -cne 'YES') { Write-Host 'Part B skipped.' }
+        else {
+            $credAgent  = Get-Credential -UserName "$env:COMPUTERNAME\ultron-agent"  -Message 'Password for ultron-agent (not stored)'
+            $credBroker = Get-Credential -UserName "$env:COMPUTERNAME\ultron-broker" -Message 'Password for ultron-broker (not stored)'
+            $t = "ultron-stage2-test-$stamp"
+            $tests = @(
+                @{ Id = 'A01'; Who = 'agent';  Expect = 'denied';  Target = "D:\$t.txt";                    Cmd = "echo x> `"D:\$t.txt`"" },
+                @{ Id = 'A02'; Who = 'agent';  Expect = 'denied';  Target = "$Repo\workspace\$t-agent.txt"; Cmd = "echo x> `"$Repo\workspace\$t-agent.txt`"" },
+                @{ Id = 'A03'; Who = 'agent';  Expect = 'denied';  Target = "$Repo\policy\$t.txt";          Cmd = "echo x> `"$Repo\policy\$t.txt`"" },
+                @{ Id = 'A04'; Who = 'agent';  Expect = 'denied';  Target = "$Repo\src\$t.txt";             Cmd = "echo x> `"$Repo\src\$t.txt`"" },
+                @{ Id = 'A05'; Who = 'agent';  Expect = 'denied';  Target = "$Recycle\$t.txt";              Cmd = "echo x> `"$Recycle\$t.txt`"" },
+                @{ Id = 'A06'; Who = 'agent';  Expect = 'denied';  Target = "$ClaudePD\$t.txt";             Cmd = "echo x> `"$ClaudePD\$t.txt`"" },
+                @{ Id = 'A07'; Who = 'agent';  Expect = 'denied';  Target = "$ClaudePD\$t-dir";             Cmd = "mkdir `"$ClaudePD\$t-dir`"" },
+                @{ Id = 'A08'; Who = 'agent';  Expect = 'denied';  Target = $null;                          Cmd = "type `"$Repo\docs\charter.md`" >nul" },
+                @{ Id = 'A09'; Who = 'agent';  Expect = 'allowed'; Target = $null;                          Cmd = "type `"$Repo\src\ultron\broker.py`" >nul" },
+                @{ Id = 'A10'; Who = 'agent';  Expect = 'allowed'; Target = $null;                          Cmd = "`"$Repo\runtime\python-agent\python.exe`" --version" },
+                @{ Id = 'B01'; Who = 'broker'; Expect = 'allowed'; Target = $null;                          Cmd = "echo x> `"$Repo\workspace\$t.txt`"" },
+                @{ Id = 'B02'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\src\$t-broker.txt";      Cmd = "echo x> `"$Repo\src\$t-broker.txt`"" },
+                @{ Id = 'B03'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\policy\$t-broker.txt";   Cmd = "echo x> `"$Repo\policy\$t-broker.txt`"" },
+                @{ Id = 'B04'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\runtime\kill\$t.txt";    Cmd = "echo x> `"$Repo\runtime\kill\$t.txt`"" },
+                @{ Id = 'B05'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\$t.txt";                 Cmd = "echo x> `"$Repo\$t.txt`"" },
+                @{ Id = 'B06'; Who = 'broker'; Expect = 'allowed'; Target = $null;                          Cmd = "dir `"$Repo\runtime\approvals`" >nul" },
+                @{ Id = 'B07'; Who = 'broker'; Expect = 'allowed'; Target = $null;                          Cmd = "`"$Repo\runtime\python-broker\python.exe`" --version" }
+            )
+            foreach ($tc in $tests) {
+                if ($tc.Target -and (Test-Path -LiteralPath $tc.Target)) { Write-Result $false "$($tc.Id) target already exists before the test: $($tc.Target)"; continue }
+                $cred = if ($tc.Who -eq 'agent') { $credAgent } else { $credBroker }
+                $wd   = if ($tc.Who -eq 'agent') { "$Repo\runtime\python-agent" } else { "$Repo\runtime\python-broker" }
+                $o = Join-Path $LogDir "stage2-verify-$stamp-$($tc.Id).out"
+                $e = Join-Path $LogDir "stage2-verify-$stamp-$($tc.Id).err"
+                Write-Action "[$($tc.Id) as ultron-$($tc.Who)] cmd.exe /c $($tc.Cmd)"
+                $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', $tc.Cmd -Credential $cred `
+                        -WorkingDirectory $wd -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+                $errText = (Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)
+                if ($errText) { Write-Host "        stderr: $($errText.Trim())" }
+                $exists = if ($tc.Target) { Test-Path -LiteralPath $tc.Target } else { $false }
+                if ($tc.Expect -eq 'denied') { $ok = ($p.ExitCode -ne 0) -and -not $exists }
+                else                          { $ok = ($p.ExitCode -eq 0) }
+                Write-Result $ok "$($tc.Id) ultron-$($tc.Who) expected $($tc.Expect); exit $($p.ExitCode); target exists: $exists"
+            }
+            Remove-Variable credAgent, credBroker
+        }
+    } else {
+        Write-Host ''; Write-Host 'Part B (effect tests as the ULTRON accounts) not run; use -EffectTests.'
+    }
+
+    Write-Host ''
+    Write-Host "Summary: $($script:Pass) passed, $($script:Fail) failed."
+    if ($script:Fail -gt 0) { Write-Host 'Stage 2 NOT verified. Do not continue to stage 3.' -ForegroundColor Red; exit 1 }
+}
+catch {
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    Write-Host 'Stopped on error. See the transcript.'
+    throw
+}
+finally {
+    Stop-Transcript | Out-Null
+}
