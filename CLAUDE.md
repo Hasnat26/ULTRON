@@ -17,7 +17,7 @@ Security work follows docs/security/phase-1-security-acceptance-v1.md and docs/s
 
 ## Workspace
 - Never run destructive commands, never install software without asking me, never read or write outside this repo, never touch my other folders.
-- This repo is D:\ULTRON. Other D: folders (hasnat-ai-ecosystem, pip-studio, tools, US-Shorts-Factory, 64 bit) and C: are off limits.
+- Only D:\ULTRON is in scope. Every other folder on D: or C:, existing or future, is off limits.
 - Agent-created files go in workspace/. Policy and approval files are never writable by the agent.
 
 ## Architecture principles
