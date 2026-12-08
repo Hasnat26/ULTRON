@@ -294,3 +294,24 @@ Replaces the earlier "4–6 h", which left out the two Python runtimes, the laun
 | **Total isolation work** | **11–16 h** |
 
 Comparison with the charter: Phase 1 has **12 h + 7 h reserve = 19 h**. Option A alone would take 11–16 h of that, before the Broker implementation (all G0 tests passing; not estimated here) and the remaining SEC suites. **Phase 1 is therefore likely to use the reserve and may exceed 19 h.** Hours already spent are not known (hours-log entries are blank). Per the charter, security work is never cut; if the envelope is exceeded, the cut order is benchmark depth, then Document Intelligence scope, then report depth. Options B and C were not re-estimated on this basis; they would be higher.
+
+### 6.11 Logon rights and run order (added 2026-12-08)
+**Sign-in screen and interactive logon.** Both accounts are created as ordinary local users, so by default they appear on the Windows sign-in screen and can log on interactively with their password (ASSUMPTION: default Windows 11 behaviour for local users in Users). Neither needs an interactive session.
+- Proposed: add `ultron-agent` and `ultron-broker` to the user right "Deny log on locally" (`SeDenyInteractiveLogonRight`) and "Deny log on through Remote Desktop Services" (`SeDenyRemoteInteractiveLogonRight`), via `secpol.msc` → Local Policies → User Rights Assignment. Effect: nobody can sign in as them at the console or over RDP, even with the password. Not done by any stage script yet; needs owner approval (system setting).
+- Hiding them from the sign-in screen (registry `SpecialAccounts\UserList`) is a cosmetic option only; the deny rights are the control. UNVERIFIED: exact registry path and behaviour on build 26300; not proposed for now.
+- Test after the change: try to sign in as each account at the console → refused with a policy message.
+
+**Batch logon right: UNVERIFIED.** The scheduled-task launch model (§6.5, "run whether user is logged on or not") needs a batch logon (`SeBatchLogonRight`, "Log on as a batch job"). UNVERIFIED whether members of Users hold it by default on this machine, whether Task Scheduler grants it when the task is created, and whether "Deny log on locally" also affects batch logons (ASSUMPTION: it does not; it is a separate right). Check in `secpol.msc` before stage 2's launch-model test; never grant the accounts "Allow log on locally" to make tasks work.
+- `Start-Process -Credential` in `scripts\stage2-verify.ps1` Part B uses a logon via the secondary-logon service. UNVERIFIED which logon type it uses and whether "Deny log on locally" would then block Part B; if it does, run Part B before setting the deny rights, then set them and re-test the scheduled task.
+
+**Run order.** Stage 1 (`scripts\stage1-accounts-and-runtime.ps1`) and stage 2 (`scripts\stage2-acls.ps1`, then `scripts\stage2-verify.ps1`) are executed back to back by the owner, in one sitting, and only after Hasnat has reviewed all five scripts below and noted their SHA-256 hashes here. Before running, recompute each hash (`Get-FileHash <file> -Algorithm SHA256`) and stop if any differs. Rollback order: `stage2-rollback.ps1` first (it needs the account SIDs), then `stage1-rollback.ps1`.
+
+| Script | SHA-256 (working tree, 2026-12-08) | Reviewed by owner |
+|---|---|---|
+| `scripts\stage1-accounts-and-runtime.ps1` | `D9A332B7DE6FBDA57D72D45BD2CF758E53B55E4E6AADA25714BF3DDD9810D314` | pending |
+| `scripts\stage1-rollback.ps1` | `D9E24C6335E79DEC7AE3C5BC7119A60A9A62566DBF387E83018F7FE7F148CB3A` | pending |
+| `scripts\stage2-acls.ps1` | `91E904BAB5AA06A9408ACFFA247FBE4904128C2C5215EE56E79D185E2E7025CA` | pending |
+| `scripts\stage2-rollback.ps1` | `F0127D20CC6FA2AD864E1BF70B4E1820397CFC7A41375EB384D8E8F9386933AA` | pending |
+| `scripts\stage2-verify.ps1` | `1275A11A1D46C887A1A0886E61BB49C195D18B87C819A1BA240F767579ECA272` | pending |
+
+FACT: these hashes are of the files as they are in the working tree now (LF line endings). `core.autocrlf` is `true` in this repo, so a fresh checkout would write CRLF and the hashes would differ; compare against the working-tree files that were reviewed, or re-hash after review and update this table.
