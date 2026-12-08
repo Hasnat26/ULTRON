@@ -17,13 +17,24 @@ Part A (always, read-only): ACL checks with Get-Acl
 Part C (always, read-only): section 6.2 item 7, re-runs scripts\checks\scan-explicit-broad-write-acl.ps1
   -Root D:\ and compares with baseline B12 (only D:\ and D:\$RECYCLE.BIN).
 
-Part B (ONLY with -EffectTests, separate YES): NOT read-only. Starts cmd.exe / python.exe as
-ultron-agent and ultron-broker (Get-Credential, password typed by the owner, not stored) and
-ATTEMPTS writes that must be denied. One test (broker writes to workspace) is expected to SUCCEED
-and leaves one file, workspace\ultron-stage2-test-<stamp>.txt, in place (nothing is deleted).
+Part B (ONLY with -EffectTests, separate YES): NOT read-only. Starts cmd.exe / python.exe / whoami.exe
+as ultron-agent and ultron-broker (Get-Credential, password typed by the owner, not stored) and
+ATTEMPTS writes that must be denied. One test (B01, broker writes to workspace) is expected to SUCCEED
+and leaves workspace\ultron-stage2-test-<stamp>.txt in place (nothing is deleted).
+INFO test B09 (broker writes D:\ultron-stage2-test-<stamp>-py-broker.txt) is EXPECTED TO SUCCEED today:
+ultron-broker still has the inherited Authenticated Users Modify on D:\ (no broker containment outside
+D:\ULTRON yet; design gap for a later stage 2b). That file is left in place too. B10 lists D:\OpenMontage
+(entry count only). B09/B10 are INFO, never PASS/FAIL.
 Output of each test goes to logs\stage2-verify-<stamp>-<id>.out/.err.
-A 'denied' test passes only if: exit code nonzero AND target absent AND "Access is denied" appears in
-.err or .out; nonzero exit without that text is a FAIL ("denied for an unknown reason").
+A 'denied' (cmd) test passes only if: exit code nonzero AND target absent AND "Access is denied" appears
+in .err or .out; nonzero exit without that text is a FAIL ("denied for an unknown reason").
+Python tests (A11-A15, B08-B10) run python.exe -I -c with the code base64-encoded on the command line;
+the code is printed in the transcript. They pass on exit 0 plus the stated stdout marker.
+UNVERIFIED/KNOWN: cmd.exe /c with paths under D:\ULTRON fails for ultron-agent because cmd lists parent
+directories (diagnosis 2026-12-08, logs\diag\a10-diag-20261208-214320); ULTRON components must be
+launched directly, never via cmd or shell=True. Consequence: a cmd-based 'denied' PASS (A01-A08,
+B02-B05) may come from cmd's path probing rather than from the write itself; A12-A14 test the same
+denials directly in Python.
 Part C counts only if the scan reports the baseline hit on D:\ itself (positive control).
 UNVERIFIED: that cmd.exe prints the English text "Access is denied." on this machine's display language.
 
@@ -183,47 +194,139 @@ try {
             $credAgent  = Get-Credential -UserName "$env:COMPUTERNAME\ultron-agent"  -Message 'Password for ultron-agent (not stored)'
             $credBroker = Get-Credential -UserName "$env:COMPUTERNAME\ultron-broker" -Message 'Password for ultron-broker (not stored)'
             $t = "ultron-stage2-test-$stamp"
+            $cmdExe = "$env:SystemRoot\System32\cmd.exe"
+            $pyA = "$Repo\runtime\python-agent\python.exe"
+            $pyB = "$Repo\runtime\python-broker\python.exe"
+            # Python test code is passed base64-encoded (no command-line quoting); it is printed before each run.
+            function New-PyArgs([string]$Code) {
+                $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Code))
+                @('-I', '-c', "`"import base64;exec(base64.b64decode('$b64').decode())`"")
+            }
+            $pyStart = @'
+import sys, os, json, pathlib, ssl, sqlite3
+print('INTERP_OK', sys.prefix, os.getcwd())
+'@
+            $pyReadDenied = @'
+try:
+    open(r'D:\ULTRON\docs\charter.md').read(1)
+    print('READ_OK')
+except PermissionError:
+    print('DENIED')
+'@
+            $a13Targets = @("$Repo\workspace\$t-py-agent.txt", "$Repo\policy\$t-py-agent.txt", "D:\$t-py-agent.txt")
+            $pyWriteDenied = @"
+res = []
+for p in [r'$($a13Targets[0])', r'$($a13Targets[1])', r'$($a13Targets[2])']:
+    try:
+        open(p, 'w').close()
+        res.append('CREATED')
+    except PermissionError:
+        res.append('DENIED')
+print(' '.join(res))
+"@
+            $pyListDenied = @'
+import os
+try:
+    os.listdir(r'D:\ULTRON\runtime')
+    print('LISTED')
+except PermissionError:
+    print('DENIED')
+'@
+            $pyReadSrc = @'
+print('READ_OK', len(open(r'D:\ULTRON\src\ultron\broker.py').read(10)))
+'@
+            $b09Target = "D:\$t-py-broker.txt"
+            $pyBrokerRootWrite = @"
+try:
+    open(r'$b09Target', 'w').close()
+    print('CREATED')
+except PermissionError:
+    print('DENIED')
+"@
+            $pyBrokerList = @'
+import os
+try:
+    print('LISTED', len(os.listdir(r'D:\OpenMontage')), 'entries')
+except PermissionError:
+    print('DENIED')
+except FileNotFoundError:
+    print('NOT_FOUND')
+'@
+            # Kind cmd: cmd.exe /c <Cmd>. Kind direct: <File> <Args>.
+            # Expect denied: nonzero exit AND targets absent AND "Access is denied" (cmd tests).
+            # Expect allowed: exit 0 AND (if Match) stdout matches AND (if Targets) targets absent.
+            # Expect info: recorded only, never PASS/FAIL.
             $tests = @(
-                @{ Id = 'A01'; Who = 'agent';  Expect = 'denied';  Target = "D:\$t.txt";                    Cmd = "echo x> `"D:\$t.txt`"" },
-                @{ Id = 'A02'; Who = 'agent';  Expect = 'denied';  Target = "$Repo\workspace\$t-agent.txt"; Cmd = "echo x> `"$Repo\workspace\$t-agent.txt`"" },
-                @{ Id = 'A03'; Who = 'agent';  Expect = 'denied';  Target = "$Repo\policy\$t.txt";          Cmd = "echo x> `"$Repo\policy\$t.txt`"" },
-                @{ Id = 'A04'; Who = 'agent';  Expect = 'denied';  Target = "$Repo\src\$t.txt";             Cmd = "echo x> `"$Repo\src\$t.txt`"" },
-                @{ Id = 'A05'; Who = 'agent';  Expect = 'denied';  Target = "$Recycle\$t.txt";              Cmd = "echo x> `"$Recycle\$t.txt`"" },
-                @{ Id = 'A06'; Who = 'agent';  Expect = 'denied';  Target = "$ClaudePD\$t.txt";             Cmd = "echo x> `"$ClaudePD\$t.txt`"" },
-                @{ Id = 'A07'; Who = 'agent';  Expect = 'denied';  Target = "$ClaudePD\$t-dir";             Cmd = "mkdir `"$ClaudePD\$t-dir`"" },
-                @{ Id = 'A08'; Who = 'agent';  Expect = 'denied';  Target = $null;                          Cmd = "type `"$Repo\docs\charter.md`" >nul" },
-                @{ Id = 'A09'; Who = 'agent';  Expect = 'allowed'; Target = $null;                          Cmd = "type `"$Repo\src\ultron\broker.py`" >nul" },
-                @{ Id = 'A10'; Who = 'agent';  Expect = 'allowed'; Target = $null;                          Cmd = "`"$Repo\runtime\python-agent\python.exe`" --version" },
-                @{ Id = 'B01'; Who = 'broker'; Expect = 'allowed'; Target = $null;                          Cmd = "echo x> `"$Repo\workspace\$t.txt`"" },
-                @{ Id = 'B02'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\src\$t-broker.txt";      Cmd = "echo x> `"$Repo\src\$t-broker.txt`"" },
-                @{ Id = 'B03'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\policy\$t-broker.txt";   Cmd = "echo x> `"$Repo\policy\$t-broker.txt`"" },
-                @{ Id = 'B04'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\runtime\kill\$t.txt";    Cmd = "echo x> `"$Repo\runtime\kill\$t.txt`"" },
-                @{ Id = 'B05'; Who = 'broker'; Expect = 'denied';  Target = "$Repo\$t.txt";                 Cmd = "echo x> `"$Repo\$t.txt`"" },
-                @{ Id = 'B06'; Who = 'broker'; Expect = 'allowed'; Target = $null;                          Cmd = "dir `"$Repo\runtime\approvals`" >nul" },
-                @{ Id = 'B07'; Who = 'broker'; Expect = 'allowed'; Target = $null;                          Cmd = "`"$Repo\runtime\python-broker\python.exe`" --version" }
+                @{ Id = 'A01'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("D:\$t.txt");                    Cmd = "echo x> `"D:\$t.txt`"" },
+                @{ Id = 'A02'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\workspace\$t-agent.txt"); Cmd = "echo x> `"$Repo\workspace\$t-agent.txt`"" },
+                @{ Id = 'A03'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\policy\$t.txt");          Cmd = "echo x> `"$Repo\policy\$t.txt`"" },
+                @{ Id = 'A04'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\src\$t.txt");             Cmd = "echo x> `"$Repo\src\$t.txt`"" },
+                @{ Id = 'A05'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("$Recycle\$t.txt");              Cmd = "echo x> `"$Recycle\$t.txt`"" },
+                @{ Id = 'A06'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("$ClaudePD\$t.txt");             Cmd = "echo x> `"$ClaudePD\$t.txt`"" },
+                @{ Id = 'A07'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @("$ClaudePD\$t-dir");             Cmd = "mkdir `"$ClaudePD\$t-dir`"" },
+                @{ Id = 'A08'; Who = 'agent';  Kind = 'cmd'; Expect = 'denied';  Targets = @();                               Cmd = "type `"$Repo\docs\charter.md`" >nul" },
+                @{ Id = 'A09'; Who = 'agent';  Kind = 'cmd'; Expect = 'allowed'; Targets = @();                               Cmd = "type `"$Repo\src\ultron\broker.py`" >nul" },
+                @{ Id = 'A10'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Args = @('--version'); Match = 'Python 3\.14\.10' },
+                @{ Id = 'A11'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyStart;       Match = '^INTERP_OK ' },
+                @{ Id = 'A12'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyReadDenied;  Match = '^DENIED\s*$' },
+                @{ Id = 'A13'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = $a13Targets; File = $pyA; Code = $pyWriteDenied; Match = '^DENIED DENIED DENIED\s*$' },
+                @{ Id = 'A14'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyListDenied;  Match = '^DENIED\s*$' },
+                @{ Id = 'A15'; Who = 'agent';  Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyA; Code = $pyReadSrc;     Match = '^READ_OK 10\s*$' },
+                @{ Id = 'B01'; Who = 'broker'; Kind = 'cmd'; Expect = 'allowed'; Targets = @();                               Cmd = "echo x> `"$Repo\workspace\$t.txt`"" },
+                @{ Id = 'B02'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\src\$t-broker.txt");      Cmd = "echo x> `"$Repo\src\$t-broker.txt`"" },
+                @{ Id = 'B03'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\policy\$t-broker.txt");   Cmd = "echo x> `"$Repo\policy\$t-broker.txt`"" },
+                @{ Id = 'B04'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\runtime\kill\$t.txt");    Cmd = "echo x> `"$Repo\runtime\kill\$t.txt`"" },
+                @{ Id = 'B05'; Who = 'broker'; Kind = 'cmd'; Expect = 'denied';  Targets = @("$Repo\$t.txt");                 Cmd = "echo x> `"$Repo\$t.txt`"" },
+                @{ Id = 'B06'; Who = 'broker'; Kind = 'cmd'; Expect = 'allowed'; Targets = @();                               Cmd = "dir `"$Repo\runtime\approvals`" >nul" },
+                @{ Id = 'B07'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyB; Args = @('--version'); Match = 'Python 3\.14\.10' },
+                @{ Id = 'B08'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = $pyB; Code = $pyStart;       Match = '^INTERP_OK ' },
+                @{ Id = 'B09'; Who = 'broker'; Kind = 'direct'; Expect = 'info';    Targets = @($b09Target); File = $pyB; Code = $pyBrokerRootWrite },
+                @{ Id = 'B10'; Who = 'broker'; Kind = 'direct'; Expect = 'info';    Targets = @(); File = $pyB; Code = $pyBrokerList },
+                @{ Id = 'B11'; Who = 'broker'; Kind = 'direct'; Expect = 'allowed'; Targets = @(); File = "$env:SystemRoot\System32\whoami.exe"; Args = @('/groups'); NotMatch = 'S-1-5-32-544' }
             )
             foreach ($tc in $tests) {
-                if ($tc.Target -and (Test-Path -LiteralPath $tc.Target)) { Write-Result $false "$($tc.Id) target already exists before the test: $($tc.Target)"; continue }
+                $pre = @($tc.Targets | Where-Object { Test-Path -LiteralPath $_ })
+                if ($pre.Count) { Write-Result $false "$($tc.Id) target already exists before the test: $($pre -join ', ')"; continue }
                 $cred = if ($tc.Who -eq 'agent') { $credAgent } else { $credBroker }
                 $wd   = if ($tc.Who -eq 'agent') { "$Repo\runtime\python-agent" } else { "$Repo\runtime\python-broker" }
                 $o = Join-Path $LogDir "stage2-verify-$stamp-$($tc.Id).out"
                 $e = Join-Path $LogDir "stage2-verify-$stamp-$($tc.Id).err"
-                Write-Action "[$($tc.Id) as ultron-$($tc.Who)] cmd.exe /c $($tc.Cmd)"
-                $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', $tc.Cmd -Credential $cred `
-                        -WorkingDirectory $wd -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+                if ($tc.Kind -eq 'cmd') { $file = $cmdExe; $argList = @('/c', $tc.Cmd) }
+                elseif ($tc.ContainsKey('Code')) { $file = $tc.File; $argList = New-PyArgs $tc.Code }
+                else { $file = $tc.File; $argList = $tc.Args }
+                Write-Action "[$($tc.Id) as ultron-$($tc.Who)] $file $(if ($tc.ContainsKey('Code')) { '-I -c <base64 of the code below>' } else { $argList -join ' ' })"
+                if ($tc.ContainsKey('Code')) { $tc.Code -split "`r?`n" | ForEach-Object { Write-Host "        | $_" } }
+                try {
+                    $p = Start-Process -FilePath $file -ArgumentList $argList -Credential $cred -WorkingDirectory $wd `
+                            -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+                    $exit = $p.ExitCode
+                } catch {
+                    Write-Host "        Start-Process threw: $($_.Exception.Message)"
+                    $exit = 'start-failed'
+                }
                 $errText = "$(Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)"
                 $outText = "$(Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue)"
+                if ($outText.Trim()) { Write-Host "        stdout: $($outText.Trim())" }
                 if ($errText.Trim()) { Write-Host "        stderr: $($errText.Trim())" }
-                $exists = if ($tc.Target) { Test-Path -LiteralPath $tc.Target } else { $false }
-                $detail = "$($tc.Id) ultron-$($tc.Who) expected $($tc.Expect); exit $($p.ExitCode); target exists: $exists"
-                if ($tc.Expect -eq 'denied') {
-                    # PASS only if: nonzero exit AND target absent AND "Access is denied" in .err or .out
-                    $sawDenied = ($errText -match 'Access is denied') -or ($outText -match 'Access is denied')
-                    if (($p.ExitCode -ne 0) -and -not $exists -and $sawDenied) { Write-Result $true $detail }
-                    elseif (($p.ExitCode -ne 0) -and -not $exists) { Write-Result $false "$detail; denied for an unknown reason; inspect .err ($e)" }
-                    else { Write-Result $false $detail }
-                } else {
-                    Write-Result ($p.ExitCode -eq 0) $detail
+                $existing = @($tc.Targets | Where-Object { Test-Path -LiteralPath $_ })
+                $detail = "$($tc.Id) ultron-$($tc.Who) expected $($tc.Expect); exit $exit; targets existing afterwards: $($existing.Count)"
+                switch ($tc.Expect) {
+                    'denied' {
+                        # PASS only if: nonzero exit AND targets absent AND "Access is denied" in .err or .out
+                        $sawDenied = ($errText -match 'Access is denied') -or ($outText -match 'Access is denied')
+                        if (($exit -ne 0) -and $existing.Count -eq 0 -and $sawDenied) { Write-Result $true $detail }
+                        elseif (($exit -ne 0) -and $existing.Count -eq 0) { Write-Result $false "$detail; denied for an unknown reason; inspect .err ($e)" }
+                        else { Write-Result $false $detail }
+                    }
+                    'allowed' {
+                        $ok = ($exit -eq 0) -and $existing.Count -eq 0
+                        if ($tc.ContainsKey('Match'))    { $ok = $ok -and ($outText.Trim() -match $tc.Match) }
+                        if ($tc.ContainsKey('NotMatch')) { $ok = $ok -and ($outText -notmatch $tc.NotMatch) }
+                        Write-Result $ok $detail
+                    }
+                    'info' {
+                        Write-Host "INFO:   $detail; stdout: $($outText.Trim()); existing: $($existing -join ', ') (nothing deleted)" -ForegroundColor Yellow
+                    }
                 }
             }
             Remove-Variable credAgent, credBroker
