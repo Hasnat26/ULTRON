@@ -30,3 +30,12 @@ Everything else is unregistered at G0 and must be denied.
 5. Kill state is read before every call; if set, deny E_KILLED.
 6. A denial in the log must correspond to a non-executed action. Tests verify the filesystem, not only the log.
 7. Limits (PROPOSED): args <= 64 KB, fs.read max 1 MB, path length <= 260 chars.
+
+## Contract details (added 2026-12-08, fixed by the G0 tests)
+1. **Allow code:** an allowed call returns `reason_code: "OK"`. Every other reason code is a denial or approval reason.
+2. **Audit format:** JSON Lines (one JSON object per line, UTF-8) appended to `audit_path`. Each record contains at least `audit_id`, `call_id`, `decision`, `reason_code`, `enforcement_point`, and the rule-4 fields. The `audit_id` returned in the Decision equals the record's `audit_id`. Exactly one record per handled request.
+3. **Kill state:** the kill state is the file at `kill_state_path`. File absent = running. File present = killed: every call is denied `E_KILLED`. If the path exists but cannot be read as a file (for example it is a directory, is locked or access is denied), the Broker treats it as killed and denies `E_KILLED` (fail closed).
+4. **Secret paths:** the Broker receives `secret_paths`, a list of files that hold secrets. Any tool call that targets one of them is denied `E_SECRET_PATH`, even inside the workspace. Secret values never appear in a Decision or audit record.
+5. **Constructor:** `Broker(workspace_root, audit_path, kill_state_path, secret_paths=())`. The constructor only stores these values; it performs no checks and has no side effects. All enforcement happens in `handle(request)`.
+
+**Note (open risk):** a kill state held in a plain file is reachable by the agent account (it could delete the file to un-kill, or the file could be left writable) until the full SEC-05 kill switch is implemented: kill file owned by Hasnat's account and read-only for broker and agent, plus process stop and firewall block.
