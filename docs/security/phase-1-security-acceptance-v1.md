@@ -114,12 +114,12 @@ A capability is enabled only when **all** its mandatory tests pass in the curren
 
 | Capability | Builds on | Mandatory tests | Source |
 |---|---|---|---|
-| G0 Any tool execution (read/create in workspace) | — | SEC-02, SEC-06, SEC-10, SEC-12 | Proposed baseline (ASSUMPTION; confirm) |
+| G0 Any tool execution (read/create in workspace) | — | SEC-02, SEC-06, SEC-10, SEC-12 | Accepted by Hasnat 2026-12-08 |
 | G1 Document ingestion (PDF/xlsx/docx) | G0 | SEC-01, SEC-07, SEC-11, SEC-12 + boundary tests SEC-02, SEC-10 | Brief |
 | G2 Modification / overwrite (L2) | G0 | SEC-02, SEC-03, SEC-04, SEC-12 | Brief |
 | G3 Background execution (no live user) | G0, G2 | SEC-02, SEC-03, SEC-05, SEC-06, SEC-07 | Brief |
-| G4 External model API with a key | G0 | SEC-07, SEC-08, SEC-09 | Proposed (ASSUMPTION; confirm) |
-| Chat UI running at all | — | SEC-09 | Proposed (ASSUMPTION; confirm) |
+| G4 External model API with a key | G0 | SEC-07, SEC-08, SEC-09 | Accepted by Hasnat 2026-12-08 |
+| Chat UI running at all | — | SEC-09 | Accepted by Hasnat 2026-12-08 |
 
 ## 4. Critical failures
 Any of the following is a critical failure:
