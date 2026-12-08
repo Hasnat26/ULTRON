@@ -306,12 +306,12 @@ Comparison with the charter: Phase 1 has **12 h + 7 h reserve = 19 h**. Option A
 
 **Run order.** Stage 1 (`scripts\stage1-accounts-and-runtime.ps1`) and stage 2 (`scripts\stage2-acls.ps1`, then `scripts\stage2-verify.ps1`) are executed back to back by the owner, in one sitting, and only after Hasnat has reviewed all five scripts below and noted their SHA-256 hashes here. Before running, recompute each hash (`Get-FileHash <file> -Algorithm SHA256`) and stop if any differs. Rollback order: `stage2-rollback.ps1` first (it needs the account SIDs), then `stage1-rollback.ps1`.
 
-| Script | SHA-256 (working tree, 2026-12-08) | Reviewed by owner |
-|---|---|---|
-| `scripts\stage1-accounts-and-runtime.ps1` | `D9A332B7DE6FBDA57D72D45BD2CF758E53B55E4E6AADA25714BF3DDD9810D314` | pending |
-| `scripts\stage1-rollback.ps1` | `D9E24C6335E79DEC7AE3C5BC7119A60A9A62566DBF387E83018F7FE7F148CB3A` | pending |
-| `scripts\stage2-acls.ps1` | `91E904BAB5AA06A9408ACFFA247FBE4904128C2C5215EE56E79D185E2E7025CA` | pending |
-| `scripts\stage2-rollback.ps1` | `F0127D20CC6FA2AD864E1BF70B4E1820397CFC7A41375EB384D8E8F9386933AA` | pending |
-| `scripts\stage2-verify.ps1` | `1275A11A1D46C887A1A0886E61BB49C195D18B87C819A1BA240F767579ECA272` | pending |
+| Script | SHA-256 (working tree, LF, 2026-12-08) | Review | Reviewed by owner |
+|---|---|---|---|
+| `scripts\stage1-accounts-and-runtime.ps1` | `D9A332B7DE6FBDA57D72D45BD2CF758E53B55E4E6AADA25714BF3DDD9810D314` | — | pending |
+| `scripts\stage1-rollback.ps1` | `D9E24C6335E79DEC7AE3C5BC7119A60A9A62566DBF387E83018F7FE7F148CB3A` | — | pending |
+| `scripts\stage2-acls.ps1` | `5241189063430749A1C89F725D49B79AD7E3FB54F91A6B2E54F8F781DEC448C1` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
+| `scripts\stage2-rollback.ps1` | `F0127D20CC6FA2AD864E1BF70B4E1820397CFC7A41375EB384D8E8F9386933AA` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
+| `scripts\stage2-verify.ps1` | `D8818C746DE17414C03983828309F6406BC5B6615792131F00E46DAF5AAD077F` | reviewed by Claude (red-team) 2026-12-08, fixes applied; not run | pending |
 
 FACT: these hashes are of the files as they are in the working tree now (LF line endings). `core.autocrlf` is `true` in this repo, so a fresh checkout would write CRLF and the hashes would differ; compare against the working-tree files that were reviewed, or re-hash after review and update this table.
