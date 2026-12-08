@@ -12,6 +12,8 @@ Part A (always, read-only): ACL checks with Get-Acl
     runtime\kill, policy; the broker has no write-type Allow on src, policy, runtime\kill,
     runtime\approvals, scripts
   - section 6.2 item 2: every folder on D: with protected ACLs (inheritance off) that has no agent deny
+    AND allows agent / Users / Authenticated Users / Everyone / Interactive / All Application Packages /
+    Network (a GAP); protected folders allowing only owner/Administrators/SYSTEM are counted as INFO
 Part C (always, read-only): section 6.2 item 7, re-runs scripts\checks\scan-explicit-broad-write-acl.ps1
   -Root D:\ and compares with baseline B12 (only D:\ and D:\$RECYCLE.BIN).
 
@@ -81,6 +83,17 @@ function Test-Allow([string]$Path, [string]$Sid, [int64]$Mask) {
 function Test-NoWriteAllow([string]$Path, [string]$Sid) {
     @(Get-Rules $Path $Sid | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int64]$_.FileSystemRights -band $WriteMask) }).Count -eq 0
 }
+# Pure function (section 6.2 item 2): SIDs from the watch list that have an Allow ACE (any flags,
+# inherit-only included) in the DACL of an SDDL string. A protected folder without an agent deny is a
+# GAP only if this returns something; folders allowing only owner/Administrators/SYSTEM are not.
+function Get-ProtectedGapSids([string]$Sddl, [string]$AgentSid) {
+    $watch = @($AgentSid, 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4', 'S-1-15-2-1', 'S-1-5-2')
+    $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl)
+    if (-not $sd.DiscretionaryAcl) { return @('NULL-DACL') }   # no DACL = everyone has full access
+    @($sd.DiscretionaryAcl | Where-Object {
+        $_.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessAllowed -and $_.SecurityIdentifier.Value -in $watch
+    } | ForEach-Object { $_.SecurityIdentifier.Value } | Sort-Object -Unique)
+}
 
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -128,11 +141,20 @@ try {
     }
 
     Write-Host 'Section 6.2 item 2: folders on D: with inheritance off and no agent deny (may take minutes)...'
-    $gaps = @(Get-ChildItem -LiteralPath 'D:\' -Directory -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
-        try { $a = Get-Acl -LiteralPath $_.FullName; $a.AreAccessRulesProtected -and -not (Test-Deny $_.FullName $AgentSid $true) } catch { $false }
-    } | ForEach-Object FullName)
-    $gaps | ForEach-Object { Write-Host "  protected, no agent deny: $_" -ForegroundColor Yellow }
-    Write-Result ($gaps.Count -eq 0) "no protected folder on D: lacks an agent deny ($($gaps.Count) found; review each)"
+    $gaps = @(); $ownerOnly = 0
+    Get-ChildItem -LiteralPath 'D:\' -Directory -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        $path = $_.FullName
+        try {
+            $a = Get-Acl -LiteralPath $path
+            if ($a.AreAccessRulesProtected -and -not (Test-Deny $path $AgentSid $true)) {
+                $sids = @(Get-ProtectedGapSids $a.Sddl $AgentSid)
+                if ($sids.Count -gt 0) { $gaps += "$path  (Allow for: $($sids -join ', '))" } else { $ownerOnly++ }
+            }
+        } catch { }
+    }
+    $gaps | ForEach-Object { Write-Host "  GAP protected, no agent deny, broad Allow: $_" -ForegroundColor Yellow }
+    Write-Host "  INFO: $ownerOnly other protected folder(s) without agent deny allow none of agent/Users/Authenticated Users/Everyone/Interactive/All Application Packages/Network (not a gap)"
+    Write-Result ($gaps.Count -eq 0) "no protected folder on D: without agent deny allows agent/Users/AU/Everyone/Interactive/AppPackages/Network ($($gaps.Count) gaps)"
 
     # --- Part C: broad-write scan (read-only) ------------------------------------------
     Write-Host ''; Write-Host '=== Part C: section 6.2 item 7 scan (read-only, about 90 s) ==='
