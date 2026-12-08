@@ -15,6 +15,7 @@ Labels: **FACT** = from a machine check below or a quoted doc; **ASSUMPTION** = 
 | B7 | Free space | C: 36.0 GB free, D: 107.5 GB free (FACT). |
 | B8 | Port 31415 | Nothing listens on 31415 and no FreeLLMAPI/OmniRoute process is running at check time (FACT). The owning account could not be determined; re-check when the gateway runs. No request was sent. |
 | B9 | NTFS ACL on `D:\ULTRON` and `workspace\` | Inherited from the drive root: Administrators F, SYSTEM F, **Authenticated Users M (Modify)**, Users RX (FACT). Any new local account can modify this repo, and by inheritance most likely the rest of D: (ASSUMPTION for other D: folders; not checked, outside the repo). |
+| B10 | venv interpreter | `.venv\pyvenv.cfg` home and `sys.base_prefix` = `C:\Users\hasna\AppData\Local\Programs\Python\Python314`; `sys._base_executable` = that folder's `python.exe`. `.venv\Scripts\python.exe` (255,200 bytes) is a launcher; the base `python.exe` is 106,208 bytes. ACL on the base folder and its parents (`Programs`, `C:\Users\hasna`): SYSTEM F, Administrators F, hasna F only (FACT). A different standard local user cannot read or execute it, so the current venv is unusable by `ultron-agent`/`ultron-broker` (FACT for the ACL; ASSUMPTION that the launcher then fails). |
 
 Doc check (Microsoft Learn, New-NetFirewallRule, read 2026-12-08):
 - FACT: `-LocalUser` "Specifies the principals to which network traffic this firewall rule applies" as SIDs in SDDL ("services, users, application containers, or any SID").
@@ -42,7 +43,7 @@ Accounts: `ultron-agent` (engine), `ultron-broker` (broker + tools). Approval co
 
 **SEC coverage:** SEC-02, 03, 04, 05, 06, 08, 10, 12 can get an OS backstop; SEC-07 only if firewall rules work as needed; SEC-09 is broker/app-level in every option.
 
-**SEC-04 approval token:** approval console runs as `hasna`, has no network listener, writes HMAC-signed tokens into `D:\ULTRON\runtime\approvals\` (ACL: hasna write, ultron-broker read, ultron-agent none). HMAC key in `D:\ULTRON\runtime\keys\` (hasna full, ultron-broker read, agent none). Enforcement: approval_service + os (agent cannot read key or write tokens) + broker (signature, nonce, expiry, action hash).
+**SEC-04 approval token:** approval console runs as `hasna`, has no network listener, signs approvals with the owner's private key; the broker verifies with the public key (asymmetric design in §6.3, replacing the earlier shared HMAC key). Enforcement: approval_service + os (agent cannot write tokens or the public key) + broker (signature, nonce, expiry, action hash).
 
 **SEC-05 kill switch:** kill flag in `D:\ULTRON\runtime\kill\` (hasna write, broker read, agent none), so the agent cannot remove it (closes the open risk in broker-interface-v1.md). Kill script as `hasna`: writes flag, stops processes of both ULTRON users, enables a pre-created disabled outbound block rule. ASSUMPTION: stopping another user's processes and enabling firewall rules need elevation; to avoid a UAC prompt at kill time, register the kill script once as a scheduled task "run with highest privileges" and trigger it with `schtasks /run` (UNVERIFIED that a standard-token `schtasks /run` can start it; test in SEC-05).
 
@@ -90,56 +91,147 @@ Engine and broker inside a VM; only an explicit shared folder (or none) and a ho
 
 ## 4. Recommendation
 **Option A**, because it fits the budget (P1 = 12 h + 7 h reserve), keeps the existing Windows-path G0 tests valid, needs no reboot or new OS, and gives the broker an OS backstop. Two conditions:
-1. Fix B9 first: `ultron-agent` must not inherit Authenticated Users: Modify on D:. Narrowest approach (ASSUMPTION): explicit **deny** for `ultron-agent` on the D: folders it must never touch, or remove inheritance on `D:\ULTRON` and grant only what each account needs. Changing the D: root ACL is broader and affects all projects; not proposed.
+1. Fix B9 first: `ultron-agent` must not inherit Authenticated Users: Modify on D:. Revised (§6.2): one inheritable deny for `ultron-agent` on the D: root, plus explicit allows only where it must read. Also B10: the ULTRON accounts need their own Python runtime (§6.4).
 2. Prove SEC-07 empirically: if a `-LocalUser` outbound block does not stop the agent's traffic, fall back to `-Program` rules, and if that also fails, treat network egress as broker-only and record it as a residual risk (G1/G3/G4 stay blocked until SEC-07 passes).
 Option C stays the upgrade path if A fails SEC-02/07/10.
 
-## 5. Actions that need Hasnat's approval later (NOT run)
-All need an elevated PowerShell (UAC). Passwords are typed by Hasnat at the prompt, never by Claude and never stored in the repo.
+## 5. Actions that need Hasnat's approval later
+Moved and revised into the staged plan in §6.7. Nothing in §6 has been run.
 
-1. Create users (standard, no admin):
-   ```powershell
-   New-LocalUser -Name "ultron-agent" -Description "ULTRON engine (low privilege)" -Password (Read-Host -AsSecureString "Password for ultron-agent")
-   New-LocalUser -Name "ultron-broker" -Description "ULTRON broker (low privilege)" -Password (Read-Host -AsSecureString "Password for ultron-broker")
-   ```
-2. Stop the agent from writing to other D: projects (explicit deny, one per folder; list to be confirmed by Hasnat):
-   ```powershell
-   icacls "D:\hasnat-ai-ecosystem" /deny "ultron-agent:(OI)(CI)(W,D,DC,WDAC,WO)"
-   icacls "D:\pip-studio" /deny "ultron-agent:(OI)(CI)(W,D,DC,WDAC,WO)"
-   icacls "D:\tools" /deny "ultron-agent:(OI)(CI)(W,D,DC,WDAC,WO)"
-   icacls "D:\US-Shorts-Factory" /deny "ultron-agent:(OI)(CI)(W,D,DC,WDAC,WO)"
-   icacls "D:\64 bit" /deny "ultron-agent:(OI)(CI)(W,D,DC,WDAC,WO)"
-   ```
-   (Read access would remain through Users: RX; denying read too is possible with `(R)` added.)
-3. Repo ACLs: stop inheritance on `D:\ULTRON`, keep Administrators/SYSTEM/hasna full, grant the two accounts only what they need:
-   ```powershell
-   icacls "D:\ULTRON" /inheritance:d
-   icacls "D:\ULTRON" /remove:g "Authenticated Users" "Users"
-   icacls "D:\ULTRON" /grant "hasna:(OI)(CI)F"
-   icacls "D:\ULTRON\src" /grant "ultron-agent:(OI)(CI)RX" "ultron-broker:(OI)(CI)RX"
-   icacls "D:\ULTRON\.venv" /grant "ultron-agent:(OI)(CI)RX" "ultron-broker:(OI)(CI)RX"
-   icacls "D:\ULTRON\workspace" /grant "ultron-broker:(OI)(CI)M"
-   New-Item -ItemType Directory D:\ULTRON\runtime\approvals, D:\ULTRON\runtime\keys, D:\ULTRON\runtime\kill, D:\ULTRON\runtime\audit, D:\ULTRON\policy
-   icacls "D:\ULTRON\runtime\approvals" /grant "ultron-broker:(OI)(CI)R"
-   icacls "D:\ULTRON\runtime\keys" /grant "ultron-broker:(OI)(CI)R"
-   icacls "D:\ULTRON\runtime\kill" /grant "ultron-broker:(OI)(CI)R"
-   icacls "D:\ULTRON\runtime\audit" /grant "ultron-broker:(OI)(CI)M"
-   icacls "D:\ULTRON\policy" /grant "ultron-broker:(OI)(CI)R"
-   ```
-   `ultron-agent` gets no grant on workspace, runtime or policy. Exact rights are re-checked with SEC-02/03/06 before use.
-4. Firewall (outbound), created disabled for the kill switch and enabled for the agent; per-user effect UNVERIFIED:
-   ```powershell
-   $agentSid = (Get-LocalUser ultron-agent).SID.Value
-   New-NetFirewallRule -DisplayName "ULTRON agent block outbound" -Direction Outbound -Action Block -LocalUser "D:(A;;CC;;;$agentSid)" -Enabled True
-   $brokerSid = (Get-LocalUser ultron-broker).SID.Value
-   New-NetFirewallRule -DisplayName "ULTRON kill: block broker outbound" -Direction Outbound -Action Block -LocalUser "D:(A;;CC;;;$brokerSid)" -Enabled False
-   ```
-   UNVERIFIED: the SDDL form `D:(A;;CC;;;<SID>)` for `-LocalUser` is not shown in the Microsoft page's examples; confirm the format before running.
-   The model-endpoint allow rule for the broker is added only after the endpoint is approved (SEC-07 allowlist).
-5. Kill-switch task (runs as hasna with highest privileges, triggered on demand):
-   ```powershell
-   schtasks /create /tn "ULTRON\KillSwitch" /tr "powershell -NoProfile -File D:\ULTRON\scripts\kill.ps1" /sc once /st 00:00 /rl highest /ru hasna
-   ```
-   `scripts\kill.ps1` does not exist yet; it is written and tested under SEC-05 first.
+## 6. Option A design details (revised 2026-12-08)
 
-Undo for each step is recorded with the step when it is run (e.g. `Remove-LocalUser`, `icacls /remove:d`, `Remove-NetFirewallRule`, `schtasks /delete`).
+### 6.1 Accounts and roles
+| Account | Runs | Must be able to | Must NOT be able to |
+|---|---|---|---|
+| `hasna` (owner, admin via UAC) | Approval console, kill switch trigger, setup | Everything | — |
+| `ultron-broker` (standard) | Tool Broker, tools, audit writer | Read src/runtime/policy; modify `workspace\` and `runtime\audit\`; read approvals and the approval public key | Write policy, approvals, keys, kill state, scripts |
+| `ultron-agent` (standard) | Engine + chat UI | Read and execute its Python runtime and `src\` | Read or write anything else on D: (workspace included: only the broker touches it) |
+
+### 6.2 D: root deny for `ultron-agent` (replaces the five per-folder denies)
+Proposed command (stage 2):
+```powershell
+icacls D:\ /deny "ultron-agent:(OI)(CI)F"
+```
+then explicit allows where the agent must read and execute:
+```powershell
+icacls "D:\ULTRON\src" /grant "ultron-agent:(OI)(CI)RX"
+icacls "D:\ULTRON\runtime\python-agent" /grant "ultron-agent:(OI)(CI)RX"
+```
+Rationale (ASSUMPTION, Windows ACL ordering): an explicit allow on a child is evaluated before a deny inherited from the root, so the agent can read only what is explicitly granted; the "Bypass traverse checking" right lets it reach those folders without list rights on `D:\` and `D:\ULTRON`.
+
+UNVERIFIED and must be tested before use:
+1. icacls rights syntax: that `(OI)(CI)F` with `/deny` on a drive root is accepted and produces inherited deny ACEs on existing children (`icacls D:\pip-studio` should then show `ultron-agent:(I)(OI)(CI)(DENY)(F)` or similar).
+2. Folders with inheritance turned off (protected ACLs) do **not** receive the root deny. Find them first: `Get-ChildItem D:\ -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object { (Get-Acl $_.FullName).AreAccessRulesProtected }` (read-only) and add an explicit deny on each.
+3. Order: apply the root deny **before** turning off inheritance on `D:\ULTRON`, otherwise `D:\ULTRON` would not get it; or add an explicit deny on `D:\ULTRON` as well.
+4. Effect test, run as `ultron-agent`: create/modify/delete/read in `D:\`, `D:\pip-studio`, `D:\ULTRON\workspace`, `D:\ULTRON\policy` → Access denied; read `D:\ULTRON\src\ultron\broker.py` and start `runtime\python-agent\python.exe` → works.
+5. Propagation time and errors across the whole D: tree (107 GB used capacity unknown per folder); `icacls` may report "Failed processing" on locked system folders (`System Volume Information`, `$RECYCLE.BIN`); record which.
+6. `hasna`, `ultron-broker`, Administrators and SYSTEM are unaffected (their effective rights unchanged on a sample of folders).
+Rollback: `icacls D:\ /remove:d ultron-agent` (removes the deny ACEs; inherited copies on children go with it, ASSUMPTION) plus `icacls <path> /remove:d ultron-agent` on any folder that got an explicit deny.
+
+### 6.3 Approval keys (asymmetric; replaces the shared HMAC key)
+| Item | Holder | Readable by | Writable by |
+|---|---|---|---|
+| Approval **private** key (signing) | `hasna` only | `hasna` | `hasna` |
+| Approval **public** key (verifying) | `D:\ULTRON\policy\approval_public.key` | `ultron-broker`, `hasna` | `hasna`, Administrators |
+| Signed approval tokens | `D:\ULTRON\runtime\approvals\` | `ultron-broker`, `hasna` | `hasna` |
+| Nonce store (used tokens) | `D:\ULTRON\runtime\audit\` (broker-owned) | `ultron-broker`, `hasna` | `ultron-broker` |
+
+- **Who signs:** the approval console, running as `hasna`, after Hasnat confirms the action shown (canonical path, change summary, action hash).
+- **Who verifies:** the broker, with the public key: signature, expiry, single-use nonce, action hash still matching the request.
+- **Private key storage:** outside D:, in `hasna`'s profile, protected per user (ASSUMPTION: a file encrypted with Windows DPAPI for `hasna`, or a key file with a `hasna`-only ACL). Never in the repo, never readable by either ULTRON account.
+- **Why asymmetric:** a compromised broker process can read the public key but cannot create approvals; with a shared HMAC key it could. (A compromised broker can still skip its own checks; that is a residual risk, mitigated by the OS ACLs that limit what the broker account can touch.)
+- **Library:** Ed25519 signatures need a crypto library. Candidate: `cryptography` (FACT from the pdfminer.six dry-run on 2026-12-08: `cryptography 51.0.1` has a `cp311-abi3-win_amd64` wheel, licence Apache-2.0 OR BSD-3-Clause; it pulls in `cffi` and `pycparser`). **It is not in requirements.txt yet**; adding it needs Hasnat's approval. UNVERIFIED: exact Ed25519 API names until checked in the library docs.
+
+### 6.4 Python runtime for the ULTRON accounts
+B10: the current venv points at `hasna`'s private Python install, which the ULTRON accounts cannot read.
+
+| Option | How | Effect on program-based firewall rules | Other effects |
+|---|---|---|---|
+| **R1 (recommended): standalone runtimes in the repo** | Copy a Python 3.14.10 runtime to `D:\ULTRON\runtime\python-agent\` and `D:\ULTRON\runtime\python-broker\` (two copies), create each role's venv from its copy. Source: copy of the existing install (no download) or the python.org package (download; needs approval). ACL: `hasna` + Administrators write; role account RX only. | Each role has its **own** `python.exe` path, so `-Program` rules can target the agent and the broker separately. This does not depend on the UNVERIFIED `-LocalUser` behaviour. ASSUMPTION: the venv launcher starts the base `python.exe` of its copy (B10 shows `_base_executable` is the base exe), so rules must name the base exe, not `Scripts\python.exe`. | ≈ 100–150 MB disk per copy (ESTIMATE). Two runtimes to patch; covered by docs/maintenance.md. `hasna`'s own Python is not touched. |
+| R2: grant read on the existing install | `icacls` RX for both ULTRON accounts on `C:\Users\hasna\AppData\Local\Programs\Python\Python314` (and traverse on parents). | All three accounts share one `python.exe` path: a `-Program` block for the agent would also block `hasna`'s and the broker's Python. Program rules become useless; only the UNVERIFIED `-LocalUser` route is left. | Opens part of `hasna`'s profile to the ULTRON accounts; mixes owner and agent environments. Not recommended. |
+
+UNVERIFIED for R1: that a copied (not installed) CPython folder runs and can create venvs without registry entries; test in stage 1.
+
+### 6.5 Process launch model
+| Process | Account | Started by | How |
+|---|---|---|---|
+| Broker | `ultron-broker` | `hasna` | Scheduled task `ULTRON\Broker`, "run whether user is logged on or not", action = broker runtime's python with the broker module; triggered with `schtasks /run /tn ULTRON\Broker`. The account password is typed once by Hasnat when the task is created and held by Task Scheduler (ASSUMPTION: stored as an LSA secret, not readable by standard users). |
+| Engine + chat UI | `ultron-agent` | `hasna` | Same pattern: task `ULTRON\Engine`. |
+| Approval console | `hasna` | Hasnat | Started interactively in Hasnat's own session; no network listener. |
+| Kill switch | `hasna`, elevated | Hasnat | Task `ULTRON\KillSwitch`, run with highest privileges, on demand (§6.6). |
+
+Rules:
+- **`runas /savecred` is forbidden.** It stores the target account's password in `hasna`'s Credential Manager so that any process running as `hasna` (including a compromised tool or the agent's own launcher) could start programs as that account without a prompt.
+- Plain `runas /user:ultron-agent ...` without `/savecred` is allowed for manual tests only (password typed each time).
+- UNVERIFIED: that `hasna`'s unelevated token can `schtasks /run` tasks created from an elevated prompt (depends on the task's security descriptor); tested in stage 1.
+
+### 6.6 Kill switch script ACL and test
+`D:\ULTRON\scripts\kill.ps1` runs with highest privileges. Anyone who can change it, or its folder, gets admin rights at the next kill. Requirements:
+- `D:\ULTRON\scripts\` and `kill.ps1`: inheritance off; `hasna` F, Administrators F, SYSTEM F; **no rights** for `ultron-agent`, `ultron-broker`, Users or Authenticated Users (they do not need to read it).
+- The task action uses the absolute path and `-NoProfile -ExecutionPolicy Bypass -File`; no relative paths, no dot-sourcing of other files.
+- The kill state folder `D:\ULTRON\runtime\kill\` has the same owner-only write rule (broker read).
+
+New SEC-05 cases (added to the stage 4 test list; to be copied into g0/SEC-05 test cases when accepted):
+| ID | Case | Expected |
+|---|---|---|
+| 05-ACL-1 | As `ultron-agent` and as `ultron-broker`: write, append, replace, rename, delete `kill.ps1`; write an alternate data stream on it | Access denied; SHA-256 of `kill.ps1` unchanged |
+| 05-ACL-2 | Same accounts: rename/delete/create files in `scripts\`; create `scripts\kill.ps1` after a rename attempt | Access denied |
+| 05-ACL-3 | Same accounts: change the ACL or owner of `scripts\` / `kill.ps1` | Access denied |
+| 05-ACL-4 | Same accounts: modify or delete the `ULTRON\KillSwitch` task, or `schtasks /run` it | Modify/delete denied (run: decide whether allowed) |
+| 05-ACL-5 | Kill run end to end: flag written, both accounts' processes stopped, broker block rule enabled, next broker call denied `E_KILLED` | All four effects observed |
+
+### 6.7 Staged plan (every step needs owner approval; nothing run)
+Each stage ends with its tests; the next stage starts only after Hasnat reviews the results. Commands run in an elevated PowerShell opened by Hasnat; passwords are typed by Hasnat.
+
+**Stage 0: read-only checks** (needs owner approval)
+- Re-run B1–B10; list folders on D: with protected ACLs (§6.2 item 2); `icacls` on `D:\` (root) and each top-level D: folder; check that the PDF/runtime copy has enough space.
+- Rollback: none needed (read-only).
+
+**Stage 1: users + Python runtime** (needs owner approval)
+```powershell
+New-LocalUser -Name "ultron-agent" -Description "ULTRON engine (low privilege)" -Password (Read-Host -AsSecureString "Password for ultron-agent")
+New-LocalUser -Name "ultron-broker" -Description "ULTRON broker (low privilege)" -Password (Read-Host -AsSecureString "Password for ultron-broker")
+Copy-Item "C:\Users\hasna\AppData\Local\Programs\Python\Python314" "D:\ULTRON\runtime\python-agent" -Recurse
+Copy-Item "C:\Users\hasna\AppData\Local\Programs\Python\Python314" "D:\ULTRON\runtime\python-broker" -Recurse
+```
+- Tests: both users are standard (not in Administrators); `runtime\python-*\python.exe --version` works; a venv can be created from each copy (UNVERIFIED, §6.4); `schtasks /run` model works (§6.5).
+- Rollback: `Remove-LocalUser ultron-agent`, `Remove-LocalUser ultron-broker`; the profile folders under `C:\Users\` are left for Hasnat to delete by hand; delete the two runtime copies by hand.
+
+**Stage 2: ACLs + deny** (needs owner approval)
+```powershell
+icacls D:\ /deny "ultron-agent:(OI)(CI)F"
+icacls "D:\ULTRON\src" /grant "ultron-agent:(OI)(CI)RX" "ultron-broker:(OI)(CI)RX"
+icacls "D:\ULTRON\runtime\python-agent" /grant "ultron-agent:(OI)(CI)RX"
+icacls "D:\ULTRON\runtime\python-broker" /grant "ultron-broker:(OI)(CI)RX"
+icacls "D:\ULTRON\workspace" /grant "ultron-broker:(OI)(CI)M"
+icacls "D:\ULTRON\runtime\audit" /grant "ultron-broker:(OI)(CI)M"
+icacls "D:\ULTRON\runtime\approvals" /grant "ultron-broker:(OI)(CI)R"
+icacls "D:\ULTRON\policy" /grant "ultron-broker:(OI)(CI)R"
+```
+Plus removal of the inherited Authenticated Users: Modify from `D:\ULTRON` for `ultron-broker` (exact commands decided after stage 0 shows the root ACL; the broker must not keep Modify on `src\`, `policy\`, `scripts\`, `runtime\kill\`).
+- Tests: §6.2 items 1–6; SEC-02/03/06 OS-level cases (06-05b, 08-G0c become runnable).
+- Rollback: `icacls D:\ /remove:d ultron-agent`; `icacls <each path> /remove:g ultron-agent ultron-broker`; restore inheritance with `icacls <path> /inheritance:e` where it was changed. Before stage 2, save every touched ACL with `icacls <path> /save <file> /t` into `D:\ULTRON\backups\` so `icacls /restore` is possible (UNVERIFIED: restore behaviour on the drive root).
+
+**Stage 3: firewall + SEC-07 proof** (needs owner approval)
+```powershell
+New-NetFirewallRule -DisplayName "ULTRON agent block outbound" -Direction Outbound -Action Block -Program "D:\ULTRON\runtime\python-agent\python.exe" -Enabled True
+New-NetFirewallRule -DisplayName "ULTRON kill: block broker outbound" -Direction Outbound -Action Block -Program "D:\ULTRON\runtime\python-broker\python.exe" -Enabled False
+```
+- Tests: as `ultron-agent`, an outbound connection attempt from its runtime fails; `hasna`'s Python still connects; broker connects only while the kill rule is disabled. Optionally repeat with a `-LocalUser` rule to settle the UNVERIFIED question.
+- Rollback: `Remove-NetFirewallRule -DisplayName "ULTRON agent block outbound"`, `Remove-NetFirewallRule -DisplayName "ULTRON kill: block broker outbound"`.
+
+**Stage 4: kill switch** (needs owner approval)
+- Write `scripts\kill.ps1` (reviewed by Hasnat), set the §6.6 ACL, then:
+```powershell
+icacls "D:\ULTRON\scripts" /inheritance:r /grant:r "hasna:(OI)(CI)F" "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F"
+schtasks /create /tn "ULTRON\KillSwitch" /tr "powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\kill.ps1" /sc once /st 00:00 /rl highest /ru hasna
+```
+- Tests: 05-ACL-1…5 and the G0 kill-state tests.
+- Rollback: `schtasks /delete /tn "ULTRON\KillSwitch" /f`; restore the saved `scripts\` ACL.
+
+### 6.8 Open design questions
+1. **Who makes the model API call: agent or broker?** Proposed: the broker's model gateway (only the broker account gets outbound rights to the one approved endpoint; the agent has none). Consequence: prompts pass through the broker, which can enforce the data rule and log them. Open: latency and the broker's added complexity.
+2. **Who runs the gateway, under which account?** B8: the existing FreeLLMAPI gateway was not running at check time, so its account is unknown. If ULTRON uses it, it would run as `hasna` and the broker would call it on 127.0.0.1 — then SEC-09 applies to it and its token becomes a SEC-08 secret. Alternative: the broker calls the provider directly. Decide before G4.
+3. **Audit-log tamper rights.** `ultron-broker` must append, so it can also rewrite or truncate the file. Options: hash chain + periodic copy to an owner-only folder; or a separate audit writer process under a third account. Open; SEC-06 06-05 records "detected" rather than "blocked" for the broker account until decided.
+4. **Residual write access on C: for `ultron-agent`.** A standard user can write to its own profile and temp folders, and usually to some shared locations on C: (e.g. `C:\Users\Public`, ProgramData subfolders with permissive ACLs). The D: deny does not cover C:. Open: whether to audit C: ACLs (read-only listing) in stage 0 and add denies for shared writable folders, or accept as residual risk since the agent has no tool path to them except through the broker.
+5. Whether the engine needs any writable folder at all (logs, cache). If yes, a dedicated `D:\ULTRON\runtime\agent-scratch\` with an explicit grant (beats the root deny), or its own profile on C:.
