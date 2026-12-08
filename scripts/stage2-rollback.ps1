@@ -43,6 +43,28 @@ function Write-Action([string]$Text) { Write-Host "ACTION: $Text" -ForegroundCol
 function Write-Check([string]$Text)  { Write-Host "CHECK:  $Text" }
 function Stop-Script([string]$Text)  { throw "STOPPED: $Text" }
 
+function Get-IcaclsVerdict([string[]]$Out, [int]$Code, [bool]$TolerateKnown, [string[]]$Tolerated) {
+    # Pure function: classifies icacls output; returns @{ Stop = <message or $null>; Check = <message or $null> }.
+    # With /c, icacls exits 0 even when files fail (FACT, tested 2026-12-08), so the summary line
+    # "Failed processing N files" is checked too. No summary line = result unknown = stop (fail closed).
+    $summary = @($Out | Where-Object { $_ -match 'Failed processing \d+ files' })
+    if ($summary.Count -eq 0) { return @{ Stop = "icacls printed no 'Failed processing N files' summary (exit code $Code); result unknown"; Check = $null } }
+    $failed = 0
+    foreach ($s in $summary) { if ($s -match 'Failed processing (\d+) files') { $failed += [int]$Matches[1] } }
+    if ($Code -eq 0 -and $failed -eq 0) { return @{ Stop = $null; Check = $null } }
+    if (-not $TolerateKnown) { return @{ Stop = "icacls exit code $Code, failed files $failed"; Check = $null } }
+    # Failure lines: not "processed file:" (icacls /t per-file lines; file names may contain "failed"),
+    # not the "Successfully processed" summary, and containing an icacls error text.
+    $failLines = @($Out | ForEach-Object { "$_".Trim() } | Where-Object {
+        $_ -notmatch '^processed file:' -and $_ -notmatch '^Successfully processed' -and
+        $_ -match 'Access is denied|The system cannot find|The process cannot access|cannot' })
+    # Every failure line must name a tolerated path, and every failed file needs such a line.
+    $unexpected = @($failLines | Where-Object { $l = $_; -not ($Tolerated | Where-Object { $l.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) })
+    if ($unexpected.Count -gt 0 -or $failLines.Count -eq 0 -or $failLines.Count -lt $failed) {
+        return @{ Stop = "icacls exit code $Code, failed files $failed, failure lines $($failLines.Count): unexpected failures: $($unexpected -join ' | ')"; Check = $null }
+    }
+    return @{ Stop = $null; Check = "icacls exit code $Code, failed files $failed; only tolerated paths failed: $($failLines -join ' | ')" }
+}
 function Invoke-Icacls([string[]]$IcaclsArgs, [switch]$TolerateKnown) {
     $shown = ($IcaclsArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
     Write-Action "icacls $shown"
@@ -56,24 +78,14 @@ function Invoke-Icacls([string[]]$IcaclsArgs, [switch]$TolerateKnown) {
     } finally {
         $ErrorActionPreference = $prevEap
     }
-    $out | ForEach-Object { Write-Host "        $_" }
-    # With /c, icacls exits 0 even when files fail (FACT, tested 2026-12-08), so the summary line
-    # "Failed processing N files" is checked too. No summary line = result unknown = stop (fail closed).
-    $summary = @($out | Where-Object { $_ -match 'Failed processing \d+ files' })
-    if ($summary.Count -eq 0) { Stop-Script "icacls printed no 'Failed processing N files' summary (exit code $code); result unknown" }
-    $failed = 0
-    foreach ($s in $summary) { if ($s -match 'Failed processing (\d+) files') { $failed += [int]$Matches[1] } }
-    if ($code -ne 0 -or $failed -gt 0) {
-        if (-not $TolerateKnown) { Stop-Script "icacls exit code $code, failed files $failed" }
-        $failLines = @($out | Where-Object { $_ -match ':\s.*(denied|cannot|failed)' -and $_ -notmatch '^Successfully processed' })
-        $unexpected = @($failLines | Where-Object { $l = $_; -not ($TolerableFailurePaths | Where-Object { $l.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) })
-        if ($unexpected.Count -gt 0 -or $failLines.Count -eq 0 -or $failLines.Count -lt $failed) {
-            Stop-Script "icacls exit code $code, failed files $failed, failure lines $($failLines.Count): unexpected failures"
-        }
-        Write-Check "icacls exit code $code, failed files $failed; only tolerated paths failed"
-    }
+    # The per-file "processed file:" lines of /t (often 100 000+) are counted, not echoed.
+    $perFile = @($out | Where-Object { "$_".Trim() -match '^processed file:' }).Count
+    $out | Where-Object { "$_".Trim() -notmatch '^processed file:' } | ForEach-Object { Write-Host "        $_" }
+    if ($perFile -gt 0) { Write-Host "        ($perFile 'processed file:' lines not shown)" }
+    $v = Get-IcaclsVerdict -Out $out -Code $code -TolerateKnown ([bool]$TolerateKnown) -Tolerated $TolerableFailurePaths
+    if ($v.Stop)  { Stop-Script $v.Stop }
+    if ($v.Check) { Write-Check $v.Check }
 }
-
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Start-Transcript -Path (Join-Path $LogDir "stage2-rollback-$stamp.transcript.log") | Out-Null
