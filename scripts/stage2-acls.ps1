@@ -88,6 +88,10 @@ try {
     }
     $OwnerSid = $id.User.Value
     Write-Check "running elevated as $($id.Name) ($OwnerSid)"
+    Write-Host "OWNER IDENTITY: $($id.Name.ToUpperInvariant())  (receives explicit Full control on $Repo)" -ForegroundColor Yellow
+    if (-not $id.Name.EndsWith('\hasna', [StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Script 'elevated as a different account; owner F would go to the wrong SID'
+    }
 
     $agent  = Get-LocalUser -Name 'ultron-agent'  -ErrorAction SilentlyContinue
     $broker = Get-LocalUser -Name 'ultron-broker' -ErrorAction SilentlyContinue
