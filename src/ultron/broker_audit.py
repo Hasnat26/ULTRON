@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ultron.redact import redact_text
+
 
 def new_audit_id() -> str:
     return uuid.uuid4().hex
@@ -35,10 +37,14 @@ def _sha256(value: str) -> str:
 
 
 def cap_string(value: Any) -> Any:
-    """Strings up to STRING_CAP characters are kept; longer ones become {len, sha256, head}."""
-    if isinstance(value, str) and len(value) > STRING_CAP:
-        return {"len": len(value), "sha256": _sha256(value), "head": value[:HEAD_CHARS]}
-    return value
+    """Secret-like parts are redacted (S3); then strings up to STRING_CAP characters are kept and longer
+    ones become {len, sha256, head}. len and sha256 describe the original; head is taken after redaction."""
+    if not isinstance(value, str):
+        return value
+    clean = redact_text(value)
+    if len(value) > STRING_CAP:
+        return {"len": len(value), "sha256": _sha256(value), "head": clean[:HEAD_CHARS]}
+    return clean
 
 
 def _cap_key(key: Any) -> str:
@@ -50,7 +56,7 @@ def canonical_args(args: Any) -> Any:
     """Args as recorded. File content is never logged (only its length in UTF-8 bytes and SHA-256),
     other strings are capped (cap_string), nested values are recorded by type only.
 
-    Secret redaction of other fields is slice S3 (plan v1.2).
+    Secret-like strings are redacted by cap_string (S3).
     """
     if not isinstance(args, dict):
         return None

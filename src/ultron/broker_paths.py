@@ -86,6 +86,19 @@ def is_within(resolved: str, root_resolved: str) -> bool:
         return False
 
 
+def is_secret(resolved: str, secret_paths) -> bool:
+    """Step 8 (S3): the resolved path is a secret path, or lies inside a secret folder. Secret paths are
+    resolved on every call (never cached). If one cannot be resolved, fail closed (treat as secret)."""
+    for secret in secret_paths:
+        try:
+            secret_resolved = os.path.realpath(os.fspath(secret))
+        except (OSError, ValueError):
+            return True
+        if is_within(resolved, secret_resolved):
+            return True
+    return False
+
+
 def check_path(raw: str, workspace_root: PathLike) -> PathVerdict:
     """Steps 6 and 7 for one call. The workspace root is resolved here, on every call."""
     problem = variant_problem(raw)

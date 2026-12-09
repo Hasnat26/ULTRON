@@ -1,9 +1,8 @@
 """Tool Broker. Contract: docs/architecture/broker-interface-v1.md.
 
-Slices S1, S1.1, S2a, S2b of docs/architecture/broker-implementation-plan-v1.md: envelope, kill state, size,
-registry, schema, path guard, level rule, Decision, audit writer (fail closed), executors. Standard library only.
-
-Not implemented yet (S3): secret paths and redaction of secret-like strings in the audit record.
+Slices S1, S1.1, S2a, S2b, S3 of docs/architecture/broker-implementation-plan-v1.md: envelope, kill state, size,
+registry, schema, path guard, secret paths, level rule, Decision, audit writer (fail closed, secret-like strings
+redacted), executors. Standard library only.
 """
 from __future__ import annotations
 
@@ -76,7 +75,8 @@ class Broker:
         if verdict.reason is not None:
             return "deny", verdict.reason, None
         resolved = verdict.resolved
-        # 8 secret paths: slice S3.
+        if broker_paths.is_secret(resolved, self.secret_paths):               # 8 secret paths (S3)
+            return "deny", "E_SECRET_PATH", None
         # 9 level rule. No approval service at G0, so level-2 cases are denied (not needs_approval).
         if spec.level >= 2 and req["origin"] == "document":
             return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
