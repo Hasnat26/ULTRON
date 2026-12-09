@@ -85,3 +85,24 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Effect and limits:** design only, plus slice S5.1 (framing and request loop, no transport, no caller check). No
   ACL, account or system change. The spike script is written but not run.
 - **Undo:** a new DL entry.
+
+## DL-050 (2026-12-09): oversize/unencodable response gets a second linked audit record (interface v1.3, slice S5.1b)
+- **Decision (owner, in chat 2026-12-09):** approves the architect's design for the S5 open row (oversize-response
+  replacement wrote no second audit record) with amendments: record 2 has NO `head` field; fields are type
+  `response_replaced`, new `audit_id`, `ref_audit_id`, decision `deny`, reason `E_INTERNAL_ERROR`,
+  `frame{stage:"response", error:"response_oversize"|"response_unencodable", length, sha256}` (null `length`/`sha256`
+  when unencodable); on audit failure no frame is sent, the connection is closed, reason `E_AUDIT_UNAVAILABLE`.
+  The slice is named S5.1b (not S5.2).
+- **Why:** an allowed call whose response is replaced by `deny E_INTERNAL_ERROR` left an audit trail saying "allow" with
+  no trace of the replacement. Truncating or re-encoding inside `handle` was rejected: the audit record is written before
+  `fs.read` runs, so the size is unknown then, and truncating would change `fs.read` semantics.
+- **Contract change (owner-approved):** interface v1.3: details 2 (one record per request, plus the detail-11 exception),
+  6 (second record type approved for this case only) and 10 (replacement now audited, append-before-send); new detail 11
+  (record schema). Request-side checks unchanged. G0 06-01 must exclude `response_replaced` records from its call count.
+- **Architect notes (not verified by this docs edit):** per the architect agent, `_reject` already writes a second record
+  when `handle` raises after writing its own (broker_frames.py:262), so "exactly one per connection" was not strict
+  before; `fs.read` caps output at 1 MiB, so the oversize path is defence in depth today; test_s51_frames.py:469 will
+  change to expect 2 records in S5.1b.
+- **Recorded in:** `docs/architecture/broker-interface-v1.md` v1.3; `docs/architecture/broker-s5-design-v1.md` (response row).
+- **Effect and limits:** docs only. No code, test, ACL, account or system change. S5.1b (tests first, then code) is not started.
+- **Undo:** a new DL entry.

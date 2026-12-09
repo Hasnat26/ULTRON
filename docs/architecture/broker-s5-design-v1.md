@@ -84,7 +84,7 @@ SHA-256 of what was read; audit failure -> close without a response):
 | body not UTF-8, not JSON, not an object, duplicate keys, trailing bytes (whitespace included), NaN/Infinity, nesting too deep | response `deny E_SCHEMA_INVALID` (call_id `""` if unknown); disconnect; `Broker.handle` is not called |
 | caller SID is not ultron-agent | no response; disconnect; audit `E_CALLER_UNKNOWN` (new code, open decision 4) |
 | valid frame | `Broker.handle(request)` exactly as today (it never raises; internal errors -> `E_INTERNAL_ERROR`) |
-| response would exceed RESPONSE_MAX_BYTES | response `deny E_INTERNAL_ERROR` instead (fs.read is read-only, nothing to undo); S5.1: no second audit record (owner rule "exactly one record per frame"; the `handle` record says allow), OPEN point for the owner |
+| response would exceed RESPONSE_MAX_BYTES | response `deny E_INTERNAL_ERROR` instead (fs.read is read-only, nothing to undo); CLOSED by DL-050 (interface v1.3, slice S5.1b): a second linked record `response_replaced` (interface detail 11: `ref_audit_id`, `frame{stage, error, length, sha256}` of the ORIGINAL body, no `head`) is appended BEFORE the replacement is sent; append failure -> no frame, close, `E_AUDIT_UNAVAILABLE`. S5.1 (edd5d0e) still writes no second record until S5.1b is implemented |
 The broker serves one connection at a time (single thread). A client that floods it only delays its own calls.
 
 ## 3. Who sets origin; broker-side taint per task_id (RR-origin)
