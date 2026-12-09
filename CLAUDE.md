@@ -43,3 +43,10 @@ Security work follows docs/security/phase-1-security-acceptance-v1.md and docs/s
 - Log hours spent per session in docs/hours-log.md.
 - Security evidence (icacls, transcripts, test output, hashes) must never be reported from Bash output that RTK may condense; read it with Read or the PowerShell tool, or run `rtk bypass <cmd>`.
 - Before /clear or when context is large, run /handoff; at session start read docs\STATUS.md first.
+
+## Model routing (owner decision 2026-12-09; same policy as the user-level CLAUDE.md, this section wins on any difference)
+- The main session is the EXECUTOR (Sonnet). Design and architecture reasoning (ACLs, broker, IPC, policy, threat model) is never done inline.
+- Before implementing anything non-trivial or security-relevant: delegate to the `architect` agent (Opus, read-only).
+- Before reporting any slice, fix or claim as done: run the tests and hash checks yourself, then delegate to the `verifier` agent (Opus, read-only, cannot run commands) and give it those outputs.
+- Broad file searches and "where is X" go to the `scout` agent (Haiku, read-only); never use it for security evidence.
+- Token hygiene: do not re-read files already read this session; keep subagent replies short; recommend a new session after each committed slice or when context exceeds ~150K.
