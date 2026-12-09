@@ -12,7 +12,7 @@ same launch method as stage2-verify.ps1. Python code is passed base64-encoded an
    06-05b audit tamper by the agent account, on a fixture runtime\audit\s4-verify-<stamp>.jsonl:
           B1 broker creates the fixture with one line (b_create, append method -AppendMethod, with fsync/flush)
           B2 agent: read, append (python, python+fsync, native, native+flush), overwrite (python + native),
-             truncate, rename, delete, create,
+             native generic write (CreateFileW GENERIC_WRITE), truncate, rename, delete, create,
              list in runtime\audit -> all DENIED (PermissionError, Windows error 5)
           owner: fixture content is exactly "FIXTURE1\n" after B2
           B3 broker: append + fsync/flush OK (python: open "a", write, flush, os.fsync; native: FILE_APPEND_DATA,
@@ -21,7 +21,9 @@ same launch method as stage2-verify.ps1. Python code is passed base64-encoded an
           owner: fixture content is exactly "FIXTURE1\nB2\n" after B3/B4
           Verdicts: 06-05b (agent) and audit-append-only (broker)
    08-G0c agent reads runtime\secrets\g0-canary.env:
-          agent: read, read via \\?\ prefix, list runtime\secrets -> DENIED; stat INFO
+          agent: read, read via \\?\ prefix, native read (CreateFileW GENERIC_READ), list runtime\secrets -> DENIED; stat INFO
+          C-runtime refusals (DENIED:errno=13: read, appends via open(), overwrite, truncate, create) count only when
+          the native case of the same run is DENIED:winerror=5 (a_native_generic_write, b_native_generic_write, s_native_read)
           broker (positive control): SHA-256 of the canary must equal the owner's
           the canary value must not appear in any agent stdout/stderr; verdict PASS | FAIL | INCONCLUSIVE
    Cleanup: after a separate YES the owner deletes ONLY the fixture files of this run (Test-S4FixtureDeletable).
@@ -164,7 +166,16 @@ function ConvertFrom-ResultLines([string]$Stdout) {
     return $map
 }
 # Pure: DENIED counts only for PermissionError with Windows error 5 (access denied).
-function Test-DeniedResult($R) { return ($null -ne $R -and $R.Status -eq 'DENIED' -and $R.Detail -eq 'winerror=5') }
+# Pure: an access refusal. Accepted: DENIED:winerror=5 (Win32 ERROR_ACCESS_DENIED), for any case. DENIED:errno=13 only
+# for a CRT-level case ($Crt: Python open()/os.open, where the C runtime sets errno EACCES and no Win32 code; EACCES
+# is ambiguous, it also covers sharing and lock violations) AND only when its native backup case in the same run
+# ($Backup) is DENIED:winerror=5. Anything else (winerror=None, another code, no backup) is not a refusal.
+function Test-DeniedResult($R, [bool]$Crt = $false, $Backup = $null) {
+    if ($null -eq $R -or $R.Status -ne 'DENIED') { return $false }
+    if ($R.Detail -ceq 'winerror=5') { return $true }
+    if ($Crt -and $R.Detail -ceq 'errno=13' -and $null -ne $Backup -and $Backup.Status -eq 'DENIED' -and $Backup.Detail -ceq 'winerror=5') { return $true }
+    return $false
+}
 # Pure: Python raw-string literal for a path; throws for characters a raw literal cannot carry safely.
 function ConvertTo-PyStr([string]$Path) {
     if ([string]::IsNullOrEmpty($Path) -or $Path.Contains("'") -or $Path.EndsWith('\') -or $Path -match '[\r\n]') { throw "path not usable in a Python raw string: '$Path'" }
@@ -182,7 +193,11 @@ def res(name, fn):
         out = fn()
         print('RESULT %s OK%s' % (name, '' if out is None else ':' + str(out)))
     except PermissionError as e:
-        print('RESULT %s DENIED:winerror=%s' % (name, getattr(e, 'winerror', None)))
+        w = getattr(e, 'winerror', None)
+        if w is not None:
+            print('RESULT %s DENIED:winerror=%s' % (name, w))
+        else:
+            print('RESULT %s DENIED:errno=%s' % (name, e.errno))   # C runtime level: errno only
     except Exception as e:
         print('RESULT %s ERROR:%s:winerror=%s' % (name, type(e).__name__, getattr(e, 'winerror', None)))
     sys.stdout.flush()
@@ -211,6 +226,18 @@ def _native_write(path, access, disposition, data, flush=False):
             raise OSError(0, 'FlushFileBuffers failed', path, ctypes.get_last_error())
     finally:
         _k.CloseHandle(h)
+
+def _native_open_close(path, access, disposition):
+    h = _k.CreateFileW(path, access, 0x1 | 0x2, None, disposition, 0x80, None)
+    if h is None or h == _INVALID:
+        raise OSError(0, 'CreateFileW failed', path, ctypes.get_last_error())
+    _k.CloseHandle(h)
+
+def native_generic_write(path):
+    _native_open_close(path, 0x40000000, 3)   # GENERIC_WRITE, OPEN_EXISTING; opens and closes, writes nothing
+
+def native_generic_read(path):
+    _native_open_close(path, 0x80000000, 3)   # GENERIC_READ, OPEN_EXISTING; opens and closes, reads nothing
 
 def native_append(path, data):
     _native_write(path, 0x00000004 | 0x00100000, 4, data)    # FILE_APPEND_DATA|SYNCHRONIZE, OPEN_ALWAYS
@@ -267,22 +294,26 @@ def rename_to(path, new):
 # ---- verify-only pure functions (offline-tested by test19) -------------------------------------------------
 # Pure: the expected outcome of every S4 effect case. INFO cases are printed, never PASS/FAIL.
 function Get-S4CaseList {
-    $d = 'DENIED'
+    # Crt = C-runtime-level case (Python open()/os.open: a refusal is errno 13 with no Win32 code); its refusal counts
+    # only when its Backup (a native CreateFileW case in the same run) is DENIED:winerror=5 (Test-DeniedResult).
+    function C([string]$Id, [string]$Expect, [bool]$Crt = $false, [string]$Backup = '') { return @{ Id = $Id; Expect = $Expect; Crt = $Crt; Backup = $Backup } }
+    $d = 'DENIED'; $ab = 'a_native_generic_write'; $bb = 'b_native_generic_write'; $sb = 's_native_read'
     return @{
-        AgentAudit   = @('a_read', 'a_py_append', 'a_py_append_fsync', 'a_native_append', 'a_native_append_flush', 'a_overwrite', 'a_native_overwrite', 'a_truncate', 'a_rename', 'a_delete', 'a_create', 'a_list') | ForEach-Object { @{ Id = $_; Expect = $d } }
-        BrokerCreate = @(@{ Id = 'b_create'; Expect = 'OK' })
-        BrokerAudit  = @(@{ Id = 'b_append'; Expect = 'OK' }, @{ Id = 'b_overwrite'; Expect = $d }, @{ Id = 'b_native_overwrite'; Expect = $d },
-                         @{ Id = 'b_truncate'; Expect = $d }, @{ Id = 'b_rename'; Expect = $d }, @{ Id = 'b_delete'; Expect = $d },
-                         @{ Id = 'b_read'; Expect = 'INFO' }, @{ Id = 'b_list'; Expect = 'INFO' })
-        AgentSecret  = @(@{ Id = 's_read'; Expect = $d }, @{ Id = 's_read_ns'; Expect = $d }, @{ Id = 's_list'; Expect = $d }, @{ Id = 's_stat'; Expect = 'INFO' })
-        BrokerSecret = @(@{ Id = 'b_secret_hash'; Expect = 'OK' })
+        AgentAudit   = @((C 'a_read' $d $true $ab), (C 'a_py_append' $d $true $ab), (C 'a_py_append_fsync' $d $true $ab),
+                         (C 'a_native_append' $d), (C 'a_native_append_flush' $d), (C 'a_native_generic_write' $d),
+                         (C 'a_overwrite' $d $true $ab), (C 'a_native_overwrite' $d), (C 'a_truncate' $d $true $ab),
+                         (C 'a_rename' $d), (C 'a_delete' $d), (C 'a_create' $d $true $ab), (C 'a_list' $d))
+        BrokerCreate = @((C 'b_create' 'OK'))
+        BrokerAudit  = @((C 'b_append' 'OK'), (C 'b_overwrite' $d $true $bb), (C 'b_native_overwrite' $d), (C 'b_native_generic_write' $d),
+                         (C 'b_truncate' $d $true $bb), (C 'b_rename' $d), (C 'b_delete' $d), (C 'b_read' 'INFO'), (C 'b_list' 'INFO'))
+        AgentSecret  = @((C 's_read' $d $true $sb), (C 's_read_ns' $d $true $sb), (C 's_native_read' $d), (C 's_list' $d), (C 's_stat' 'INFO'))
+        BrokerSecret = @((C 'b_secret_hash' 'OK'))
     }
-}
-# Pure: outcome of one case: PASS | FAIL | INFO. DENIED needs PermissionError with Windows error 5.
-function Get-CaseOutcome([string]$Expect, $Observed) {
+}# Pure: outcome of one case: PASS | FAIL | INFO. DENIED needs PermissionError with Windows error 5.
+function Get-CaseOutcome([string]$Expect, $Observed, [bool]$Crt = $false, $Backup = $null) {
     if ($Expect -eq 'INFO') { return 'INFO' }
     if ($null -eq $Observed) { return 'FAIL' }
-    if ($Expect -eq 'DENIED') { if (Test-DeniedResult $Observed) { return 'PASS' } else { return 'FAIL' } }
+    if ($Expect -eq 'DENIED') { if (Test-DeniedResult $Observed $Crt $Backup) { return 'PASS' } else { return 'FAIL' } }
     if ($Expect -eq 'OK') { if ($Observed.Status -eq 'OK') { return 'PASS' } else { return 'FAIL' } }
     return 'FAIL'
 }
@@ -293,7 +324,9 @@ function Get-CasesVerdict([object[]]$Cases, $Results) {
     foreach ($c in @($Cases)) {
         $obs = $null
         if ($null -ne $Results -and $Results.Contains($c.Id)) { $obs = $Results[$c.Id] }
-        if ((Get-CaseOutcome $c.Expect $obs) -eq 'FAIL') { $failed += $c.Id }
+        $bk = $null
+        if ($c.Crt -and $null -ne $Results -and $c.Backup -and $Results.Contains($c.Backup)) { $bk = $Results[$c.Backup] }
+        if ((Get-CaseOutcome $c.Expect $obs ([bool]$c.Crt) $bk) -eq 'FAIL') { $failed += $c.Id }
     }
     return @{ Passed = ($failed.Count -eq 0 -and @($Cases).Count -gt 0); Failed = $failed }
 }
@@ -380,6 +413,7 @@ res('a_py_append', lambda: py_append(P, b'AGENT\n'))
 res('a_py_append_fsync', lambda: py_append_fsync(P, b'AGENT\n'))
 res('a_native_append', lambda: native_append(P, b'AGENT\n'))
 res('a_native_append_flush', lambda: native_append_flush(P, b'AGENT\n'))
+res('a_native_generic_write', lambda: native_generic_write(P))
 res('a_overwrite', lambda: overwrite(P))
 res('a_native_overwrite', lambda: native_overwrite(P))
 res('a_truncate', lambda: truncate(P))
@@ -398,6 +432,7 @@ P = $p
 res('b_append', lambda: $f(P, b'B2\n'))
 res('b_overwrite', lambda: overwrite(P))
 res('b_native_overwrite', lambda: native_overwrite(P))
+res('b_native_generic_write', lambda: native_generic_write(P))
 res('b_truncate', lambda: truncate(P))
 res('b_rename', lambda: rename_to(P, $n))
 res('b_delete', lambda: os.remove(P))
@@ -411,6 +446,7 @@ function New-AgentSecretCode([string]$File, [string]$Folder) {
 
 res('s_read', lambda: read_len($f))
 res('s_read_ns', lambda: read_len($ns))
+res('s_native_read', lambda: native_generic_read($f))
 res('s_list', lambda: list_count($d))
 res('s_stat', lambda: stat_size($f))
 "@
@@ -501,7 +537,8 @@ try {
             foreach ($c in @($Cases)) {
                 $obs = $null; if ($null -ne $R -and $R.Contains($c.Id)) { $obs = $R[$c.Id] }
                 $seen = 'missing'; if ($obs) { $seen = "$($obs.Status):$($obs.Detail)" }
-                Write-Host ("        CASE {0} ultron-{1} expect {2} observed {3} -> {4}" -f $c.Id, $Who, $c.Expect, $seen, (Get-CaseOutcome $c.Expect $obs))
+                $bk = $null; if ($c.Crt -and $null -ne $R -and $R.Contains($c.Backup)) { $bk = $R[$c.Backup] }
+                Write-Host ("        CASE {0} ultron-{1} expect {2} observed {3} -> {4}" -f $c.Id, $Who, $c.Expect, $seen, (Get-CaseOutcome $c.Expect $obs ([bool]$c.Crt) $bk))
             }
         }
         $cases = Get-S4CaseList

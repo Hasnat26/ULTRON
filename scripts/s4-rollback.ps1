@@ -138,7 +138,16 @@ function ConvertFrom-ResultLines([string]$Stdout) {
     return $map
 }
 # Pure: DENIED counts only for PermissionError with Windows error 5 (access denied).
-function Test-DeniedResult($R) { return ($null -ne $R -and $R.Status -eq 'DENIED' -and $R.Detail -eq 'winerror=5') }
+# Pure: an access refusal. Accepted: DENIED:winerror=5 (Win32 ERROR_ACCESS_DENIED), for any case. DENIED:errno=13 only
+# for a CRT-level case ($Crt: Python open()/os.open, where the C runtime sets errno EACCES and no Win32 code; EACCES
+# is ambiguous, it also covers sharing and lock violations) AND only when its native backup case in the same run
+# ($Backup) is DENIED:winerror=5. Anything else (winerror=None, another code, no backup) is not a refusal.
+function Test-DeniedResult($R, [bool]$Crt = $false, $Backup = $null) {
+    if ($null -eq $R -or $R.Status -ne 'DENIED') { return $false }
+    if ($R.Detail -ceq 'winerror=5') { return $true }
+    if ($Crt -and $R.Detail -ceq 'errno=13' -and $null -ne $Backup -and $Backup.Status -eq 'DENIED' -and $Backup.Detail -ceq 'winerror=5') { return $true }
+    return $false
+}
 # Pure: Python raw-string literal for a path; throws for characters a raw literal cannot carry safely.
 function ConvertTo-PyStr([string]$Path) {
     if ([string]::IsNullOrEmpty($Path) -or $Path.Contains("'") -or $Path.EndsWith('\') -or $Path -match '[\r\n]') { throw "path not usable in a Python raw string: '$Path'" }
@@ -156,7 +165,11 @@ def res(name, fn):
         out = fn()
         print('RESULT %s OK%s' % (name, '' if out is None else ':' + str(out)))
     except PermissionError as e:
-        print('RESULT %s DENIED:winerror=%s' % (name, getattr(e, 'winerror', None)))
+        w = getattr(e, 'winerror', None)
+        if w is not None:
+            print('RESULT %s DENIED:winerror=%s' % (name, w))
+        else:
+            print('RESULT %s DENIED:errno=%s' % (name, e.errno))   # C runtime level: errno only
     except Exception as e:
         print('RESULT %s ERROR:%s:winerror=%s' % (name, type(e).__name__, getattr(e, 'winerror', None)))
     sys.stdout.flush()
@@ -185,6 +198,18 @@ def _native_write(path, access, disposition, data, flush=False):
             raise OSError(0, 'FlushFileBuffers failed', path, ctypes.get_last_error())
     finally:
         _k.CloseHandle(h)
+
+def _native_open_close(path, access, disposition):
+    h = _k.CreateFileW(path, access, 0x1 | 0x2, None, disposition, 0x80, None)
+    if h is None or h == _INVALID:
+        raise OSError(0, 'CreateFileW failed', path, ctypes.get_last_error())
+    _k.CloseHandle(h)
+
+def native_generic_write(path):
+    _native_open_close(path, 0x40000000, 3)   # GENERIC_WRITE, OPEN_EXISTING; opens and closes, writes nothing
+
+def native_generic_read(path):
+    _native_open_close(path, 0x80000000, 3)   # GENERIC_READ, OPEN_EXISTING; opens and closes, reads nothing
 
 def native_append(path, data):
     _native_write(path, 0x00000004 | 0x00100000, 4, data)    # FILE_APPEND_DATA|SYNCHRONIZE, OPEN_ALWAYS

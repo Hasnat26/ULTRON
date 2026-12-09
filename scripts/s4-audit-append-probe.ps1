@@ -16,8 +16,10 @@ Does ONLY this, in order:
       read-back: SDDL printed; Get-SdSummary must show exactly one ACE: allow hasna 0x100084, not inherited
    5. runs runtime\python-broker\python.exe -I as hasna with the probe code (printed): py_append, py_append_fsync
       (open "a", write, flush, os.fsync: the exact broker_audit sequence), native_append, native_append_flush
-      (FILE_APPEND_DATA, WriteFile, FlushFileBuffers), overwrite, native_overwrite, truncate, read;
-      each prints "RESULT <id> OK|DENIED|ERROR[:detail]"
+      (FILE_APPEND_DATA, WriteFile, FlushFileBuffers), native_generic_write (CreateFileW GENERIC_WRITE, OPEN_EXISTING:
+      the native back-up for the C-runtime refusals), overwrite, native_overwrite, truncate, read;
+      each prints "RESULT <id> OK|DENIED:winerror=<n>|DENIED:errno=<n>|ERROR[:detail]"
+      A C-runtime refusal (DENIED:errno=13) counts only if native_generic_write is DENIED:winerror=5 (S4.0.1).
    6. restores the file DACL: icacls <probe.jsonl> /grant:r *<hasna SID>:(F)  (owner's implicit WRITE_DAC)
    7. reads the final content and prints "PROBE VERDICT: <verdict>" (Get-AppendProbeVerdict)
 Nothing is deleted (the probe folder stays for the owner). Stops on the first error.
@@ -152,7 +154,16 @@ function ConvertFrom-ResultLines([string]$Stdout) {
     return $map
 }
 # Pure: DENIED counts only for PermissionError with Windows error 5 (access denied).
-function Test-DeniedResult($R) { return ($null -ne $R -and $R.Status -eq 'DENIED' -and $R.Detail -eq 'winerror=5') }
+# Pure: an access refusal. Accepted: DENIED:winerror=5 (Win32 ERROR_ACCESS_DENIED), for any case. DENIED:errno=13 only
+# for a CRT-level case ($Crt: Python open()/os.open, where the C runtime sets errno EACCES and no Win32 code; EACCES
+# is ambiguous, it also covers sharing and lock violations) AND only when its native backup case in the same run
+# ($Backup) is DENIED:winerror=5. Anything else (winerror=None, another code, no backup) is not a refusal.
+function Test-DeniedResult($R, [bool]$Crt = $false, $Backup = $null) {
+    if ($null -eq $R -or $R.Status -ne 'DENIED') { return $false }
+    if ($R.Detail -ceq 'winerror=5') { return $true }
+    if ($Crt -and $R.Detail -ceq 'errno=13' -and $null -ne $Backup -and $Backup.Status -eq 'DENIED' -and $Backup.Detail -ceq 'winerror=5') { return $true }
+    return $false
+}
 # Pure: Python raw-string literal for a path; throws for characters a raw literal cannot carry safely.
 function ConvertTo-PyStr([string]$Path) {
     if ([string]::IsNullOrEmpty($Path) -or $Path.Contains("'") -or $Path.EndsWith('\') -or $Path -match '[\r\n]') { throw "path not usable in a Python raw string: '$Path'" }
@@ -170,7 +181,11 @@ def res(name, fn):
         out = fn()
         print('RESULT %s OK%s' % (name, '' if out is None else ':' + str(out)))
     except PermissionError as e:
-        print('RESULT %s DENIED:winerror=%s' % (name, getattr(e, 'winerror', None)))
+        w = getattr(e, 'winerror', None)
+        if w is not None:
+            print('RESULT %s DENIED:winerror=%s' % (name, w))
+        else:
+            print('RESULT %s DENIED:errno=%s' % (name, e.errno))   # C runtime level: errno only
     except Exception as e:
         print('RESULT %s ERROR:%s:winerror=%s' % (name, type(e).__name__, getattr(e, 'winerror', None)))
     sys.stdout.flush()
@@ -199,6 +214,18 @@ def _native_write(path, access, disposition, data, flush=False):
             raise OSError(0, 'FlushFileBuffers failed', path, ctypes.get_last_error())
     finally:
         _k.CloseHandle(h)
+
+def _native_open_close(path, access, disposition):
+    h = _k.CreateFileW(path, access, 0x1 | 0x2, None, disposition, 0x80, None)
+    if h is None or h == _INVALID:
+        raise OSError(0, 'CreateFileW failed', path, ctypes.get_last_error())
+    _k.CloseHandle(h)
+
+def native_generic_write(path):
+    _native_open_close(path, 0x40000000, 3)   # GENERIC_WRITE, OPEN_EXISTING; opens and closes, writes nothing
+
+def native_generic_read(path):
+    _native_open_close(path, 0x80000000, 3)   # GENERIC_READ, OPEN_EXISTING; opens and closes, reads nothing
 
 def native_append(path, data):
     _native_write(path, 0x00000004 | 0x00100000, 4, data)    # FILE_APPEND_DATA|SYNCHRONIZE, OPEN_ALWAYS
@@ -262,6 +289,7 @@ res('py_append', lambda: py_append(P, b'A1\n'))
 res('py_append_fsync', lambda: py_append_fsync(P, b'A2\n'))
 res('native_append', lambda: native_append(P, b'A3\n'))
 res('native_append_flush', lambda: native_append_flush(P, b'A4\n'))
+res('native_generic_write', lambda: native_generic_write(P))
 res('overwrite', lambda: overwrite(P))
 res('native_overwrite', lambda: native_overwrite(P))
 res('truncate', lambda: truncate(P))
@@ -286,16 +314,20 @@ function Test-AppendContent([string]$Text, $R) {
     }
     return (@($cands | Where-Object { [string]::Equals($Text, $_, [StringComparison]::Ordinal) }).Count -gt 0)
 }
+# Pure (probe only): the probe cases that run at C-runtime level (refusal = errno 13, no Win32 code). Their refusal
+# counts only when native_generic_write is DENIED:winerror=5 in the same run (Test-DeniedResult).
+function Get-ProbeCrtCases { return @('py_append', 'py_append_fsync', 'overwrite', 'truncate', 'read') }
 # Pure (probe only): verdict from the parsed results and the content check (design section 3.2).
 # A and B need the fsync/flush case of that method too (the broker flushes every record to disk).
 function Get-AppendProbeVerdict($R, [bool]$ContentOk) {
     if ($null -eq $R) { return 'NORESULT' }
-    foreach ($k in 'py_append', 'py_append_fsync', 'native_append', 'native_append_flush', 'overwrite', 'native_overwrite', 'truncate', 'read') {
+    $crt = Get-ProbeCrtCases
+    foreach ($k in 'py_append', 'py_append_fsync', 'native_append', 'native_append_flush', 'native_generic_write', 'overwrite', 'native_overwrite', 'truncate', 'read') {
         if (-not $R.Contains($k)) { return 'NORESULT' }
         if ($R[$k].Status -eq 'ERROR') { return 'NORESULT' }
-        if ($R[$k].Status -eq 'DENIED' -and -not (Test-DeniedResult $R[$k])) { return 'NORESULT' }
+        if ($R[$k].Status -eq 'DENIED' -and -not (Test-DeniedResult $R[$k] ($crt -contains $k) $R['native_generic_write'])) { return 'NORESULT' }
     }
-    foreach ($k in 'overwrite', 'native_overwrite', 'truncate') { if ($R[$k].Status -eq 'OK') { return 'NOT-APPEND-ONLY' } }
+    foreach ($k in 'overwrite', 'native_overwrite', 'truncate', 'native_generic_write') { if ($R[$k].Status -eq 'OK') { return 'NOT-APPEND-ONLY' } }
     if (-not $ContentOk) { return 'NOT-APPEND-ONLY' }
     # a flushed append that works while the plain append of the same method is refused is not explainable: inspect
     if ($R['py_append_fsync'].Status -eq 'OK' -and $R['py_append'].Status -ne 'OK') { return 'NORESULT' }
@@ -376,7 +408,7 @@ try {
         'APPEND-OK-FSYNC-DENIED' { Write-Host '  an append works, but neither os.fsync nor FlushFileBuffers does with AppendData only. Design 3.2 outcome E: owner decision (drop fsync or fallback C); s4-acls.ps1 refuses this verdict.' }
         'APPEND-DENIED'      { Write-Host '  neither append path works with AppendData only. Design 3.2 outcome C (no append-only ACL design).' }
         'NOT-APPEND-ONLY'    { Write-Host '  an overwrite or truncate succeeded, or the content is wrong. The ACL does NOT give append-only. Design 3.2 outcome D.' }
-        default              { Write-Host '  no usable result (missing/duplicate RESULT lines, ERROR, or DENIED with another code). Inspect the lines above.' }
+        default              { Write-Host '  no usable result (missing/duplicate RESULT lines, ERROR, DENIED with another code, or errno=13 refusals without native_generic_write DENIED:winerror=5). Inspect the lines above.' }
     }
     Write-Host "Probe folder left in place: $dir"
 } catch {

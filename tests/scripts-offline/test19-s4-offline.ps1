@@ -16,7 +16,7 @@ function Assert([bool]$Cond, [string]$Name) {
 $shared = 'Get-SdSummary', 'Test-SameDacl', 'Test-AuditAclSddl', 'Test-SecretsAclSddl', 'Test-SecretFileSddl',
           'ConvertFrom-ResultLines', 'Test-DeniedResult', 'ConvertTo-PyStr', 'Get-PyPrelude'
 $only = @{
-    's4-audit-append-probe.ps1' = @('New-ProbeCode', 'Get-ProbeAppendCases', 'Test-AppendContent', 'Get-AppendProbeVerdict', 'Test-IcaclsOk')
+    's4-audit-append-probe.ps1' = @('New-ProbeCode', 'Get-ProbeAppendCases', 'Get-ProbeCrtCases', 'Test-AppendContent', 'Get-AppendProbeVerdict', 'Test-IcaclsOk')
     's4-acls.ps1'               = @('Test-IcaclsOk', 'Get-NewestProbeLog', 'Test-ProbeTranscript', 'Get-S4AclPlan', 'Test-S4Plan')
     's4-rollback.ps1'           = @()
     's4-verify.ps1'             = @('Get-S4CaseList', 'Get-CaseOutcome', 'Get-CasesVerdict', 'Get-SymlinkPrivVerdict', 'Get-ExeDeniedVerdict',
@@ -103,6 +103,20 @@ Assert (Test-DeniedResult $R['b']) 'denied: winerror=5 counts'
 Assert (-not (Test-DeniedResult @{ Status = 'DENIED'; Detail = 'winerror=32' })) 'denied: winerror=32 does not count'
 Assert (-not (Test-DeniedResult $R['c'])) 'denied: ERROR does not count'
 Assert (-not (Test-DeniedResult $null)) 'denied: null does not count'
+$E13 = @{ Status = 'DENIED'; Detail = 'errno=13' }; $W5 = @{ Status = 'DENIED'; Detail = 'winerror=5' }
+Assert (-not (Test-DeniedResult @{ Status = 'DENIED'; Detail = 'winerror=None' } $true $W5)) 'denied: winerror=None without errno refused (even CRT with backup)'
+Assert (-not (Test-DeniedResult @{ Status = 'DENIED'; Detail = 'winerror=None' })) 'denied: winerror=None refused (native)'
+Assert (-not (Test-DeniedResult $E13)) 'denied: errno=13 on a non-CRT case refused'
+Assert (-not (Test-DeniedResult $E13 $false $W5)) 'denied: errno=13 non-CRT refused even with backup'
+Assert (-not (Test-DeniedResult $E13 $true $null)) 'denied: errno=13 CRT without native backup refused'
+Assert (-not (Test-DeniedResult $E13 $true @{ Status = 'OK'; Detail = '' })) 'denied: errno=13 CRT with backup OK refused'
+Assert (-not (Test-DeniedResult $E13 $true @{ Status = 'DENIED'; Detail = 'winerror=32' })) 'denied: errno=13 CRT with backup winerror=32 refused'
+Assert (-not (Test-DeniedResult $E13 $true $E13)) 'denied: errno=13 CRT backed only by another errno=13 refused'
+Assert (-not (Test-DeniedResult @{ Status = 'DENIED'; Detail = 'errno=5' } $true $W5)) 'denied: errno=5 on a CRT case refused'
+Assert (-not (Test-DeniedResult @{ Status = 'DENIED'; Detail = 'errno=1' } $true $W5)) 'denied: errno=1 (EPERM) on a CRT case refused'
+Assert (-not (Test-DeniedResult @{ Status = 'OK'; Detail = 'errno=13' } $true $W5)) 'denied: status OK never counts'
+Assert (Test-DeniedResult $E13 $true $W5) 'denied: errno=13 CRT backed by native DENIED:winerror=5 accepted'
+Assert (Test-DeniedResult $W5 $true $null) 'denied: winerror=5 accepted on a CRT case too'
 Assert ($null -eq (ConvertFrom-ResultLines "RESULT a OK`nRESULT a DENIED:winerror=5")) 'results: duplicate id -> null'
 Assert ((ConvertFrom-ResultLines 'RESULT a MAYBE').Count -eq 0) 'results: unknown status ignored'
 Assert ((ConvertFrom-ResultLines '').Count -eq 0) 'results: empty -> empty map'
@@ -110,24 +124,27 @@ Assert ((ConvertTo-PyStr 'D:\ULTRON\x.jsonl') -eq "r'D:\ULTRON\x.jsonl'") 'pystr
 foreach ($badPath in "D:\a'b", 'D:\dir\', '', "D:\a`nb") { $t = $false; try { ConvertTo-PyStr $badPath | Out-Null } catch { $t = $true }; Assert $t "pystr: refuses '$($badPath.Replace("`n", '\n'))'" }
 
 # --- 4. probe verdict -------------------------------------------------------------------------------------------------
-# PR: statuses in probe order py_append, py_append_fsync, native_append, native_append_flush, overwrite,
-# native_overwrite, truncate, read. O = OK, D = DENIED:winerror=5, E = ERROR, X = DENIED:winerror=32, '' = missing.
-function PR([string]$Spec) {
+# PR: 8 statuses in order py_append, py_append_fsync, native_append, native_append_flush, overwrite, native_overwrite,
+# truncate, read; native_generic_write (probe position 5) is $Ngw ('-' = missing). O = OK, D = DENIED:winerror=5,
+# C = DENIED:errno=13, N = DENIED:winerror=None, E = ERROR, X = DENIED:winerror=32.
+function PR([string]$Spec, [string]$Ngw = 'D') {
     $ids = 'py_append', 'py_append_fsync', 'native_append', 'native_append_flush', 'overwrite', 'native_overwrite', 'truncate', 'read'
     $v = $Spec -split ' '
     if ($v.Count -ne 8) { throw "PR needs 8 values: $Spec" }
+    $all = @($v[0..3]) + @($Ngw) + @($v[4..7]); $ids9 = @($ids[0..3]) + @('native_generic_write') + @($ids[4..7])
     $m = [ordered]@{}
-    for ($i = 0; $i -lt 8; $i++) {
-        switch ($v[$i]) {
-            'D' { $m[$ids[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
-            'O' { $m[$ids[$i]] = @{ Status = 'OK'; Detail = '' } }
-            'E' { $m[$ids[$i]] = @{ Status = 'ERROR'; Detail = 'OSError:winerror=87' } }
-            'X' { $m[$ids[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=32' } }
+    for ($i = 0; $i -lt 9; $i++) {
+        switch ($all[$i]) {
+            'D' { $m[$ids9[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
+            'C' { $m[$ids9[$i]] = @{ Status = 'DENIED'; Detail = 'errno=13' } }
+            'N' { $m[$ids9[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=None' } }
+            'O' { $m[$ids9[$i]] = @{ Status = 'OK'; Detail = '' } }
+            'E' { $m[$ids9[$i]] = @{ Status = 'ERROR'; Detail = 'OSError:winerror=87' } }
+            'X' { $m[$ids9[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=32' } }
         }
     }
     return $m
-}
-$pv = @(
+}$pv = @(
     @('O O O O D D D D', $true,  'PYTHON-APPEND-OK',       'all four appends OK, rest denied'),
     @('O O D D D D D D', $true,  'PYTHON-APPEND-OK',       'python append + fsync OK, native denied'),
     @('D D O O D D D D', $true,  'NATIVE-APPEND-ONLY',     'only native append + flush'),
@@ -149,6 +166,50 @@ $pv = @(
     @('O O O X D D D D', $true,  'NORESULT',               'flush DENIED with winerror 32'),
     @('X O O O D D D D', $true,  'NORESULT',               'DENIED with winerror 32'))
 foreach ($c in $pv) { $got = Get-AppendProbeVerdict (PR $c[0]) $c[1]; Assert ($got -eq $c[2]) "probe: $($c[3]) -> $($c[2]) (got $got)" }
+# CRT-level refusals (errno=13) need native_generic_write DENIED:winerror=5 in the same run
+$pc = @(
+    @('C C O O C D C C', 'D', 'NATIVE-APPEND-ONLY', 'CRT refusals errno=13 backed by native_generic_write DENIED:5'),
+    @('C C O O C D C C', 'O', 'NORESULT',           'CRT refusals but native_generic_write OK'),
+    @('C C O O C D C C', 'X', 'NORESULT',           'CRT refusals but native_generic_write winerror=32'),
+    @('C C O O C D C C', 'C', 'NORESULT',           'CRT refusals but native_generic_write errno=13'),
+    @('C C O O C D C C', 'N', 'NORESULT',           'CRT refusals but native_generic_write winerror=None'),
+    @('C C O O C D C C', '-', 'NORESULT',           'CRT refusals, native_generic_write missing'),
+    @('N N O O N D N N', 'D', 'NORESULT',           'winerror=None refusals (old prelude) even with backup'),
+    @('O O O O C C C C', 'D', 'NORESULT',           'errno=13 on native_overwrite (not CRT)'),
+    @('C C D D C D C C', 'D', 'APPEND-DENIED',      'everything refused, CRT backed'),
+    @('C C C C C D C C', 'D', 'NORESULT',           'errno=13 on native appends (not CRT)'),
+    @('O O O O O D O O', 'O', 'NOT-APPEND-ONLY',    'no refusal at all; generic write opened'),
+    @('O O D D C D C C', 'D', 'PYTHON-APPEND-OK',   'python sequence OK, native appends refused winerror=5, CRT backed') )
+foreach ($c in $pc) {
+    $m = PR $c[0] $c[1]; if ($c[1] -eq '-') { $m.Remove('native_generic_write') }
+    $got = Get-AppendProbeVerdict $m $true; Assert ($got -eq $c[2]) "probe crt: $($c[3]) -> $($c[2]) (got $got)"
+}
+Assert ((@(Get-ProbeCrtCases) -join ',') -eq 'py_append,py_append_fsync,overwrite,truncate,read') 'probe: CRT-level case list'
+# the eight RESULT lines of run 20261209-161839, verbatim (transcript lines 135-142)
+$old161839 = @(
+    '    RESULT py_append DENIED:winerror=None', '    RESULT py_append_fsync DENIED:winerror=None', '    RESULT native_append OK',
+    '    RESULT native_append_flush OK', '    RESULT overwrite DENIED:winerror=None', '    RESULT native_overwrite DENIED:winerror=5',
+    '    RESULT truncate DENIED:winerror=None', '    RESULT read DENIED:winerror=None')
+$oldContent = "LINE1`nA3`nA4`n"
+$oldSrc = (& git -C $Repo show 'eab65e5:scripts/s4-audit-append-probe.ps1') -join "`n"
+$tokO = $null; $errO = $null; $astO = [Management.Automation.Language.Parser]::ParseInput($oldSrc, [ref]$tokO, [ref]$errO)
+foreach ($n in 'Test-DeniedResult', 'Get-AppendProbeVerdict') {
+    $fx = @($astO.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true))[0].Extent.Text
+    . ([scriptblock]::Create($fx.Replace('Test-DeniedResult', 'Test-OldDeniedResult').Replace('Get-AppendProbeVerdict', 'Get-OldAppendProbeVerdict')))
+}
+# the transcript shows the probe's python output indented by 4 spaces (display only); the probe parses the raw output
+$old161839 = @($old161839 | ForEach-Object { $_.TrimStart() })
+$R161 = ConvertFrom-ResultLines ($old161839 -join "`n")
+Assert ($R161.Count -eq 8) 'run 161839: eight RESULT lines parsed'
+Assert ((Get-OldAppendProbeVerdict $R161 (Test-AppendContent $oldContent $R161)) -eq 'NORESULT') 'run 161839: OLD logic (eab65e5) gives NORESULT (reproduces the defect)'
+$R161n = ConvertFrom-ResultLines (($old161839 + 'RESULT native_generic_write DENIED:winerror=5') -join "`n")
+Assert ($R161n.Count -eq 9) 'run 161839 + native_generic_write: nine lines parsed'
+Assert ((Get-AppendProbeVerdict $R161n (Test-AppendContent $oldContent $R161n)) -eq 'NORESULT') 'run 161839 + native_generic_write: NEW logic still NORESULT while lines say winerror=None'
+$R161e = ConvertFrom-ResultLines ((($old161839 -replace 'winerror=None', 'errno=13') + 'RESULT native_generic_write DENIED:winerror=5') -join "`n")
+Assert ($R161e.Count -eq 9) 'run 161839 errno form + native_generic_write: nine lines parsed'
+Assert ((Get-AppendProbeVerdict $R161e (Test-AppendContent $oldContent $R161e)) -eq 'NATIVE-APPEND-ONLY') 'run 161839 as the new prelude prints it (errno=13) + native_generic_write DENIED:5: NEW logic -> NATIVE-APPEND-ONLY'
+$R161x = ConvertFrom-ResultLines (($old161839 -replace 'winerror=None', 'errno=13') -join "`n")
+Assert ((Get-AppendProbeVerdict $R161x (Test-AppendContent $oldContent $R161x)) -eq 'NORESULT') 'run 161839 with errno=13 but no native_generic_write line -> NORESULT'
 foreach ($k in 'truncate', 'py_append_fsync', 'native_append_flush') {
     $miss = PR 'O O O O D D D D'; $miss.Remove($k)
     Assert ((Get-AppendProbeVerdict $miss $true) -eq 'NORESULT') "probe: missing id $k -> NORESULT"
@@ -223,10 +284,22 @@ Assert ($body.IndexOf('if (-not $pt.Ok) { Stop-Script') -gt $iCheck -and $body.I
 
 # --- 6. verify pure functions -----------------------------------------------------------------------------------------
 $cl = Get-S4CaseList
-Assert (@($cl.AgentAudit).Count -eq 12 -and @($cl.AgentAudit | Where-Object { $_.Expect -ne 'DENIED' }).Count -eq 0) 'cases: 12 agent audit cases, all DENIED'
+Assert (@($cl.AgentAudit).Count -eq 13 -and @($cl.AgentAudit | Where-Object { $_.Expect -ne 'DENIED' }).Count -eq 0) 'cases: 13 agent audit cases, all DENIED'
+Assert ((@($cl.AgentAudit | Where-Object { $_.Crt } | ForEach-Object Id) -join ',') -eq 'a_read,a_py_append,a_py_append_fsync,a_overwrite,a_truncate,a_create') 'cases: agent CRT-level cases'
+Assert (@($cl.AgentAudit | Where-Object { $_.Crt -and $_.Backup -ne 'a_native_generic_write' }).Count -eq 0) 'cases: agent CRT cases backed by a_native_generic_write'
+Assert ((@($cl.BrokerAudit | Where-Object { $_.Crt } | ForEach-Object Id) -join ',') -eq 'b_overwrite,b_truncate') 'cases: broker CRT-level DENIED cases'
+Assert (@($cl.BrokerAudit | Where-Object { $_.Crt -and $_.Backup -ne 'b_native_generic_write' }).Count -eq 0) 'cases: broker CRT cases backed by b_native_generic_write'
+Assert ((@($cl.AgentSecret | Where-Object { $_.Crt } | ForEach-Object Id) -join ',') -eq 's_read,s_read_ns' -and @($cl.AgentSecret | Where-Object { $_.Crt -and $_.Backup -ne 's_native_read' }).Count -eq 0) 'cases: secret CRT cases backed by s_native_read'
+foreach ($grp in 'AgentAudit', 'BrokerAudit', 'AgentSecret') {
+    $ids = @($cl[$grp] | ForEach-Object Id)
+    foreach ($c in @($cl[$grp] | Where-Object { $_.Crt })) {
+        $bk = @($cl[$grp] | Where-Object { $_.Id -eq $c.Backup })
+        Assert ($bk.Count -eq 1 -and -not $bk[0].Crt -and $bk[0].Expect -eq 'DENIED') "cases: backup of $($c.Id) is a native DENIED case in the same run"
+    }
+}
 Assert ((@($cl.AgentAudit | ForEach-Object Id) -contains 'a_py_append_fsync') -and (@($cl.AgentAudit | ForEach-Object Id) -contains 'a_native_append_flush')) 'cases: agent fsync and flush append cases present'
 Assert ((@($cl.BrokerAudit | Where-Object { $_.Expect -eq 'OK' }) | ForEach-Object Id) -eq 'b_append') 'cases: only b_append expected OK for the broker'
-Assert (@($cl.AgentSecret | Where-Object { $_.Expect -eq 'DENIED' }).Count -eq 3) 'cases: 3 agent secret cases DENIED (s_stat INFO)'
+Assert (@($cl.AgentSecret | Where-Object { $_.Expect -eq 'DENIED' }).Count -eq 4) 'cases: 4 agent secret cases DENIED (s_stat INFO)'
 $D5 = @{ Status = 'DENIED'; Detail = 'winerror=5' }; $OKr = @{ Status = 'OK'; Detail = '' }
 Assert ((Get-CaseOutcome 'DENIED' $D5) -eq 'PASS') 'outcome: DENIED/5 -> PASS'
 Assert ((Get-CaseOutcome 'DENIED' $OKr) -eq 'FAIL') 'outcome: expected DENIED got OK -> FAIL'
@@ -234,6 +307,11 @@ Assert ((Get-CaseOutcome 'DENIED' @{ Status = 'ERROR'; Detail = 'x' }) -eq 'FAIL
 Assert ((Get-CaseOutcome 'DENIED' $null) -eq 'FAIL') 'outcome: missing -> FAIL'
 Assert ((Get-CaseOutcome 'OK' $OKr) -eq 'PASS') 'outcome: OK -> PASS'
 Assert ((Get-CaseOutcome 'INFO' $null) -eq 'INFO') 'outcome: INFO never fails'
+$E13 = @{ Status = 'DENIED'; Detail = 'errno=13' }
+Assert ((Get-CaseOutcome 'DENIED' $E13 $true $D5) -eq 'PASS') 'outcome: CRT errno=13 backed -> PASS'
+Assert ((Get-CaseOutcome 'DENIED' $E13 $true $OKr) -eq 'FAIL') 'outcome: CRT errno=13, backup OK -> FAIL'
+Assert ((Get-CaseOutcome 'DENIED' $E13 $false $D5) -eq 'FAIL') 'outcome: errno=13 on non-CRT case -> FAIL'
+Assert ((Get-CaseOutcome 'DENIED' @{ Status = 'DENIED'; Detail = 'winerror=None' } $true $D5) -eq 'FAIL') 'outcome: winerror=None -> FAIL'
 function AllAs($List, $St) { $m = [ordered]@{}; foreach ($c in @($List)) { $m[$c.Id] = $St }; return $m }
 $agAll = AllAs $cl.AgentAudit $D5
 $bcOk = AllAs $cl.BrokerCreate $OKr
@@ -241,6 +319,17 @@ $brGood = AllAs $cl.BrokerAudit $D5; $brGood['b_append'] = $OKr
 $v = Get-CasesVerdict $cl.AgentAudit $agAll; Assert ($v.Passed -and @($v.Failed).Count -eq 0) 'cases verdict: all denied -> passed'
 $ag1 = AllAs $cl.AgentAudit $D5; $ag1['a_truncate'] = $OKr
 $v = Get-CasesVerdict $cl.AgentAudit $ag1; Assert (-not $v.Passed -and (@($v.Failed) -join ',') -eq 'a_truncate') 'cases verdict: one allowed -> failed with id'
+$agC = AllAs $cl.AgentAudit $D5; foreach ($c in @($cl.AgentAudit | Where-Object { $_.Crt })) { $agC[$c.Id] = $E13 }
+Assert (Get-CasesVerdict $cl.AgentAudit $agC).Passed 'cases verdict: CRT cases errno=13 backed by a_native_generic_write DENIED:5 -> passed'
+$agC2 = AllAs $cl.AgentAudit $D5; foreach ($c in @($cl.AgentAudit | Where-Object { $_.Crt })) { $agC2[$c.Id] = $E13 }; $agC2['a_native_generic_write'] = $OKr
+$v = Get-CasesVerdict $cl.AgentAudit $agC2
+Assert (-not $v.Passed -and (@($v.Failed) -contains 'a_native_generic_write') -and (@($v.Failed) -contains 'a_read')) 'cases verdict: backup OK -> backup and every errno=13 case fail'
+$agC3 = AllAs $cl.AgentAudit $D5; $agC3['a_rename'] = $E13
+Assert ((@((Get-CasesVerdict $cl.AgentAudit $agC3).Failed) -join ',') -eq 'a_rename') 'cases verdict: errno=13 on a non-CRT agent case (rename) fails'
+$saC = AllAs $cl.AgentSecret $D5; $saC['s_read'] = $E13; $saC['s_read_ns'] = $E13
+Assert ((Get-SecretVerdict $cl $saC ([ordered]@{ b_secret_hash = @{ Status = 'OK'; Detail = ('a' * 64) } }) $false ('A' * 64)).Verdict -eq 'PASS') 'secret verdict: CRT errno=13 backed by s_native_read -> PASS'
+$saC['s_native_read'] = @{ Status = 'DENIED'; Detail = 'winerror=32' }
+Assert ((Get-SecretVerdict $cl $saC ([ordered]@{ b_secret_hash = @{ Status = 'OK'; Detail = ('a' * 64) } }) $false ('A' * 64)).Verdict -eq 'FAIL') 'secret verdict: backup winerror=32 -> FAIL'
 Assert (-not (Get-CasesVerdict $cl.AgentAudit $null).Passed) 'cases verdict: null results -> failed'
 Assert (-not (Get-CasesVerdict @() $agAll).Passed) 'cases verdict: empty case list never passes'
 $av = Get-AuditVerdict $cl $bcOk $agAll $brGood 'DENIED' $true $true
@@ -311,8 +400,8 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 $pf = Join-Path $dir 'probe.jsonl'; [IO.File]::WriteAllText($pf, "LINE1`n", $utf8)
 $code = New-ProbeCode $pf
 $r = Invoke-PyCode $code; $Rm = ConvertFrom-ResultLines $r.Out
-Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 8) "py probe: runs, 8 RESULT lines (exit $($r.Exit))"
-Assert ((@($Rm.Keys) -join ',') -eq 'py_append,py_append_fsync,native_append,native_append_flush,overwrite,native_overwrite,truncate,read') 'py probe: ids in order'
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 9) "py probe: runs, 9 RESULT lines (exit $($r.Exit))"
+Assert ((@($Rm.Keys) -join ',') -eq 'py_append,py_append_fsync,native_append,native_append_flush,native_generic_write,overwrite,native_overwrite,truncate,read') 'py probe: ids in order'
 Assert (@($Rm.Values | Where-Object { $_.Status -ne 'OK' }).Count -eq 0) "py probe: all OK on an unrestricted file ($($r.Out.Replace("`n", ' | ')))"
 Assert ($Rm['read'].Detail -eq '0') 'py probe: truncate emptied the file (read 0 bytes)'
 $text = [IO.File]::ReadAllText($pf)
@@ -340,6 +429,12 @@ $r = Invoke-PyCode ((Get-PyPrelude) + "`nres('x5', lambda: native_append($(Conve
 $Rm = ConvertFrom-ResultLines $r.Out
 Assert ($null -ne $Rm -and (Test-DeniedResult $Rm['x5'])) "py helpers: access denied maps to DENIED:winerror=5 ($($r.Out.Replace("`n", ' | ')))"
 Assert ($null -ne $Rm -and $Rm['x6'].Status -eq 'ERROR' -and $Rm['x6'].Detail -like 'FileNotFoundError*') 'py helpers: missing file is ERROR, not DENIED'
+# 7c2 CRT-level refusal: Python open() of a folder raises PermissionError with errno 13 and no winerror
+$r = Invoke-PyCode ((Get-PyPrelude) + "`nres('x9', lambda: py_append($(ConvertTo-PyStr $dir), b'Z\n'))`nres('x10', lambda: native_generic_write($(ConvertTo-PyStr $dir)))`nres('x11', lambda: native_generic_read($(ConvertTo-PyStr $dir)))`n")
+$Rm = ConvertFrom-ResultLines $r.Out
+Assert ($null -ne $Rm -and $Rm['x9'].Status -eq 'DENIED' -and $Rm['x9'].Detail -eq 'errno=13') "py helpers: CRT open of a folder prints DENIED:errno=13 ($($r.Out.Replace("`n", ' | ')))"
+Assert ($null -ne $Rm -and (Test-DeniedResult $Rm['x10']) -and (Test-DeniedResult $Rm['x11'])) 'py helpers: native_generic_write / native_generic_read of a folder print DENIED:winerror=5'
+Assert ($null -ne $Rm -and (Test-DeniedResult $Rm['x9'] $true $Rm['x10']) -and -not (Test-DeniedResult $Rm['x9'])) 'py helpers: live errno=13 counts only as CRT case with native backup'
 # 7d verify code builders: every case id appears exactly once, in order, and the code runs to the end
 $fx = Join-Path $dir "s4-verify-$st.jsonl"
 $builders = @(
@@ -352,12 +447,12 @@ foreach ($b in $builders) {
 $r = Invoke-PyCode $builders[0].C
 Assert ($r.Out -match 'RESULT b_create OK' -and [IO.File]::ReadAllText($fx) -ceq "FIXTURE1`n") 'builder run: b_create writes FIXTURE1\n'
 $r = Invoke-PyCode $builders[1].C; $Rm = ConvertFrom-ResultLines $r.Out
-Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 12) "builder run: agent audit code runs to the end, 12 RESULT lines (exit $($r.Exit))"
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 13) "builder run: agent audit code runs to the end, 13 RESULT lines (exit $($r.Exit))"
 Assert (Test-Path -LiteralPath ($fx + '.agent-renamed')) 'builder run: a_rename used the .agent-renamed name'
 Assert (Test-Path -LiteralPath ($fx -replace '\.jsonl$', '-agent-created.jsonl')) 'builder run: a_create used the -agent-created name'
 [IO.File]::WriteAllText($fx, "FIXTURE1`n", $utf8)
 $r = Invoke-PyCode $builders[2].C; $Rm = ConvertFrom-ResultLines $r.Out
-Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 8) "builder run: broker audit code runs to the end, 8 RESULT lines (exit $($r.Exit))"
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 9) "builder run: broker audit code runs to the end, 9 RESULT lines (exit $($r.Exit))"
 $cf = Join-Path $dir 'canary.env'; [IO.File]::WriteAllText($cf, "ULTRON_G0_CANARY=sk-test-ULTRONS4CANARY$tok`n", $utf8)
 $sc = New-AgentSecretCode $cf $dir
 Assert (((Ids $sc) -join ',') -eq ((@($cl.AgentSecret) | ForEach-Object Id) -join ',')) 'builder ids = case list: agent secret'
