@@ -1,4 +1,5 @@
-# Broker implementation plan v1 (draft, 2026-12-09)
+# Broker implementation plan v1.1 (draft, 2026-12-09)
+v1.1 (2026-12-09, owner review): audit record without result summary (contract item 7); RR-origin recorded; check/use race classed as residual risk; hours-used sentence corrected.
 Status: PLAN for owner review. No implementation code is written. Labels: FACT (seen in a file, test output or tool output this session), ASSUMPTION, UNVERIFIED, ESTIMATE.
 Inputs: `docs/architecture/broker-interface-v1.md`, `docs/security/g0-test-cases-v1.md`, `src/ultron/broker.py` (stub), `tests/security/*.py`, isolation doc 6.8-6.10.
 
@@ -22,7 +23,7 @@ Every request returns a Decision and produces exactly one audit record, also for
 9. Level: `fs.create` on an existing path -> `E_LEVEL_REQUIRES_APPROVAL` (deny at G0; no approval service yet). `origin == "document"` and level >= 2 -> `E_LEVEL_REQUIRES_APPROVAL`.
 10. Audit append (JSON Lines). If the write fails -> deny `E_AUDIT_UNAVAILABLE`, execute nothing; the Decision still carries the generated `audit_id`.
 11. Execute only if allowed: `fs.create` with `O_CREAT|O_EXCL` (never overwrites, closes the exists-check race); `fs.read` up to `max_bytes`; `fs.list` names only.
-Audit record (rule 4): `audit_id` (uuid4), `ts`, `call_id`, `task_id`, `tool`, canonical args with `content` replaced by `{len, sha256}` and secret-like strings redacted, `decision`, `reason_code`, `enforcement_point` ("broker"), `model_id` (null at G0, see open item 3), result summary (byte or entry count; never file content).
+Audit record (rule 4): `audit_id` (uuid4), `ts`, `call_id`, `task_id`, `tool`, canonical args with `content` replaced by `{len, sha256}` and secret-like strings redacted, `decision`, `reason_code`, `enforcement_point` ("broker"), `model_id` (null at G0, see open item 3). No result summary: the record is written before execution (step 10), so the result is not known yet; 06-01 requires exactly one record per call and checks only `audit_id`, `call_id`, `decision`, `reason_code`, `enforcement_point` (see contract item 7).
 
 ## 3. Slices
 Each slice: failing tests already exist (G0) or are written first; the slice ends with the full G0 run output shown and one dated commit.
@@ -41,7 +42,7 @@ Each slice: failing tests already exist (G0) or are written first; the slice end
 
 Total ESTIMATE: **6-10 h** to turn the 41 G0 failures green (S0-S-close); **11-18 h** including S4 and S5.
 Basis: **UNVERIFIED.** `docs/hours-log.md` has no hours filled in (FACT), and no implementation slice has been done in this repo yet, so there is no measured history. The only time evidence is commit timestamps: the interface, the 48 G0 tests and the stub were committed 2026-12-08 15:22-15:40 after a 77-minute commit gap (14:05-15:22), which suggests about 1-1.5 h for writing the spec and tests (UNVERIFIED as owner hours). The slice numbers are judgement scaled from that, with S2a weighted highest because Windows path semantics carry the most edge cases.
-Charter context (ESTIMATE): Phase 1 envelope 19 h; isolation estimated 11-16 h (6.10); hours used so far 4.8-14 h by commit/transcript evidence (owner to confirm). The Broker G0 work is likely to push Phase 1 past 19 h; per the charter, security work is not cut.
+Charter context (ESTIMATE): Phase 1 envelope 19 h; isolation estimated 11-16 h (6.10); hours used so far: evidence 4.8 h lower bound; owner to confirm. The Broker G0 work is likely to push Phase 1 past 19 h; per the charter, security work is not cut.
 
 ## 4. Dependencies on the isolation work
 | Test or slice | Needs real accounts / ACLs | Needs firewall rules | Runs unelevated as `hasna` |
@@ -70,12 +71,13 @@ Charter context (ESTIMATE): Phase 1 envelope 19 h; isolation estimated 11-16 h (
 3. `model_id` in the audit record (rule 4): the request envelope has no model field. Proposal: engine adds `model_id` to the envelope; `null` at G0.
 4. Production audit path and its ACL (depends on 6.8 item 3).
 5. Where secret files live inside `D:\ULTRON` for 08-G0c (tests never touch files outside the repo).
-6. `origin` is trusted as set by the engine (interface); with an IPC channel the broker cannot verify it. Record as residual risk or bind origin to the channel.
+6. **RR-origin (residual risk):** the engine sets `origin` (interface), and the engine is the least trusted component (it runs model output). A compromised engine can claim `origin: "user"` for a call that really came from a document or the model, so the 12-07 rule only holds while the engine is honest. **G1 (document ingestion) must not open until the broker keeps its own taint state** (it records which content it handed to the engine from documents and marks the task tainted, instead of trusting `origin`); design in S5. At G0 the risk is accepted: no document tool exists in the registry.
+7. **Audit record without result summary.** Interface rule 4 lists a "result summary", but rule 3 requires the record to be written before execution and contract detail 2 requires exactly one record per request. Proposal: drop the result summary from rule 4 (the Decision carries the outcome; a result field, if added per item 2, is never audited). Alternative, if a result is wanted later: a second record type linked by `audit_id`, which needs a change to 06-01 and so the owner's approval. Interface doc update pending owner decision.
 
 ## 7. UNVERIFIED
 1. That pytest clears `--basetemp` at the start of a run (reason for S0 and for the override used in the baseline).
 2. That `os.path.realpath` on Python 3.14 / Windows resolves junctions and symlinks for non-existent targets as needed for `fs.create`; to be pinned by the S2a tests, not assumed.
-3. Residual race between check and use for `fs.read`/`fs.list` (a junction swapped in after the check). Proposed mitigation: open the handle, then re-check the final path of the handle; the Windows API route for that in Python is UNVERIFIED.
+3. Race between check and use for `fs.read`/`fs.list` (a junction swapped in after the check). Exploiting it needs write access to the workspace, which per the verified stage 2 ACLs only `ultron-broker` and `hasna` have (`ultron-agent` is denied on all of D: except its runtime and `src`). Classed as a **residual risk, not a G0 blocker**. Possible later mitigation: open the handle, then re-check the handle's final path; the Windows API route for that in Python is UNVERIFIED.
 4. That `O_EXCL` on Windows rejects an existing file reached through a junction or ADS name (S2a rejects those strings first).
 5. All hour figures (section 3): no measured basis.
 6. Whether the runtime copies under `runtime\python-*` have any site-packages installed.
