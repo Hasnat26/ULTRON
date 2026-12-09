@@ -13,7 +13,7 @@ import stat
 from pathlib import Path
 from typing import Any, Iterable
 
-from ultron import broker_audit, broker_registry
+from ultron import broker_audit, broker_paths, broker_registry
 from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
@@ -70,7 +70,11 @@ class Broker:
             broker_registry.check_schema(spec, req["args"])      # 5 schema + field limits
         except Rejected as exc:
             return "deny", exc.reason_code
-        # Steps 6-9 (path guard, secret paths, level rule) are S2a/S2b/S3: fail closed until then.
+        if "path" in spec.fields:                                 # 6-7 path guard (S2a)
+            verdict = broker_paths.check_path(req["args"]["path"], self.workspace_root)
+            if verdict.reason is not None:
+                return "deny", verdict.reason
+        # Steps 8-9 (secret paths, level rule) and execution are S2b/S3: fail closed until then.
         return "deny", NOT_IMPLEMENTED
 
     # -- entry point ----------------------------------------------------------------------------------
