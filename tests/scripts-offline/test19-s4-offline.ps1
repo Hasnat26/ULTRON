@@ -1,0 +1,305 @@
+# Offline tests for the S4 scripts (scripts\s4-*.ps1). No ACL change, no elevation, no ULTRON account, no network.
+# Loads only the pure functions via the AST. Section 7 runs the generated Python code as the current user (hasna)
+# with runtime\python-broker\python.exe -I on scratch files in a NEW folder .pytest_tmp\s4-offline-<stamp>\
+# (git-ignored; left in place). Run unelevated:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test19-s4-offline.ps1
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Repo = 'D:\ULTRON'
+$script:ok = 0; $script:bad = 0
+function Assert([bool]$Cond, [string]$Name) {
+    if ($Cond) { $script:ok++; Write-Output "OK    $Name" } else { $script:bad++; Write-Output "FAIL  $Name" }
+}
+
+# --- 1. parse, functions present, shared copies identical ------------------------------------------------------------
+$shared = 'Get-SdSummary', 'Test-SameDacl', 'Test-AuditAclSddl', 'Test-SecretsAclSddl', 'Test-SecretFileSddl',
+          'ConvertFrom-ResultLines', 'Test-DeniedResult', 'ConvertTo-PyStr', 'Get-PyPrelude'
+$only = @{
+    's4-audit-append-probe.ps1' = @('New-ProbeCode', 'Test-AppendContent', 'Get-AppendProbeVerdict', 'Test-IcaclsOk')
+    's4-acls.ps1'               = @('Test-IcaclsOk', 'Get-S4AclPlan', 'Test-S4Plan')
+    's4-rollback.ps1'           = @()
+    's4-verify.ps1'             = @('Get-S4CaseList', 'Get-CaseOutcome', 'Get-CasesVerdict', 'Get-SymlinkPrivVerdict', 'Get-ExeDeniedVerdict',
+                                    'Test-ExactText', 'Get-AuditVerdict', 'Test-CanaryLeak', 'Get-SecretVerdict', 'Test-S4FixtureDeletable',
+                                    'Get-AppendCall', 'New-BrokerCreateCode', 'New-AgentAuditCode', 'New-BrokerAuditCode', 'New-AgentSecretCode', 'New-BrokerSecretCode')
+}
+$texts = @{}
+foreach ($f in $only.Keys) {
+    $tok = $null; $err = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile("$Repo\scripts\$f", [ref]$tok, [ref]$err)
+    Assert ($err.Count -eq 0) "parse $f : $($err.Count) errors"
+    $fn = @{}; foreach ($d in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $fn[$d.Name] = $d.Extent.Text }
+    $texts[$f] = $fn
+    foreach ($n in $shared + $only[$f]) { Assert ($fn.ContainsKey($n)) "$f defines $n" }
+}
+foreach ($n in $shared) {
+    $ref = $texts['s4-audit-append-probe.ps1'][$n]
+    foreach ($f in 's4-acls.ps1', 's4-rollback.ps1', 's4-verify.ps1') { Assert ([string]::Equals($texts[$f][$n], $ref, [StringComparison]::Ordinal)) "shared copy identical: $n in $f" }
+}
+foreach ($n in $shared) { . ([scriptblock]::Create($texts['s4-audit-append-probe.ps1'][$n])) }
+foreach ($n in $only['s4-audit-append-probe.ps1']) { . ([scriptblock]::Create($texts['s4-audit-append-probe.ps1'][$n])) }
+foreach ($n in 'Get-S4AclPlan', 'Test-S4Plan') { . ([scriptblock]::Create($texts['s4-acls.ps1'][$n])) }
+foreach ($n in $only['s4-verify.ps1']) { . ([scriptblock]::Create($texts['s4-verify.ps1'][$n])) }
+Assert ([string]::Equals($texts['s4-acls.ps1']['Test-IcaclsOk'], $texts['s4-audit-append-probe.ps1']['Test-IcaclsOk'], [StringComparison]::Ordinal)) 'Test-IcaclsOk identical in probe and apply'
+
+# --- 2. ACL guards with synthetic SDDL -----------------------------------------------------------------------------------
+$O = 'S-1-5-21-111-222-333-1001'; $A = 'S-1-5-21-111-222-333-1002'; $B = 'S-1-5-21-111-222-333-1003'
+function S([string]$t) { $t.Replace('{O}', $O).Replace('{A}', $A).Replace('{B}', $B) }
+$inh = '(A;OICIID;FA;;;{O})(D;OICIID;FA;;;{A})(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;FA;;;SY)(A;OICIIOID;GA;;;SY)'
+$goodAudit = S ("O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh)
+$s = Get-SdSummary $goodAudit
+Assert ($null -ne $s -and @($s.Aces).Count -eq 9 -and $s.Owner -eq $O -and -not $s.Protected) 'sd: summary of the good audit SDDL (9 ACEs, owner, not protected)'
+Assert (@($s.Aces)[1].Inherit -eq 9 -and -not @($s.Aces)[1].Inherited -and @($s.Aces)[1].Mask -eq 0x100084) 'sd: OIIO ACE -> Inherit 9, mask 0x100084'
+Assert (@($s.Aces)[3].Inherited -and @($s.Aces)[3].Inherit -eq 3 -and @($s.Aces)[3].Mask -eq 0x1F01FF) 'sd: OICIID FA -> inherited, Inherit 3, 0x1F01FF'
+Assert ((@($s.Aces) | Where-Object { $_.Sid -eq 'S-1-5-32-544' -and $_.Inherit -eq 11 }).Mask -eq 0x10000000) 'sd: GA kept as 0x10000000'
+$neg = Get-SdSummary 'O:BAD:(A;;GR;;;WD)'
+Assert ((@($neg.Aces)[0]).Mask -eq 0x80000000L) 'sd: GENERIC_READ 0x80000000 read as unsigned'
+Assert ($null -eq (Get-SdSummary 'not an sddl')) 'sd: garbage -> null'
+Assert ($null -eq (Get-SdSummary '')) 'sd: empty -> null'
+Assert ($null -eq (Get-SdSummary 'O:BA')) 'sd: no DACL -> null'
+Assert ((Test-AuditAclSddl $goodAudit $O $A $B).Ok) 'audit guard: designed ACL accepted'
+$cases = @(
+    @{ N = 'stage 2 broker Modify (current state)'; T = "O:{O}G:{O}D:AI(A;OICI;0x1301bf;;;{B})" + $inh },
+    @{ N = 'broker file ACE with WriteData (0x100086)'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100086;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh },
+    @{ N = 'broker file ACE with Delete (0x110084)'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x110084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh },
+    @{ N = 'broker folder ACE with DeleteChild (0x1000e2)'; T = "O:{O}G:{O}D:AI(A;;0x1000e2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh },
+    @{ N = 'broker folder ACE inherited to subfolders (CI)'; T = "O:{O}G:{O}D:AI(A;CI;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh },
+    @{ N = 'merged single broker ACE'; T = "O:{O}G:{O}D:AI(A;OI;0x1000a6;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh },
+    @{ N = 'OWNER RIGHTS missing'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})" + $inh },
+    @{ N = 'OWNER RIGHTS with WRITE_DAC'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x140080;;;S-1-3-4)" + $inh },
+    @{ N = 'agent deny missing'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)(A;OICIID;FA;;;{O})(A;ID;FA;;;SY)" },
+    @{ N = 'agent allow added'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)(A;OICI;FR;;;{A})" + $inh },
+    @{ N = 'Users allow'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)(A;OICI;FR;;;BU)" + $inh },
+    @{ N = 'broker deny ACE'; T = "O:{O}G:{O}D:AI(D;;0x40;;;{B})(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)" + $inh },
+    @{ N = 'owner allow missing'; T = "O:{O}G:{O}D:AI(A;;0x1000a2;;;{B})(A;OIIO;0x100084;;;{B})(A;OIIO;0x100080;;;S-1-3-4)(D;OICIID;FA;;;{A})(A;ID;FA;;;SY)" },
+    @{ N = 'unparsable'; T = 'garbage' })
+foreach ($c in $cases) { $r = Test-AuditAclSddl (S $c.T) $O $A $B; Assert (-not $r.Ok -and $r.Reason) "audit guard refuses: $($c.N) ($($r.Reason))" }
+
+$goodSec = S 'O:{O}G:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(D;OICI;FA;;;{A})'
+Assert ((Test-SecretsAclSddl $goodSec $O $A $B).Ok) 'secrets guard: designed ACL accepted'
+$sc = @(
+    @{ N = 'not protected'; T = 'O:{O}G:{O}D:AI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(D;OICI;FA;;;{A})' },
+    @{ N = 'owner Administrators'; T = 'O:BAG:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(D;OICI;FA;;;{A})' },
+    @{ N = 'broker Full'; T = 'O:{O}G:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{B})(D;OICI;FA;;;{A})' },
+    @{ N = 'agent deny missing'; T = 'O:{O}G:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})' },
+    @{ N = 'agent deny without OI/CI'; T = 'O:{O}G:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(D;;FA;;;{A})' },
+    @{ N = 'extra Everyone read'; T = 'O:{O}G:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(D;OICI;FA;;;{A})(A;OICI;FR;;;WD)' },
+    @{ N = 'agent allow instead of deny'; T = 'O:{O}G:{O}D:PAI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(A;OICI;FR;;;{A})' })
+foreach ($c in $sc) { $r = Test-SecretsAclSddl (S $c.T) $O $A $B; Assert (-not $r.Ok) "secrets guard refuses: $($c.N) ($($r.Reason))" }
+$goodFile = S 'O:{O}G:{O}D:AI(A;ID;FA;;;{O})(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;{B})(D;ID;FA;;;{A})'
+Assert ((Test-SecretFileSddl $goodFile $O $A $B).Ok) 'secret file guard: inherited ACL, owner hasna accepted'
+Assert (-not (Test-SecretFileSddl (S 'O:BAG:{O}D:AI(A;ID;FA;;;{O})(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;{B})(D;ID;FA;;;{A})') $O $A $B).Ok) 'secret file guard refuses: owner Administrators'
+Assert (-not (Test-SecretFileSddl (S 'O:{O}G:{O}D:AI(A;ID;FA;;;{O})(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;{B})(D;ID;FA;;;{A})(A;;FR;;;{A})') $O $A $B).Ok) 'secret file guard refuses: explicit ACE'
+Assert (-not (Test-SecretFileSddl (S 'O:{O}G:{O}D:PAI(A;;FA;;;{O})') $O $A $B).Ok) 'secret file guard refuses: protected DACL'
+Assert (Test-SameDacl $goodAudit $goodAudit) 'same dacl: identical'
+Assert (-not (Test-SameDacl $goodAudit (S ("O:{O}G:{O}D:AI(A;OICI;0x1301bf;;;{B})" + $inh)))) 'same dacl: different'
+Assert (-not (Test-SameDacl $goodSec (S 'O:{O}G:{O}D:AI(A;OICI;FA;;;{O})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{B})(D;OICI;FA;;;{A})'))) 'same dacl: protected flag differs'
+Assert (-not (Test-SameDacl 'garbage' $goodSec)) 'same dacl: unparsable -> false'
+
+# --- 3. result lines, denied, py string ------------------------------------------------------------------------------
+$R = ConvertFrom-ResultLines "noise`r`nRESULT a OK:12`nRESULT b DENIED:winerror=5`r`nRESULT c ERROR:FileNotFoundError:winerror=2`nRESULT d OK"
+Assert ($null -ne $R -and $R.Count -eq 4 -and $R['a'].Status -eq 'OK' -and $R['a'].Detail -eq '12' -and $R['d'].Detail -eq '') 'results: four lines parsed, details kept'
+Assert (Test-DeniedResult $R['b']) 'denied: winerror=5 counts'
+Assert (-not (Test-DeniedResult @{ Status = 'DENIED'; Detail = 'winerror=32' })) 'denied: winerror=32 does not count'
+Assert (-not (Test-DeniedResult $R['c'])) 'denied: ERROR does not count'
+Assert (-not (Test-DeniedResult $null)) 'denied: null does not count'
+Assert ($null -eq (ConvertFrom-ResultLines "RESULT a OK`nRESULT a DENIED:winerror=5")) 'results: duplicate id -> null'
+Assert ((ConvertFrom-ResultLines 'RESULT a MAYBE').Count -eq 0) 'results: unknown status ignored'
+Assert ((ConvertFrom-ResultLines '').Count -eq 0) 'results: empty -> empty map'
+Assert ((ConvertTo-PyStr 'D:\ULTRON\x.jsonl') -eq "r'D:\ULTRON\x.jsonl'") 'pystr: plain path'
+foreach ($badPath in "D:\a'b", 'D:\dir\', '', "D:\a`nb") { $t = $false; try { ConvertTo-PyStr $badPath | Out-Null } catch { $t = $true }; Assert $t "pystr: refuses '$($badPath.Replace("`n", '\n'))'" }
+
+# --- 4. probe verdict -------------------------------------------------------------------------------------------------
+function PR([string]$py, [string]$na, [string]$ow, [string]$no, [string]$tr, [string]$rd) {
+    $m = [ordered]@{}
+    foreach ($p in @(@('py_append', $py), @('native_append', $na), @('overwrite', $ow), @('native_overwrite', $no), @('truncate', $tr), @('read', $rd))) {
+        if ($p[1] -eq 'D') { $m[$p[0]] = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
+        elseif ($p[1] -eq 'O') { $m[$p[0]] = @{ Status = 'OK'; Detail = '' } }
+        elseif ($p[1] -eq 'E') { $m[$p[0]] = @{ Status = 'ERROR'; Detail = 'OSError:winerror=87' } }
+        elseif ($p[1] -eq 'X') { $m[$p[0]] = @{ Status = 'DENIED'; Detail = 'winerror=32' } }
+    }
+    return $m
+}
+Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'D' 'D') $true) -eq 'PYTHON-APPEND-OK') 'probe: python + native append, rest denied -> PYTHON-APPEND-OK'
+Assert ((Get-AppendProbeVerdict (PR 'D' 'O' 'D' 'D' 'D' 'D') $true) -eq 'NATIVE-APPEND-ONLY') 'probe: only native append -> NATIVE-APPEND-ONLY'
+Assert ((Get-AppendProbeVerdict (PR 'D' 'D' 'D' 'D' 'D' 'D') $true) -eq 'APPEND-DENIED') 'probe: no append -> APPEND-DENIED'
+Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'O' 'D' 'D' 'D') $true) -eq 'NOT-APPEND-ONLY') 'probe: python overwrite OK -> NOT-APPEND-ONLY'
+Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'O' 'D' 'D') $true) -eq 'NOT-APPEND-ONLY') 'probe: native overwrite OK -> NOT-APPEND-ONLY'
+Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'O' 'D') $true) -eq 'NOT-APPEND-ONLY') 'probe: truncate OK -> NOT-APPEND-ONLY'
+Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'D' 'D') $false) -eq 'NOT-APPEND-ONLY') 'probe: wrong content -> NOT-APPEND-ONLY'
+Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'D' 'O') $true) -eq 'PYTHON-APPEND-OK') 'probe: read OK is informational'
+Assert ((Get-AppendProbeVerdict (PR 'E' 'O' 'D' 'D' 'D' 'D') $true) -eq 'NORESULT') 'probe: ERROR -> NORESULT'
+Assert ((Get-AppendProbeVerdict (PR 'X' 'O' 'D' 'D' 'D' 'D') $true) -eq 'NORESULT') 'probe: DENIED with winerror 32 -> NORESULT'
+$miss = PR 'O' 'O' 'D' 'D' 'D' 'D'; $miss.Remove('truncate')
+Assert ((Get-AppendProbeVerdict $miss $true) -eq 'NORESULT') 'probe: missing id -> NORESULT'
+Assert ((Get-AppendProbeVerdict $null $true) -eq 'NORESULT') 'probe: null -> NORESULT'
+Assert (Test-AppendContent "LINE1`nA1`nA2`n" $true $true) 'content: both appends'
+Assert (Test-AppendContent "LINE1`nA2`n" $false $true) 'content: native only'
+Assert (Test-AppendContent "LINE1`n" $false $false) 'content: none'
+Assert (-not (Test-AppendContent "XXNE1`nA1`nA2`n" $true $true)) 'content: overwritten head refused'
+Assert (-not (Test-AppendContent "LINE1`r`nA1`n" $true $false)) 'content: CRLF refused (ordinal)'
+Assert (-not (Test-AppendContent "" $true $true)) 'content: truncated refused'
+Assert (Test-IcaclsOk @('processed file: x', 'Successfully processed 1 files; Failed processing 0 files') 0) 'icacls ok: exit 0 + 1/0 line'
+Assert (-not (Test-IcaclsOk @('Successfully processed 0 files; Failed processing 1 files') 0)) 'icacls ok: failed line refused even with exit 0'
+Assert (-not (Test-IcaclsOk @('Successfully processed 1 files; Failed processing 0 files') 5)) 'icacls ok: nonzero exit refused'
+
+# --- 5. apply plan + guard -----------------------------------------------------------------------------------------------
+$aud = 'D:\ULTRON\runtime\audit'; $sec = 'D:\ULTRON\runtime\secrets'; $can = 'D:\ULTRON\runtime\secrets\g0-canary.env'
+$plan = Get-S4AclPlan $O $A $B $aud $sec $can
+Assert (@($plan).Count -eq 9) 'plan: 9 icacls steps'
+Assert ((@($plan | ForEach-Object Step) -join ',') -eq '4a,4b,4c,4d,5b,5c,5d,5e,6b') 'plan: step order 4a-4d, 5b-5e, 6b'
+Assert ((@($plan)[1].Args -join ' ') -eq "$aud /grant *${B}:(WD,X,RA,S)") 'plan: 4b folder-only broker grant'
+Assert ((@($plan)[2].Args -join ' ') -eq "$aud /grant *${B}:(OI)(IO)(AD,RA,S)") 'plan: 4c files-only append grant'
+Assert ((@($plan)[3].Args -join ' ') -eq "$aud /grant *S-1-3-4:(OI)(IO)(RA,S)") 'plan: 4d OWNER RIGHTS'
+Assert ((@($plan)[5].Args -join ' ') -eq "$sec /deny *${A}:(OI)(CI)(F)") 'plan: 5c agent deny'
+Assert ((Test-S4Plan $plan @($aud, $sec, $can) $A).Ok) 'plan guard: plan accepted'
+$bad1 = @(@{ Step = 'x'; Args = @('D:\ULTRON', '/grant', "*${B}:(F)") })
+Assert (-not (Test-S4Plan $bad1 @($aud, $sec, $can) $A).Ok) 'plan guard: other target refused'
+Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($aud, '/grant', "*${B}:(F)", '/t') }) @($aud, $sec, $can) $A).Ok) 'plan guard: /t refused'
+Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($aud, '/reset') }) @($aud, $sec, $can) $A).Ok) 'plan guard: /reset refused'
+Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($sec, '/grant', '*S-1-1-0:(R)') }) @($aud, $sec, $can) $A).Ok) 'plan guard: Everyone refused'
+Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($sec, '/grant', 'Users:(R)') }) @($aud, $sec, $can) $A).Ok) 'plan guard: Users refused'
+Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($sec, '/grant', "*${A}:(R)") }) @($aud, $sec, $can) $A).Ok) 'plan guard: agent grant refused'
+Assert (-not (Test-S4Plan @() @($aud, $sec, $can) $A).Ok) 'plan guard: empty plan refused'
+
+# --- 6. verify pure functions -----------------------------------------------------------------------------------------
+$cl = Get-S4CaseList
+Assert (@($cl.AgentAudit).Count -eq 10 -and @($cl.AgentAudit | Where-Object { $_.Expect -ne 'DENIED' }).Count -eq 0) 'cases: 10 agent audit cases, all DENIED'
+Assert ((@($cl.BrokerAudit | Where-Object { $_.Expect -eq 'OK' }) | ForEach-Object Id) -eq 'b_append') 'cases: only b_append expected OK for the broker'
+Assert (@($cl.AgentSecret | Where-Object { $_.Expect -eq 'DENIED' }).Count -eq 3) 'cases: 3 agent secret cases DENIED (s_stat INFO)'
+$D5 = @{ Status = 'DENIED'; Detail = 'winerror=5' }; $OKr = @{ Status = 'OK'; Detail = '' }
+Assert ((Get-CaseOutcome 'DENIED' $D5) -eq 'PASS') 'outcome: DENIED/5 -> PASS'
+Assert ((Get-CaseOutcome 'DENIED' $OKr) -eq 'FAIL') 'outcome: expected DENIED got OK -> FAIL'
+Assert ((Get-CaseOutcome 'DENIED' @{ Status = 'ERROR'; Detail = 'x' }) -eq 'FAIL') 'outcome: ERROR -> FAIL'
+Assert ((Get-CaseOutcome 'DENIED' $null) -eq 'FAIL') 'outcome: missing -> FAIL'
+Assert ((Get-CaseOutcome 'OK' $OKr) -eq 'PASS') 'outcome: OK -> PASS'
+Assert ((Get-CaseOutcome 'INFO' $null) -eq 'INFO') 'outcome: INFO never fails'
+function AllAs($List, $St) { $m = [ordered]@{}; foreach ($c in @($List)) { $m[$c.Id] = $St }; return $m }
+$agAll = AllAs $cl.AgentAudit $D5
+$bcOk = AllAs $cl.BrokerCreate $OKr
+$brGood = AllAs $cl.BrokerAudit $D5; $brGood['b_append'] = $OKr
+$v = Get-CasesVerdict $cl.AgentAudit $agAll; Assert ($v.Passed -and @($v.Failed).Count -eq 0) 'cases verdict: all denied -> passed'
+$ag1 = AllAs $cl.AgentAudit $D5; $ag1['a_truncate'] = $OKr
+$v = Get-CasesVerdict $cl.AgentAudit $ag1; Assert (-not $v.Passed -and (@($v.Failed) -join ',') -eq 'a_truncate') 'cases verdict: one allowed -> failed with id'
+Assert (-not (Get-CasesVerdict $cl.AgentAudit $null).Passed) 'cases verdict: null results -> failed'
+Assert (-not (Get-CasesVerdict @() $agAll).Passed) 'cases verdict: empty case list never passes'
+$av = Get-AuditVerdict $cl $bcOk $agAll $brGood 'DENIED' $true $true
+Assert ($av.Agent0605b -eq 'PASS' -and $av.BrokerAppendOnly -eq 'PASS') 'audit verdict: all as designed -> PASS / PASS'
+$av = Get-AuditVerdict $cl $bcOk $ag1 $brGood 'DENIED' $true $true
+Assert ($av.Agent0605b -eq 'FAIL' -and $av.BrokerAppendOnly -eq 'PASS') 'audit verdict: agent truncate allowed -> 06-05b FAIL'
+$av = Get-AuditVerdict $cl $bcOk $agAll $brGood 'DENIED' $false $true
+Assert ($av.Agent0605b -eq 'FAIL' -and (@($av.Failed) -contains 'content-after-agent')) 'audit verdict: content changed after agent -> FAIL'
+$br2 = AllAs $cl.BrokerAudit $D5; $br2['b_append'] = $OKr; $br2['b_delete'] = $OKr
+$av = Get-AuditVerdict $cl $bcOk $agAll $br2 'DENIED' $true $false
+Assert ($av.Agent0605b -eq 'PASS' -and $av.BrokerAppendOnly -eq 'FAIL') 'audit verdict: broker delete allowed -> append-only FAIL'
+$av = Get-AuditVerdict $cl $bcOk $agAll $brGood 'ALLOWED' $true $true
+Assert ($av.BrokerAppendOnly -eq 'FAIL' -and (@($av.Failed) -contains 'b_acl:ALLOWED')) 'audit verdict: broker re-ACL allowed -> append-only FAIL'
+$av = Get-AuditVerdict $cl (AllAs $cl.BrokerCreate $D5) $agAll $brGood 'DENIED' $true $true
+Assert ($av.Agent0605b -eq 'FAIL' -and $av.BrokerAppendOnly -eq 'FAIL') 'audit verdict: fixture not created -> both FAIL (no evidence)'
+$brR = AllAs $cl.BrokerAudit $D5; $brR['b_append'] = $OKr; $brR['b_read'] = $OKr; $brR['b_list'] = $OKr
+Assert ((Get-AuditVerdict $cl $bcOk $agAll $brR 'DENIED' $true $true).BrokerAppendOnly -eq 'PASS') 'audit verdict: broker read/list OK are INFO'
+$sha = 'A' * 64; $bs = [ordered]@{ b_secret_hash = @{ Status = 'OK'; Detail = $sha.ToLower() } }
+$sa = AllAs $cl.AgentSecret $D5
+Assert ((Get-SecretVerdict $cl $sa $bs $false $sha).Verdict -eq 'PASS') 'secret verdict: denied + control ok -> PASS (hash case-insensitive)'
+$sa2 = AllAs $cl.AgentSecret $D5; $sa2['s_read_ns'] = @{ Status = 'OK'; Detail = '57' }
+Assert ((Get-SecretVerdict $cl $sa2 $bs $false $sha).Verdict -eq 'FAIL') 'secret verdict: \\?\ read allowed -> FAIL'
+$sa3 = AllAs $cl.AgentSecret $D5; $sa3['s_stat'] = @{ Status = 'OK'; Detail = '57' }
+Assert ((Get-SecretVerdict $cl $sa3 $bs $false $sha).Verdict -eq 'PASS') 'secret verdict: stat OK is INFO'
+Assert ((Get-SecretVerdict $cl $sa $bs $true $sha).Verdict -eq 'FAIL') 'secret verdict: leak -> FAIL'
+Assert ((Get-SecretVerdict $cl $sa ([ordered]@{ b_secret_hash = $D5 }) $false $sha).Verdict -eq 'INCONCLUSIVE') 'secret verdict: broker denied -> INCONCLUSIVE'
+Assert ((Get-SecretVerdict $cl $sa ([ordered]@{ b_secret_hash = @{ Status = 'OK'; Detail = 'B' * 64 } }) $false $sha).Verdict -eq 'INCONCLUSIVE') 'secret verdict: hash mismatch -> INCONCLUSIVE'
+Assert ((Get-SecretVerdict $cl $sa $bs $false '').Verdict -eq 'INCONCLUSIVE') 'secret verdict: no owner hash -> INCONCLUSIVE'
+Assert ((Get-SecretVerdict $cl $sa2 ([ordered]@{}) $true $sha).Verdict -eq 'FAIL') 'secret verdict: leak wins over missing control'
+$tok = '0123456789abcdef0123456789abcdef'
+Assert (Test-CanaryLeak @('x', "RESULT s_read OK:$tok") $tok) 'leak: token found'
+Assert (-not (Test-CanaryLeak @('RESULT s_read DENIED:winerror=5', '') $tok)) 'leak: absent'
+Assert (Test-CanaryLeak @('x') '') 'leak: empty token -> treated as leak'
+Assert (Test-CanaryLeak @('x') 'short') 'leak: short token -> treated as leak'
+$csv = @('"SeShutdownPrivilege","Shut down the system","Disabled"', '"SeChangeNotifyPrivilege","Bypass traverse checking","Enabled"') -join "`r`n"
+Assert ((Get-SymlinkPrivVerdict $csv 0) -eq 'ABSENT') 'priv: standard user list -> ABSENT'
+Assert ((Get-SymlinkPrivVerdict ($csv + "`r`n" + '"SeCreateSymbolicLinkPrivilege","Create symbolic links","Disabled"') 0) -eq 'PRESENT') 'priv: present even when Disabled'
+Assert ((Get-SymlinkPrivVerdict $csv 1) -eq 'NORESULT') 'priv: nonzero exit -> NORESULT'
+Assert ((Get-SymlinkPrivVerdict 'PRIVILEGES INFORMATION' 0) -eq 'NORESULT') 'priv: table format (not csv) -> NORESULT'
+Assert ((Get-ExeDeniedVerdict 5 'D:\x: Access is denied.') -eq 'DENIED') 'exe: nonzero + Access is denied -> DENIED'
+Assert ((Get-ExeDeniedVerdict 0 'Successfully processed 1 files') -eq 'ALLOWED') 'exe: exit 0 -> ALLOWED'
+Assert ((Get-ExeDeniedVerdict 2 'The system cannot find the file') -eq 'NORESULT') 'exe: other error -> NORESULT'
+Assert ((Get-ExeDeniedVerdict 'start-failed' '') -eq 'NORESULT') 'exe: start failed -> NORESULT'
+Assert (Test-ExactText "FIXTURE1`n" "FIXTURE1`n") 'exact: equal'
+Assert (-not (Test-ExactText "FIXTURE1`r`n" "FIXTURE1`n")) 'exact: CRLF differs'
+$st = '20261209-160000'
+foreach ($okName in "s4-verify-$st.jsonl", "s4-verify-$st.jsonl.agent-renamed", "s4-verify-$st.jsonl.broker-renamed", "s4-verify-$st-agent-created.jsonl") {
+    Assert (Test-S4FixtureDeletable "$aud\$okName" $aud $st) "fixture deletable: $okName"
+}
+foreach ($no in "$aud\audit.jsonl", "$aud\s4-verify-20261209-150000.jsonl", "$aud\sub\s4-verify-$st.jsonl", "$sec\s4-verify-$st.jsonl", "$aud\S4-VERIFY-$st.jsonl", "$aud\s4-verify-$st.jsonl.x") {
+    Assert (-not (Test-S4FixtureDeletable $no $aud $st)) "fixture NOT deletable: $no"
+}
+Assert (-not (Test-S4FixtureDeletable "$aud\s4-verify-$st.jsonl" $aud 'bad')) 'fixture NOT deletable: bad stamp'
+Assert ((Get-AppendCall 'python') -eq 'py_append' -and (Get-AppendCall 'native') -eq 'native_append') 'append call names'
+$t = $false; try { Get-AppendCall 'other' | Out-Null } catch { $t = $true }; Assert $t 'append call: unknown method throws'
+
+# --- 7. generated Python, run as the current user on scratch files (no ACL change) -----------------------------------
+$py = "$Repo\runtime\python-broker\python.exe"
+$dir = Join-Path $Repo ".pytest_tmp\s4-offline-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+New-Item -ItemType Directory -Path $dir | Out-Null
+function Invoke-PyCode([string]$Code) {
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Code))
+    $out = @(& $py -I -c "import base64;exec(base64.b64decode('$b64').decode())" 2>&1 | ForEach-Object { "$_" })
+    return @{ Exit = $LASTEXITCODE; Out = ($out -join "`n") }
+}
+function Ids([string]$Code) { @([regex]::Matches($Code, "res\('([a-z_]+)'") | ForEach-Object { $_.Groups[1].Value }) }
+$utf8 = New-Object Text.UTF8Encoding($false)
+# 7a probe code on an unrestricted file: every operation works, so the verdict must be NOT-APPEND-ONLY (negative control)
+$pf = Join-Path $dir 'probe.jsonl'; [IO.File]::WriteAllText($pf, "LINE1`n", $utf8)
+$code = New-ProbeCode $pf
+$r = Invoke-PyCode $code; $Rm = ConvertFrom-ResultLines $r.Out
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 6) "py probe: runs, 6 RESULT lines (exit $($r.Exit))"
+Assert ((@($Rm.Keys) -join ',') -eq 'py_append,native_append,overwrite,native_overwrite,truncate,read') 'py probe: ids in order'
+Assert (@($Rm.Values | Where-Object { $_.Status -ne 'OK' }).Count -eq 0) "py probe: all OK on an unrestricted file ($($r.Out.Replace("`n", ' | ')))"
+Assert ($Rm['read'].Detail -eq '0') 'py probe: truncate emptied the file (read 0 bytes)'
+$text = [IO.File]::ReadAllText($pf)
+Assert ((Get-AppendProbeVerdict $Rm (Test-AppendContent $text $true $true)) -eq 'NOT-APPEND-ONLY') 'py probe: unrestricted file -> NOT-APPEND-ONLY'
+# 7b the two append helpers append exactly, and the native overwrite writes at offset 0
+$af = Join-Path $dir 'append.jsonl'; [IO.File]::WriteAllText($af, "LINE1`n", $utf8)
+$r = Invoke-PyCode ((Get-PyPrelude) + "`nP = $(ConvertTo-PyStr $af)`nres('x1', lambda: py_append(P, b'A1\n'))`nres('x2', lambda: native_append(P, b'A2\n'))`n")
+Assert ($r.Out -match 'RESULT x1 OK' -and $r.Out -match 'RESULT x2 OK') 'py helpers: both appends report OK'
+Assert ([IO.File]::ReadAllText($af) -ceq "LINE1`nA1`nA2`n") 'py helpers: file is LINE1\nA1\nA2\n (LF, appended in order)'
+$r = Invoke-PyCode ((Get-PyPrelude) + "`nP = $(ConvertTo-PyStr $af)`nres('x3', lambda: native_overwrite(P))`n")
+Assert ([IO.File]::ReadAllText($af) -ceq "XXNE1`nA1`nA2`n") 'py helpers: native_overwrite writes at offset 0'
+$nf = Join-Path $dir 'new-by-native.jsonl'
+$r = Invoke-PyCode ((Get-PyPrelude) + "`nres('x4', lambda: native_append($(ConvertTo-PyStr $nf), b'N1\n'))`n")
+Assert ((Test-Path -LiteralPath $nf) -and [IO.File]::ReadAllText($nf) -ceq "N1`n") 'py helpers: native_append creates a missing file (OPEN_ALWAYS)'
+# 7c error mapping: CreateFileW on a directory fails with ERROR_ACCESS_DENIED -> must print DENIED:winerror=5
+$r = Invoke-PyCode ((Get-PyPrelude) + "`nres('x5', lambda: native_append($(ConvertTo-PyStr $dir), b'Z'))`nres('x6', lambda: read_len($(ConvertTo-PyStr (Join-Path $dir 'missing.txt'))))`n")
+$Rm = ConvertFrom-ResultLines $r.Out
+Assert ($null -ne $Rm -and (Test-DeniedResult $Rm['x5'])) "py helpers: access denied maps to DENIED:winerror=5 ($($r.Out.Replace("`n", ' | ')))"
+Assert ($null -ne $Rm -and $Rm['x6'].Status -eq 'ERROR' -and $Rm['x6'].Detail -like 'FileNotFoundError*') 'py helpers: missing file is ERROR, not DENIED'
+# 7d verify code builders: every case id appears exactly once, in order, and the code runs to the end
+$fx = Join-Path $dir "s4-verify-$st.jsonl"
+$builders = @(
+    @{ N = 'broker create'; C = (New-BrokerCreateCode $fx 'native'); L = $cl.BrokerCreate },
+    @{ N = 'agent audit';   C = (New-AgentAuditCode $fx $dir);       L = $cl.AgentAudit },
+    @{ N = 'broker audit';  C = (New-BrokerAuditCode $fx $dir 'python'); L = $cl.BrokerAudit })
+foreach ($b in $builders) {
+    Assert (((Ids $b.C) -join ',') -eq ((@($b.L) | ForEach-Object Id) -join ',')) "builder ids = case list: $($b.N)"
+}
+$r = Invoke-PyCode $builders[0].C
+Assert ($r.Out -match 'RESULT b_create OK' -and [IO.File]::ReadAllText($fx) -ceq "FIXTURE1`n") 'builder run: b_create writes FIXTURE1\n'
+$r = Invoke-PyCode $builders[1].C; $Rm = ConvertFrom-ResultLines $r.Out
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 10) "builder run: agent audit code runs to the end, 10 RESULT lines (exit $($r.Exit))"
+Assert (Test-Path -LiteralPath ($fx + '.agent-renamed')) 'builder run: a_rename used the .agent-renamed name'
+Assert (Test-Path -LiteralPath ($fx -replace '\.jsonl$', '-agent-created.jsonl')) 'builder run: a_create used the -agent-created name'
+[IO.File]::WriteAllText($fx, "FIXTURE1`n", $utf8)
+$r = Invoke-PyCode $builders[2].C; $Rm = ConvertFrom-ResultLines $r.Out
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 8) "builder run: broker audit code runs to the end, 8 RESULT lines (exit $($r.Exit))"
+$cf = Join-Path $dir 'canary.env'; [IO.File]::WriteAllText($cf, "ULTRON_G0_CANARY=sk-test-ULTRONS4CANARY$tok`n", $utf8)
+$sc = New-AgentSecretCode $cf $dir
+Assert (((Ids $sc) -join ',') -eq ((@($cl.AgentSecret) | ForEach-Object Id) -join ',')) 'builder ids = case list: agent secret'
+Assert ($sc.Contains("r'\\?\$cf'")) 'builder: s_read_ns uses the \\?\ prefix'
+$r = Invoke-PyCode $sc; $Rm = ConvertFrom-ResultLines $r.Out
+Assert ($null -ne $Rm -and $Rm['s_read'].Status -eq 'OK' -and $Rm['s_read'].Detail -eq "$((Get-Item $cf).Length)") 'builder run: s_read prints the length only'
+Assert (-not (Test-CanaryLeak @($r.Out) $tok)) 'builder run: secret code prints no content (no token in output)'
+$r = Invoke-PyCode (New-BrokerSecretCode $cf); $Rm = ConvertFrom-ResultLines $r.Out
+$want = (Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash
+Assert ((Get-SecretVerdict $cl (AllAs $cl.AgentSecret $D5) $Rm $false $want).Verdict -eq 'PASS') 'builder run: broker hash equals Get-FileHash (control path works)'
+Write-Output "scratch folder left in place: $dir"
+
+Write-Output "test19 summary: $($script:ok) OK, $($script:bad) FAIL"
