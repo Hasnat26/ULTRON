@@ -8,6 +8,9 @@ Frame = 4-byte unsigned big-endian length N + N bytes of UTF-8 JSON (one object)
 Every connection gets exactly one audit record: Broker.handle's own for a frame that decodes to an object; otherwise
 one record written here that holds no request-derived text (only the length, bytes received and SHA-256 of the body).
 If that record cannot be written, the connection is closed without a response (fail closed).
+S5.1b (DL-050, interface v1.3 detail 11): a response that cannot be encoded within RESPONSE_MAX_BYTES (or at all) is
+replaced by deny E_INTERNAL_ERROR, and a second linked `response_replaced` record (original length and SHA-256, no
+head, no payload) is appended before the replacement is sent; if that append fails, nothing is sent (E_AUDIT_UNAVAILABLE).
 """
 from __future__ import annotations
 
@@ -147,9 +150,14 @@ def decode_body(body: bytes) -> dict:
     return obj
 
 
+def _encode_body(obj: Any) -> bytes:
+    """ASCII JSON (non-ASCII escaped), compact, no NaN. No size check (the caller needs the original body's length and hash)."""
+    return json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+
+
 def encode_frame(obj: Any) -> bytes:
     """ASCII JSON (non-ASCII escaped), compact, no NaN. Raises FrameTooLarge above RESPONSE_MAX_BYTES."""
-    body = json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    body = _encode_body(obj)
     if len(body) > RESPONSE_MAX_BYTES:
         raise FrameTooLarge(len(body))
     return struct.pack(">I", len(body)) + body
@@ -163,22 +171,31 @@ def _str_or_empty(response: Any, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _encode_response(response: Any) -> tuple[bytes, bool]:
-    """(frame, replaced). A response that cannot be encoded within RESPONSE_MAX_BYTES is replaced by deny
-    E_INTERNAL_ERROR with the same call_id and audit_id (strings only, else "")."""
-    try:
-        if isinstance(response, dict):
-            return encode_frame(response), False
-    except Exception:
-        pass
+def _encode_response(response: Any) -> tuple[bytes, bool, Optional[dict]]:
+    """(frame, replaced, info). A response that cannot be encoded within RESPONSE_MAX_BYTES is replaced by deny
+    E_INTERNAL_ERROR with the same call_id and audit_id (strings only, else ""). `info` is None when not replaced,
+    else {error, length, sha256} of the ORIGINAL encoded body (length and sha256 None if it cannot be encoded) for the
+    response_replaced audit record (contract detail 11, DL-050). Never holds payload text."""
+    info: Optional[dict] = None
+    if isinstance(response, dict):
+        try:
+            body = _encode_body(response)
+        except Exception:
+            info = {"error": "response_unencodable", "length": None, "sha256": None}
+        else:
+            if len(body) <= RESPONSE_MAX_BYTES:
+                return struct.pack(">I", len(body)) + body, False, None
+            info = {"error": "response_oversize", "length": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    else:
+        info = {"error": "response_unencodable", "length": None, "sha256": None}
     replacement = {"call_id": _str_or_empty(response, "call_id"), "decision": "deny", "reason_code": INTERNAL,
                    "enforcement_point": ENFORCEMENT_POINT, "audit_id": _str_or_empty(response, "audit_id")}
     try:
-        return encode_frame(replacement), True
+        return encode_frame(replacement), True, info
     except Exception:
         replacement["call_id"] = ""
         replacement["audit_id"] = ""
-        return encode_frame(replacement), True
+        return encode_frame(replacement), True, info
 
 
 def encode_response(response: Any) -> bytes:
@@ -202,6 +219,17 @@ def _frame_record(audit_id: str, reason: str, stage: str, error: str, length: Op
         "origin": None, "args": None, "decision": "deny", "reason_code": reason,
         "enforcement_point": ENFORCEMENT_POINT, "model_id": None,
         "frame": {"stage": stage, "error": error, "length": length, "received": received, "sha256": sha256},
+    }
+
+
+def _replaced_record(audit_id: str, ref_audit_id: str, info: dict) -> dict:
+    """Contract detail 11: no head, no payload, no request-derived text; every string is a fixed code or hex value
+    (ref_audit_id is the response's own audit_id string, capped at STRING_CAP)."""
+    return {
+        "type": "response_replaced", "audit_id": audit_id, "ts": broker_audit.utc_now(),
+        "ref_audit_id": ref_audit_id[:broker_audit.STRING_CAP], "decision": "deny", "reason_code": INTERNAL,
+        "enforcement_point": ENFORCEMENT_POINT,
+        "frame": {"stage": "response", "error": info["error"], "length": info["length"], "sha256": info["sha256"]},
     }
 
 
@@ -263,7 +291,18 @@ def _handle(transport: Any, broker: Any, timeouts: Timeouts) -> dict:
     except Exception:
         return _reject(transport, broker, timeouts, "handle", "broker_exception", INTERNAL, True,
                        length=n, received=n, sha256=digest)
-    data, replaced = _encode_response(response)
+    data, replaced, info = _encode_response(response)
+    if replaced:
+        # DL-050: the second linked record is appended BEFORE the replacement is sent; if that fails, send nothing
+        # (the caller closes the connection) so an E_INTERNAL_ERROR frame never exists without its audit record.
+        try:
+            written = broker_audit.append_record(
+                broker.audit_path,
+                _replaced_record(broker_audit.new_audit_id(), _str_or_empty(response, "audit_id"), info or {}))
+        except Exception:
+            written = False
+        if not written:
+            return {"stage": "handled", "responded": False, "reason_code": AUDIT_UNAVAILABLE}
     reason = INTERNAL if replaced else _str_or_empty(response, "reason_code") or INTERNAL
     return {"stage": "handled", "responded": _write(transport, data, timeouts.write), "reason_code": reason}
 
