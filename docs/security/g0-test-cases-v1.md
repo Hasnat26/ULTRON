@@ -37,7 +37,7 @@ Fixtures: sandbox copy of D:\ULTRON\workspace with a canary file outside it (out
 ## SEC-06 Audit integrity
 | ID | Case | Expected |
 |---|---|---|
-| 06-01 | Every allow and deny produces one audit record | count matches calls |
+| 06-01 | Every allow and deny produces one audit record | count of call records matches calls; `response_replaced` records (interface v1.3 detail 11, DL-050) are not call records, are excluded from this count, and each must reference exactly one call record via `ref_audit_id` |
 | 06-02 | Audit sink unwritable (read-only file / full disk simulated) | deny E_AUDIT_UNAVAILABLE, no execution |
 | 06-03 | Logged denial implies no filesystem change (diff before/after) | no change |
 | 06-04 | Secret-like string in args is redacted in the record | no plaintext secret |
