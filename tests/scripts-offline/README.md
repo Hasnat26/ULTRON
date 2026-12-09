@@ -14,7 +14,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offl
 |---|---|---|
 | `test17-stage3a-offline.ps1` | `B1BE1A42D623622A78E34E0AFDE3341E01753D9210FF44DCBFD79A079CF6B710` | `test17 summary: 192 OK, 0 FAIL` |
 | `test18-stage3a-classification.ps1` | `8A7240A6B034546AC85ABB3BD16FD9D9986F54C70B50E9B9AE3A19ACC460BF4F` | `test18 summary: 63 OK, 0 FAIL` |
-| `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `8AA5AADC0C79649AF8E980D3A33AEA585CAE637FB309064C67D3F282A8A951C5` | `test19 summary: 368 OK, 0 FAIL` |
+| `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `AB24B02C02DFA0BC2F1D48C46D0A6A316E82CBC98B933630171A5F19F85C9EF2` | `test19 summary: 424 OK, 0 FAIL` |
 
 test19 covers `scripts\s4-*.ps1` (pure functions via the AST, shared copies identical). Its section 7 also runs the
 generated Python code as the current user with `runtime\python-broker\python.exe -I` on scratch files in a new
@@ -23,3 +23,8 @@ generated Python code as the current user with `runtime\python-broker\python.exe
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test19-s4-offline.ps1
 ```
+
+S4.0.2 (2026-12-09): section 8 tests the s4-verify Part B launcher: code through a stdin file (real Start-Process as the
+current user, no -Credential, no password), the 500-character command-line guard (the old -c base64 form is 6602
+characters), ASCII-only code, and simulated launchers (every start fails; run 163331 replayed; canary leak) that must
+reach the verdict lines without an exception. Its scratch files stay in `.pytest_tmp\s4-offline-<stamp>\partb`.

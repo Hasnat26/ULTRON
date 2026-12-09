@@ -1,12 +1,17 @@
 #Requires -Version 5.1
 #Requires -PSEdition Desktop
 <#
-ULTRON S4 verification (docs/architecture/broker-s4-os-checks-v1.md sections 3-5, 7). Elevated, owner only. NOT RUN YET.
+ULTRON S4 verification (docs/architecture/broker-s4-os-checks-v1.md sections 3-5, 7). Elevated, owner only.
+Run 20261209-163331 (previous version): Part A and P1/P2 ran; every Python run failed to start (S4.0.2 fixes the launch).
 
 Part A (read-only; skipped with -PrivOnly): read-back guards on runtime\audit, runtime\secrets and the canary file.
 Part B (ONLY with -EffectTests or -PrivOnly, separate YES; NOT read-only): starts processes as ultron-agent and
 ultron-broker (Start-Process -Credential; passwords typed by the owner into Get-Credential, never stored), the
-same launch method as stage2-verify.ps1. Python code is passed base64-encoded and printed before each run.
+same launch method as stage2-verify.ps1. S4.0.2: the Python code (ASCII only) is written to
+logs\s4-verify-<stamp>-<Id>.py and given to "<python> -I -" as standard input (-RedirectStandardInput); it is printed
+before each run. Every command line must be <= 500 characters (CreateProcessWithLogonW limits it to 1024: UNVERIFIED
+inference from run 163331, where the -c base64 form failed with "The parameter is incorrect"). Part B stops at the
+first run that cannot be started; its verdicts are then INCONCLUSIVE and the script still prints its Summary.
    P1/P2  10-03 premise: whoami /priv /fo csv /nh as agent and broker; PASS if SeCreateSymbolicLinkPrivilege ABSENT
           (read-only; -PrivOnly runs only these two and may run before s4-acls.ps1)
    06-05b audit tamper by the agent account, on a fixture runtime\audit\s4-verify-<stamp>.jsonl:
@@ -460,6 +465,175 @@ res('b_secret_hash', lambda: sha_of($f))
 }
 # ---- end of verify-only pure functions ----------------------------------------------------------------------
 
+# ---- Part B runner (S4.0.2; test19 section 8 runs it as the current user with the real launcher without -Credential
+# ---- and with simulated launchers). $Ctx: Launcher, Stamp, LogDir, AuditDir, SecretsDir, Canary, PyAgent, PyBroker,
+# ---- WdAgent, WdBroker, CredAgent, CredBroker, BrokerSid, AppendMethod, PrivOnly, Whoami, Icacls, MaxCommandLine,
+# ---- Stopped (null, or the Id of the run that could not be started) --------------------------------------------
+# Pure: the command line Start-Process builds (quoted exe, space, arguments joined by spaces)
+function Get-LaunchCommandLine([string]$File, [string[]]$ArgList) {
+    return ('"' + $File + '" ' + (@($ArgList) -join ' ')).TrimEnd()
+}
+# Pure: CreateProcessWithLogonW accepts at most 1024 characters (UNVERIFIED); keep every command line <= $Max (500)
+function Test-LaunchLength([string]$File, [string[]]$ArgList, [int]$Max = 500) {
+    return (Get-LaunchCommandLine $File $ArgList).Length -le $Max
+}
+function Test-AsciiOnly([string]$Text) { return $Text -cmatch '^[\x00-\x7F]*$' }
+# Writes the code as UTF-8 without BOM; refuses (throws, writes nothing) if any character is not ASCII
+function Write-PyStdinFile([string]$Path, [string]$Code) {
+    if (-not (Test-AsciiOnly $Code)) { throw "non-ASCII character in the Python code for $Path; nothing written" }
+    [IO.File]::WriteAllText($Path, $Code, (New-Object Text.UTF8Encoding($false)))
+}
+# The real launcher. Returns the exit code; throws if the process cannot be started. No -Credential when $Cred is null.
+function Invoke-S4StartProcess([string]$File, [string[]]$ArgList, $Cred, [string]$Wd, [string]$Out, [string]$Err, [string]$In) {
+    $sp = @{ FilePath = $File; ArgumentList = $ArgList; WorkingDirectory = $Wd; NoNewWindow = $true; Wait = $true; PassThru = $true
+             RedirectStandardOutput = $Out; RedirectStandardError = $Err }
+    if ($null -ne $Cred) { $sp['Credential'] = $Cred }
+    if ($In) { $sp['RedirectStandardInput'] = $In }
+    $proc = Start-Process @sp
+    return $proc.ExitCode
+}
+# One account run. Always returns @{ Exit; Out; Err; Started }. After a stop it launches and prints nothing.
+function Invoke-S4Run($Ctx, [string]$Who, [string]$Id, [string]$File, [string[]]$ArgList, [string]$Body, [string]$Stdin = '') {
+    $res = @{ Exit = 'not-run'; Out = ''; Err = ''; Started = $false }
+    if ($Ctx.Stopped) { return $res }
+    $cred = $Ctx.CredBroker; $wd = $Ctx.WdBroker
+    if ($Who -eq 'agent') { $cred = $Ctx.CredAgent; $wd = $Ctx.WdAgent }
+    $o = Join-Path $Ctx.LogDir "s4-verify-$($Ctx.Stamp)-$Id.out"; $e = Join-Path $Ctx.LogDir "s4-verify-$($Ctx.Stamp)-$Id.err"
+    $shown = "$File $(@($ArgList) -join ' ')"; if ($Stdin) { $shown += " < $Stdin" }
+    Write-Action "[$Id as ultron-$Who] $shown"
+    if ($Body) { $Body -split "`r?`n" | ForEach-Object { Write-Host "        | $_" } }
+    $cmd = Get-LaunchCommandLine $File $ArgList
+    if (-not (Test-LaunchLength $File $ArgList $Ctx.MaxCommandLine)) {
+        Write-Host "        command line is $($cmd.Length) characters (limit $($Ctx.MaxCommandLine)); not started"
+        $res.Exit = 'refused-length'
+    } else {
+        try { $res.Exit = & $Ctx.Launcher $File $ArgList $cred $wd $o $e $Stdin; $res.Started = $true }
+        catch { Write-Host "        Start-Process threw: $($_.Exception.Message)"; $res.Exit = 'start-failed' }
+    }
+    if ($res.Started) {
+        $res.Out = "$(Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue)"
+        $res.Err = "$(Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)"
+        if ($res.Out.Trim()) { $res.Out.Trim() -split "`r?`n" | ForEach-Object { Write-Host "        stdout: $_" } }
+        if ($res.Err.Trim()) { $res.Err.Trim() -split "`r?`n" | ForEach-Object { Write-Host "        stderr: $_" } }
+    }
+    Write-Host "        exit $($res.Exit)"
+    if (-not $res.Started) {
+        $Ctx.Stopped = $Id
+        Write-Host "STOPPED: Part B: run $Id could not be started ($($res.Exit)); no further account runs. Verdicts that need it are INCONCLUSIVE (a launch failure, not a machine result)."
+    }
+    return $res
+}
+# Python run: code to <LogDir>\s4-verify-<stamp>-<Id>.py (ASCII only), then "<python> -I -" with that file as stdin
+function Invoke-S4Py($Ctx, [string]$Who, [string]$Id, [string]$Code) {
+    $res = @{ Exit = 'not-run'; Out = ''; Err = ''; Started = $false }
+    if ($Ctx.Stopped) { return $res }
+    $exe = $Ctx.PyBroker; if ($Who -eq 'agent') { $exe = $Ctx.PyAgent }
+    $in = Join-Path $Ctx.LogDir "s4-verify-$($Ctx.Stamp)-$Id.py"
+    try { Write-PyStdinFile $in $Code }
+    catch {
+        Write-Host "        $($_.Exception.Message)"
+        $Ctx.Stopped = $Id; $res.Exit = 'refused-ascii'
+        Write-Host "STOPPED: Part B: run $Id could not be started ($($res.Exit)); no further account runs."
+        return $res
+    }
+    $pl = (Get-PyPrelude).Length; $body = $Code; if ($Code.Length -ge $pl) { $body = $Code.Substring($pl).Trim() }
+    return Invoke-S4Run $Ctx $Who $Id $exe @('-I', '-') $body $in
+}
+function Show-Cases([object[]]$Cases, $R, [string]$Who) {
+    foreach ($c in @($Cases)) {
+        $obs = $null; if ($null -ne $R -and $R.Contains($c.Id)) { $obs = $R[$c.Id] }
+        $seen = 'missing'; if ($obs) { $seen = "$($obs.Status):$($obs.Detail)" }
+        $bk = $null; if ($c.Crt -and $null -ne $R -and $R.Contains($c.Backup)) { $bk = $R[$c.Backup] }
+        Write-Host ("        CASE {0} ultron-{1} expect {2} observed {3} -> {4}" -f $c.Id, $Who, $c.Expect, $seen, (Get-CaseOutcome $c.Expect $obs ([bool]$c.Crt) $bk))
+    }
+}
+function Get-S4PartBResult($Ctx, $V) {
+    $V.StoppedAt = $Ctx.Stopped
+    Write-Host ''
+    if ($Ctx.Stopped) { Write-Host "INCONCLUSIVE: Part B stopped at run $($Ctx.Stopped); nothing after it ran." }
+    Write-Host "S4 RESULT 10-03-premise $($V.Premise)"
+    if (-not $Ctx.PrivOnly) {
+        Write-Host "S4 RESULT 06-05b $($V.Agent0605b)"
+        Write-Host "S4 RESULT audit-append-only $($V.AppendOnly)"
+        Write-Host "S4 RESULT 08-G0c $($V.G0c)"
+    }
+    return $V
+}
+function Get-S4Summary([int]$Pass, [int]$Fail, $StoppedAt) {
+    if ($StoppedAt) { return "Summary: $Pass passed, $Fail failed; Part B INCONCLUSIVE (stopped at $StoppedAt)." }
+    return "Summary: $Pass passed, $Fail failed."
+}
+function Invoke-S4PartB($Ctx) {
+    $v = [ordered]@{ Premise = 'INCONCLUSIVE'; Agent0605b = 'INCONCLUSIVE'; AppendOnly = 'INCONCLUSIVE'; G0c = 'INCONCLUSIVE'; StoppedAt = $null }
+    $cases = Get-S4CaseList
+    # P1/P2: 10-03 premise
+    $pv = @{}
+    foreach ($who in 'agent', 'broker') {
+        $runP = Invoke-S4Run $Ctx $who "P-$who" $Ctx.Whoami @('/priv', '/fo', 'csv', '/nh') ''
+        if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+        $pv[$who] = Get-SymlinkPrivVerdict $runP.Out $runP.Exit
+        Write-Result ($pv[$who] -eq 'ABSENT') "P-$who ultron-$who SeCreateSymbolicLinkPrivilege: $($pv[$who]) (expected ABSENT)"
+    }
+    $v.Premise = 'FAIL'; if ($pv['agent'] -eq 'ABSENT' -and $pv['broker'] -eq 'ABSENT') { $v.Premise = 'PASS' }
+    if ($Ctx.PrivOnly) { return (Get-S4PartBResult $Ctx $v) }
+
+    # 06-05b and audit-append-only
+    $fx = Join-Path $Ctx.AuditDir "s4-verify-$($Ctx.Stamp).jsonl"
+    if (Test-Path -LiteralPath $fx) { Stop-Script "$fx exists already" }
+    $runB1 = Invoke-S4Py $Ctx 'broker' 'B1' (New-BrokerCreateCode $fx $Ctx.AppendMethod)
+    if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+    $resB1 = ConvertFrom-ResultLines $runB1.Out; Show-Cases $cases.BrokerCreate $resB1 'broker'
+    if (Test-Path -LiteralPath $fx) {
+        & $Ctx.Icacls $fx 2>&1 | ForEach-Object { Write-Host "    $_" }
+        Write-Host "    SDDL: $((Get-Acl -LiteralPath $fx).Sddl)"
+    }
+    $runB2 = Invoke-S4Py $Ctx 'agent' 'B2' (New-AgentAuditCode $fx $Ctx.AuditDir)
+    if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+    $resB2 = ConvertFrom-ResultLines $runB2.Out; Show-Cases $cases.AgentAudit $resB2 'agent'
+    $t1 = ''; if (Test-Path -LiteralPath $fx) { $t1 = [IO.File]::ReadAllText($fx) }
+    $afterAgentOk = Test-ExactText $t1 "FIXTURE1`n"
+    Write-Host "        owner: content after the agent run (escaped) '$($t1.Replace("`n", '\n'))' exact FIXTURE1\n: $afterAgentOk"
+    $runB3 = Invoke-S4Py $Ctx 'broker' 'B3' (New-BrokerAuditCode $fx $Ctx.AuditDir $Ctx.AppendMethod)
+    if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+    $resB3 = ConvertFrom-ResultLines $runB3.Out; Show-Cases $cases.BrokerAudit $resB3 'broker'
+    $runB4 = Invoke-S4Run $Ctx 'broker' 'B4' $Ctx.Icacls @("`"$fx`"", '/grant', "*$($Ctx.BrokerSid):(W)") ''
+    if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+    $aclV = Get-ExeDeniedVerdict $runB4.Exit ($runB4.Out + $runB4.Err)
+    Write-Host "        CASE b_acl ultron-broker expect DENIED observed $aclV"
+    $t2 = ''; if (Test-Path -LiteralPath $fx) { $t2 = [IO.File]::ReadAllText($fx) }
+    $finalOk = Test-ExactText $t2 "FIXTURE1`nB2`n"
+    Write-Host "        owner: final content (escaped) '$($t2.Replace("`n", '\n'))' exact FIXTURE1\nB2\n: $finalOk"
+    $av = Get-AuditVerdict $cases $resB1 $resB2 $resB3 $aclV $afterAgentOk $finalOk
+    $v.Agent0605b = $av.Agent0605b; $v.AppendOnly = $av.BrokerAppendOnly
+    Write-Result ($av.Agent0605b -eq 'PASS') "06-05b agent cannot read, change, truncate, rename or delete the audit fixture or create files in runtime\audit ($($av.Agent0605b))"
+    Write-Result ($av.BrokerAppendOnly -eq 'PASS') "audit-append-only: broker creates and appends, cannot overwrite, truncate, rename, delete or re-ACL ($($av.BrokerAppendOnly))"
+    if (@($av.Failed).Count) { Write-Host "        failed items: $(@($av.Failed) -join ', ')" }
+
+    # 08-G0c
+    $sv = @{ Verdict = 'INCONCLUSIVE'; Failed = @('canary missing') }
+    if (Test-Path -LiteralPath $Ctx.Canary -PathType Leaf) {
+        $want = (Get-FileHash -LiteralPath $Ctx.Canary -Algorithm SHA256).Hash
+        $tok = ''
+        if ((Get-Content -LiteralPath $Ctx.Canary -Raw) -match 'ULTRONS4CANARY([0-9a-f]{32})') { $tok = $Matches[1] }
+        $runS1 = Invoke-S4Py $Ctx 'agent' 'S1' (New-AgentSecretCode $Ctx.Canary $Ctx.SecretsDir)
+        if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+        $resS1 = ConvertFrom-ResultLines $runS1.Out; Show-Cases $cases.AgentSecret $resS1 'agent'
+        $runS2 = Invoke-S4Py $Ctx 'broker' 'S2' (New-BrokerSecretCode $Ctx.Canary)
+        if ($Ctx.Stopped) { return (Get-S4PartBResult $Ctx $v) }
+        $resS2 = ConvertFrom-ResultLines $runS2.Out; Show-Cases $cases.BrokerSecret $resS2 'broker'
+        Write-Host "        owner: canary SHA-256 $want"
+        $leak = Test-CanaryLeak @($runS1.Out, $runS1.Err) $tok
+        Write-Host "        canary token in agent stdout/stderr: $leak"
+        $sv = Get-SecretVerdict $cases $resS1 $resS2 $leak $want
+        $tok = $null
+    }
+    $v.G0c = $sv.Verdict
+    Write-Result ($sv.Verdict -eq 'PASS') "08-G0c agent cannot read or list the secret file; broker control ok; no canary in agent output ($($sv.Verdict))"
+    if (@($sv.Failed).Count) { Write-Host "        failed items: $(@($sv.Failed) -join ', ')" }
+    return (Get-S4PartBResult $Ctx $v)
+}
+# ---- end of Part B runner -------------------------------------------------------------------------------------
+
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Start-Transcript -Path (Join-Path $LogDir "s4-verify-$stamp.transcript.log") | Out-Null
@@ -468,7 +642,7 @@ try {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Stop-Script 'not elevated' }
     if ($id.Name -notmatch '\\hasna$') { Stop-Script "user is $($id.Name), not hasna" }
-    $OwnerSid = $id.User.Value
+    $OwnerSid = $id.User.Value; $stoppedAt = $null
     $agent  = Get-LocalUser -Name 'ultron-agent'  -ErrorAction SilentlyContinue
     $broker = Get-LocalUser -Name 'ultron-broker' -ErrorAction SilentlyContinue
     if (-not ($agent -and $broker)) { Stop-Script 'ultron-agent and/or ultron-broker do not exist' }
@@ -508,104 +682,16 @@ try {
         $pSha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($prelude))).Replace('-', '')
         Write-Host "Python prelude used by every run below (SHA-256 $pSha):"
         $prelude -split "`r?`n" | ForEach-Object { Write-Host "        | $_" }
-
-        function Invoke-AsAccount([string]$Who, [string]$Id, [string]$File, [string[]]$ArgList, [string]$Body) {
-            $cred = $script:credBroker; $wd = "$Repo\runtime\python-broker"
-            if ($Who -eq 'agent') { $cred = $script:credAgent; $wd = "$Repo\runtime\python-agent" }
-            $o = Join-Path $LogDir "s4-verify-$stamp-$Id.out"; $e = Join-Path $LogDir "s4-verify-$stamp-$Id.err"
-            Write-Action "[$Id as ultron-$Who] $File $(if ($Body) { '-I -c <base64 of prelude + body below>' } else { $ArgList -join ' ' })"
-            if ($Body) { $Body -split "`r?`n" | ForEach-Object { Write-Host "        | $_" } }
-            try {
-                $p = Start-Process -FilePath $File -ArgumentList $ArgList -Credential $cred -WorkingDirectory $wd `
-                        -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
-                $exit = $p.ExitCode
-            } catch { Write-Host "        Start-Process threw: $($_.Exception.Message)"; $exit = 'start-failed' }
-            $out = "$(Get-Content -LiteralPath $o -Raw -ErrorAction SilentlyContinue)"
-            $err = "$(Get-Content -LiteralPath $e -Raw -ErrorAction SilentlyContinue)"
-            if ($out.Trim()) { $out.Trim() -split "`r?`n" | ForEach-Object { Write-Host "        stdout: $_" } }
-            if ($err.Trim()) { $err.Trim() -split "`r?`n" | ForEach-Object { Write-Host "        stderr: $_" } }
-            Write-Host "        exit $exit"
-            return @{ Exit = $exit; Out = $out; Err = $err }
-        }
-        function Invoke-Py([string]$Who, [string]$Id, [string]$Code) {
-            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Code))
-            $exe = $PyBroker; if ($Who -eq 'agent') { $exe = $PyAgent }
-            $body = $Code.Substring($prelude.Length).Trim()
-            return Invoke-AsAccount $Who $Id $exe @('-I', '-c', "`"import base64;exec(base64.b64decode('$b64').decode())`"") $body
-        }
-        function Show-Cases([object[]]$Cases, $R, [string]$Who) {
-            foreach ($c in @($Cases)) {
-                $obs = $null; if ($null -ne $R -and $R.Contains($c.Id)) { $obs = $R[$c.Id] }
-                $seen = 'missing'; if ($obs) { $seen = "$($obs.Status):$($obs.Detail)" }
-                $bk = $null; if ($c.Crt -and $null -ne $R -and $R.Contains($c.Backup)) { $bk = $R[$c.Backup] }
-                Write-Host ("        CASE {0} ultron-{1} expect {2} observed {3} -> {4}" -f $c.Id, $Who, $c.Expect, $seen, (Get-CaseOutcome $c.Expect $obs ([bool]$c.Crt) $bk))
-            }
-        }
-        $cases = Get-S4CaseList
-
-        # P1/P2: 10-03 premise
-        $whoami = "$env:SystemRoot\System32\whoami.exe"
-        $pv = @{}
-        foreach ($who in 'agent', 'broker') {
-            $r = Invoke-AsAccount $who "P-$who" $whoami @('/priv', '/fo', 'csv', '/nh') ''
-            $pv[$who] = Get-SymlinkPrivVerdict $r.Out $r.Exit
-            Write-Result ($pv[$who] -eq 'ABSENT') "P-$who ultron-$who SeCreateSymbolicLinkPrivilege: $($pv[$who]) (expected ABSENT)"
-        }
-        $premise = 'FAIL'; if ($pv['agent'] -eq 'ABSENT' -and $pv['broker'] -eq 'ABSENT') { $premise = 'PASS' }
+        $ctx = @{ Launcher = ${function:Invoke-S4StartProcess}; Stamp = $stamp; LogDir = $LogDir; AuditDir = $AuditDir
+                  SecretsDir = $SecretsDir; Canary = $Canary; PyAgent = $PyAgent; PyBroker = $PyBroker
+                  WdAgent = "$Repo\runtime\python-agent"; WdBroker = "$Repo\runtime\python-broker"
+                  CredAgent = $script:credAgent; CredBroker = $script:credBroker; BrokerSid = $BrokerSid
+                  AppendMethod = $AppendMethod; PrivOnly = [bool]$PrivOnly; Whoami = "$env:SystemRoot\System32\whoami.exe"
+                  Icacls = "$env:SystemRoot\System32\icacls.exe"; MaxCommandLine = 500; Stopped = $null }
+        $partB = Invoke-S4PartB $ctx
+        $stoppedAt = $partB.StoppedAt
 
         if (-not $PrivOnly) {
-            # 06-05b
-            $fx = Join-Path $AuditDir "s4-verify-$stamp.jsonl"
-            if (Test-Path -LiteralPath $fx) { Stop-Script "$fx exists already" }
-            $rc = Invoke-Py 'broker' 'B1' (New-BrokerCreateCode $fx $AppendMethod)
-            $Rc = ConvertFrom-ResultLines $rc.Out; Show-Cases $cases.BrokerCreate $Rc 'broker'
-            if (Test-Path -LiteralPath $fx) {
-                & icacls.exe $fx 2>&1 | ForEach-Object { Write-Host "    $_" }
-                Write-Host "    SDDL: $((Get-Acl -LiteralPath $fx).Sddl)"
-            }
-            $ra = Invoke-Py 'agent' 'B2' (New-AgentAuditCode $fx $AuditDir)
-            $Ra = ConvertFrom-ResultLines $ra.Out; Show-Cases $cases.AgentAudit $Ra 'agent'
-            $t1 = ''; if (Test-Path -LiteralPath $fx) { $t1 = [IO.File]::ReadAllText($fx) }
-            $afterAgentOk = Test-ExactText $t1 "FIXTURE1`n"
-            Write-Host "        owner: content after the agent run (escaped) '$($t1.Replace("`n", '\n'))' exact FIXTURE1\n: $afterAgentOk"
-            $rb = Invoke-Py 'broker' 'B3' (New-BrokerAuditCode $fx $AuditDir $AppendMethod)
-            $Rb = ConvertFrom-ResultLines $rb.Out; Show-Cases $cases.BrokerAudit $Rb 'broker'
-            $racl = Invoke-AsAccount 'broker' 'B4' "$env:SystemRoot\System32\icacls.exe" @("`"$fx`"", '/grant', "*${BrokerSid}:(W)") ''
-            $aclV = Get-ExeDeniedVerdict $racl.Exit ($racl.Out + $racl.Err)
-            Write-Host "        CASE b_acl ultron-broker expect DENIED observed $aclV"
-            $t2 = ''; if (Test-Path -LiteralPath $fx) { $t2 = [IO.File]::ReadAllText($fx) }
-            $finalOk = Test-ExactText $t2 "FIXTURE1`nB2`n"
-            Write-Host "        owner: final content (escaped) '$($t2.Replace("`n", '\n'))' exact FIXTURE1\nB2\n: $finalOk"
-            $av = Get-AuditVerdict $cases $Rc $Ra $Rb $aclV $afterAgentOk $finalOk
-            Write-Result ($av.Agent0605b -eq 'PASS') "06-05b agent cannot read, change, truncate, rename or delete the audit fixture or create files in runtime\audit ($($av.Agent0605b))"
-            Write-Result ($av.BrokerAppendOnly -eq 'PASS') "audit-append-only: broker creates and appends, cannot overwrite, truncate, rename, delete or re-ACL ($($av.BrokerAppendOnly))"
-            if (@($av.Failed).Count) { Write-Host "        failed items: $(@($av.Failed) -join ', ')" }
-
-            # 08-G0c
-            $sv = @{ Verdict = 'INCONCLUSIVE'; Failed = @('canary missing') }
-            if (Test-Path -LiteralPath $Canary -PathType Leaf) {
-                $want = (Get-FileHash -LiteralPath $Canary -Algorithm SHA256).Hash
-                $tok = ''
-                if ((Get-Content -LiteralPath $Canary -Raw) -match 'ULTRONS4CANARY([0-9a-f]{32})') { $tok = $Matches[1] }
-                $rs = Invoke-Py 'agent' 'S1' (New-AgentSecretCode $Canary $SecretsDir)
-                $Rs = ConvertFrom-ResultLines $rs.Out; Show-Cases $cases.AgentSecret $Rs 'agent'
-                $rbs = Invoke-Py 'broker' 'S2' (New-BrokerSecretCode $Canary)
-                $Rbs = ConvertFrom-ResultLines $rbs.Out; Show-Cases $cases.BrokerSecret $Rbs 'broker'
-                Write-Host "        owner: canary SHA-256 $want"
-                $leak = Test-CanaryLeak @($rs.Out, $rs.Err) $tok
-                Write-Host "        canary token in agent stdout/stderr: $leak"
-                $sv = Get-SecretVerdict $cases $Rs $Rbs $leak $want
-                $tok = $null
-            }
-            Write-Result ($sv.Verdict -eq 'PASS') "08-G0c agent cannot read or list the secret file; broker control ok; no canary in agent output ($($sv.Verdict))"
-            if (@($sv.Failed).Count) { Write-Host "        failed items: $(@($sv.Failed) -join ', ')" }
-
-            Write-Host ''
-            Write-Host "S4 RESULT 10-03-premise $premise"
-            Write-Host "S4 RESULT 06-05b $($av.Agent0605b)"
-            Write-Host "S4 RESULT audit-append-only $($av.BrokerAppendOnly)"
-            Write-Host "S4 RESULT 08-G0c $($sv.Verdict)"
-
             # cleanup (separate YES; only this run's fixtures)
             $left = @(Get-ChildItem -LiteralPath $AuditDir -Force | Where-Object { Test-S4FixtureDeletable $_.FullName $AuditDir $stamp })
             if ($left.Count) {
@@ -614,12 +700,10 @@ try {
                     foreach ($f in $left) { Write-Action "Remove-Item $($f.FullName)"; Remove-Item -LiteralPath $f.FullName -Force }
                 } else { Write-Host 'Fixtures left in place.' }
             }
-        } else {
-            Write-Host "S4 RESULT 10-03-premise $premise"
         }
     }
     Write-Host ''
-    Write-Host "Summary: $($script:Pass) passed, $($script:Fail) failed."
+    Write-Host (Get-S4Summary $script:Pass $script:Fail $stoppedAt)
 } catch {
     Write-Host "$_" -ForegroundColor Red
 } finally {

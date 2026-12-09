@@ -21,7 +21,9 @@ $only = @{
     's4-rollback.ps1'           = @()
     's4-verify.ps1'             = @('Get-S4CaseList', 'Get-CaseOutcome', 'Get-CasesVerdict', 'Get-SymlinkPrivVerdict', 'Get-ExeDeniedVerdict',
                                     'Test-ExactText', 'Get-AuditVerdict', 'Test-CanaryLeak', 'Get-SecretVerdict', 'Test-S4FixtureDeletable',
-                                    'Get-AppendCall', 'New-BrokerCreateCode', 'New-AgentAuditCode', 'New-BrokerAuditCode', 'New-AgentSecretCode', 'New-BrokerSecretCode')
+                                    'Get-AppendCall', 'New-BrokerCreateCode', 'New-AgentAuditCode', 'New-BrokerAuditCode', 'New-AgentSecretCode', 'New-BrokerSecretCode',
+                                    'Get-LaunchCommandLine', 'Test-LaunchLength', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Invoke-S4StartProcess',
+                                    'Invoke-S4Run', 'Invoke-S4Py', 'Show-Cases', 'Invoke-S4PartB', 'Get-S4PartBResult', 'Get-S4Summary')
 }
 $texts = @{}
 foreach ($f in $only.Keys) {
@@ -39,7 +41,7 @@ foreach ($n in $shared) {
 foreach ($n in $shared) { . ([scriptblock]::Create($texts['s4-audit-append-probe.ps1'][$n])) }
 foreach ($n in $only['s4-audit-append-probe.ps1']) { . ([scriptblock]::Create($texts['s4-audit-append-probe.ps1'][$n])) }
 foreach ($n in 'Get-NewestProbeLog', 'Test-ProbeTranscript', 'Get-S4AclPlan', 'Test-S4Plan') { . ([scriptblock]::Create($texts['s4-acls.ps1'][$n])) }
-foreach ($n in $only['s4-verify.ps1']) { . ([scriptblock]::Create($texts['s4-verify.ps1'][$n])) }
+foreach ($n in $only['s4-verify.ps1']) { if ($texts['s4-verify.ps1'].ContainsKey($n)) { . ([scriptblock]::Create($texts['s4-verify.ps1'][$n])) } }
 Assert ([string]::Equals($texts['s4-acls.ps1']['Test-IcaclsOk'], $texts['s4-audit-append-probe.ps1']['Test-IcaclsOk'], [StringComparison]::Ordinal)) 'Test-IcaclsOk identical in probe and apply'
 
 # --- 2. ACL guards with synthetic SDDL -----------------------------------------------------------------------------------
@@ -420,7 +422,7 @@ Assert ([IO.File]::ReadAllText($ff) -ceq "LINE1`nF1`nF2`n") 'py helpers: flushed
 $pre = Get-PyPrelude
 Assert ($pre.Contains("fh.flush()`n        os.fsync(fh.fileno())") -and $pre.Contains('_k.FlushFileBuffers(h)')) 'prelude: fsync and FlushFileBuffers calls present'
 $ba = [IO.File]::ReadAllText("$Repo\src\ultron\broker_audit.py")
-Assert ($ba.Contains('open(audit_path, "a", encoding="utf-8", newline="\n")') -and $ba.Contains('fh.flush()') -and $ba.Contains('os.fsync(fh.fileno())')) 'broker_audit still uses open "a" + flush + os.fsync (the sequence py_append_fsync mirrors)'
+Assert (-not $ba.Contains('open(audit_path') -and $ba.Contains('FILE_APPEND_DATA | SYNCHRONIZE') -and $ba.Contains('_FlushFileBuffers(handle)')) 'broker_audit uses the native append (S4.1: FILE_APPEND_DATA|SYNCHRONIZE + FlushFileBuffers, the sequence native_append_flush mirrors), no open()'
 $nf = Join-Path $dir 'new-by-native.jsonl'
 $r = Invoke-PyCode ((Get-PyPrelude) + "`nres('x4', lambda: native_append($(ConvertTo-PyStr $nf), b'N1\n'))`n")
 Assert ((Test-Path -LiteralPath $nf) -and [IO.File]::ReadAllText($nf) -ceq "N1`n") 'py helpers: native_append creates a missing file (OPEN_ALWAYS)'
@@ -463,6 +465,107 @@ Assert (-not (Test-CanaryLeak @($r.Out) $tok)) 'builder run: secret code prints 
 $r = Invoke-PyCode (New-BrokerSecretCode $cf); $Rm = ConvertFrom-ResultLines $r.Out
 $want = (Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash
 Assert ((Get-SecretVerdict $cl (AllAs $cl.AgentSecret $D5) $Rm $false $want).Verdict -eq 'PASS') 'builder run: broker hash equals Get-FileHash (control path works)'
+Write-Output "scratch folder left in place: $dir"
+
+# --- 8. Part B launch (S4.0.2): code via a stdin file, command-line length guard, stop on the first launch failure ----
+# Runs the real launcher as the current user WITHOUT -Credential, and simulated launchers; no password, no ULTRON account.
+function Write-Action([string]$Text) { Write-Host "ACTION: $Text" }
+function Write-Result([bool]$Cond, [string]$Text) { if ($Cond) { Write-Host "PASS:   $Text" } else { Write-Host "FAIL:   $Text" } }
+function Stop-Script([string]$Text) { throw "STOPPED: $Text" }
+function Invoke-Captured([scriptblock]$Sb) {
+    $info = New-Object System.Collections.Generic.List[string]; $ret = $null; $threw = $null
+    try { foreach ($x in @(& $Sb 6>&1)) { if ($x -is [Management.Automation.InformationRecord]) { $info.Add("$($x.MessageData)") } else { $ret = $x } } }
+    catch { $threw = $_.Exception.Message }
+    return @{ Lines = @($info); Ret = $ret; Threw = $threw; Text = (@($info) -join "`n") }
+}
+$pdir = Join-Path $dir 'partb'; New-Item -ItemType Directory -Path $pdir | Out-Null
+function New-TestCtx($Launcher, [string]$Stamp) {
+    return @{ Launcher = $Launcher; Stamp = $Stamp; LogDir = $pdir; AuditDir = $pdir; SecretsDir = $pdir; Canary = $cf
+              PyAgent = $py; PyBroker = $py; WdAgent = $pdir; WdBroker = $pdir; CredAgent = $null; CredBroker = $null
+              BrokerSid = $B; AppendMethod = 'native'; PrivOnly = $false; Whoami = "$env:SystemRoot\System32\whoami.exe"
+              Icacls = "$env:SystemRoot\System32\icacls.exe"; MaxCommandLine = 500; Stopped = $null }
+}
+try {
+    # 8a real stdin-file launch (Start-Process, no -Credential) with the real ~6 KB verify code
+    $ctxR = New-TestCtx ${function:Invoke-S4StartProcess} '20261209-170000'
+    $rfx = Join-Path $pdir 'real.jsonl'; [IO.File]::WriteAllText($rfx, "FIXTURE1`n", $utf8)
+    $code = New-AgentAuditCode $rfx $pdir
+    Assert ($code.Length -gt 4000 -and [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code)).Length -gt 6000) "stdin launch: real agent audit code is $($code.Length) characters (> 4000; base64 > 6000)"
+    $cap = Invoke-Captured { Invoke-S4Py $ctxR 'agent' 'R1' $code }
+    $Rm = $null; if ($cap.Ret) { $Rm = ConvertFrom-ResultLines $cap.Ret.Out }
+    Assert ($null -eq $cap.Threw -and $null -ne $cap.Ret -and $cap.Ret.Started -and "$($cap.Ret.Exit)" -eq '0') "stdin launch as $env:USERNAME (no -Credential): started, exit 0 ($($cap.Threw))"
+    Assert ($null -ne $Rm -and $Rm.Count -eq 13) 'stdin launch: all 13 RESULT lines came back through stdout'
+    $sf = Join-Path $pdir 's4-verify-20261209-170000-R1.py'
+    $sb = [byte[]]@(); if (Test-Path -LiteralPath $sf) { $sb = [IO.File]::ReadAllBytes($sf) }
+    Assert ($sb.Length -gt 0 -and -not ($sb[0] -eq 0xEF -and $sb[1] -eq 0xBB) -and [Text.Encoding]::UTF8.GetString($sb) -ceq $code) 'stdin launch: code written to <LogDir>\s4-verify-<stamp>-<Id>.py, UTF-8 without BOM, exact'
+    Assert ($cap.Text.Contains("$py -I - < $sf")) 'stdin launch: ACTION line shows "<python> -I - < <file>"'
+    Assert (@($cap.Lines | Where-Object { $_ -like "        | res('a_read'*" }).Count -eq 1) 'stdin launch: code body printed before the run'
+    Assert ($null -eq $ctxR.Stopped) 'stdin launch: Part B not stopped'
+    # 8b command-line length guard
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($code))
+    $oldArgs = @('-I', '-c', "`"import base64;exec(base64.b64decode('$b64').decode())`"")
+    Assert ((Get-LaunchCommandLine $py $oldArgs).Length -gt 1024) "length: old -c base64 form is $((Get-LaunchCommandLine $py $oldArgs).Length) characters (> 1024)"
+    Assert (-not (Test-LaunchLength $py $oldArgs 500)) 'length: old -c base64 form refused'
+    Assert (Test-LaunchLength $py @('-I', '-') 500) "length: new stdin form accepted ($((Get-LaunchCommandLine $py @('-I', '-')).Length) characters)"
+    Assert ((Get-LaunchCommandLine 'C:\x.exe' @('a', 'b')) -ceq '"C:\x.exe" a b') 'length: command line = quoted exe + space-joined args'
+    Assert (-not (Test-LaunchLength ('C:\' + ('x' * 600) + '.exe') @() 500)) 'length: long exe path alone refused'
+    Assert ((Get-LaunchCommandLine ('C:\' + ('x' * 491) + '.exe') @()).Length -eq 500 -and (Test-LaunchLength ('C:\' + ('x' * 491) + '.exe') @() 500)) 'length: exactly 500 accepted'
+    Assert ((Get-LaunchCommandLine ('C:\' + ('x' * 492) + '.exe') @()).Length -eq 501 -and -not (Test-LaunchLength ('C:\' + ('x' * 492) + '.exe') @() 500)) 'length: 501 refused'
+    $script:launchN = 0
+    $ctxL = New-TestCtx { param($f, $a, $c, $w, $o, $e, $i) $script:launchN++; 0 } 'L'
+    $ctxL.MaxCommandLine = 10
+    $cap = Invoke-Captured { Invoke-S4Run $ctxL 'broker' 'L1' $py @('-I', '-') '' '' }
+    Assert ($script:launchN -eq 0 -and $cap.Ret.Exit -eq 'refused-length' -and -not $cap.Ret.Started -and $ctxL.Stopped -eq 'L1') 'length: over the limit -> not launched, Part B stopped at L1'
+    $cap = Invoke-Captured { Invoke-S4Run $ctxL 'broker' 'L2' $py @('-I', '-') '' '' }
+    Assert ($script:launchN -eq 0 -and $cap.Ret.Exit -eq 'not-run' -and $ctxL.Stopped -eq 'L1' -and $cap.Text -eq '') 'length: after a stop, later runs launch nothing and print nothing'
+    # 8c ASCII-only code
+    Assert (Test-AsciiOnly (Get-PyPrelude)) 'ascii: the prelude is ASCII only'
+    foreach ($c2 in (New-BrokerCreateCode $rfx 'native'), (New-AgentAuditCode $rfx $pdir), (New-BrokerAuditCode $rfx $pdir 'native'), (New-AgentSecretCode $cf $pdir), (New-BrokerSecretCode $cf)) {
+        Assert (Test-AsciiOnly $c2) "ascii: builder code is ASCII only ($($c2.Length) chars)"
+    }
+    Assert (-not (Test-AsciiOnly ("x" + [char]0xE9))) 'ascii: e-acute refused'
+    $naf = Join-Path $pdir 'nonascii.py'; $thr = $false
+    try { Write-PyStdinFile $naf ("print('" + [char]0xE9 + "')") } catch { $thr = $true }
+    Assert ($thr -and -not (Test-Path -LiteralPath $naf)) 'ascii: Write-PyStdinFile throws on non-ASCII, writes no file'
+    $script:launchN = 0
+    $ctxN = New-TestCtx { param($f, $a, $c, $w, $o, $e, $i) $script:launchN++; 0 } 'N'
+    $cap = Invoke-Captured { Invoke-S4Py $ctxN 'agent' 'N1' ((Get-PyPrelude) + "`nprint('" + [char]0xE9 + "')`n") }
+    Assert ($null -eq $cap.Threw -and $script:launchN -eq 0 -and $ctxN.Stopped -eq 'N1' -and -not $cap.Ret.Started) 'ascii: Invoke-S4Py refuses non-ASCII code, launches nothing, stops Part B'
+    # 8d every launch fails (as in run 20261209-163331, from the first run on): stop at once, no FAIL cascade, verdicts INCONCLUSIVE
+    $script:launchN = 0
+    $ctxF = New-TestCtx { param($f, $a, $c, $w, $o, $e, $i) $script:launchN++; throw 'This command cannot be run due to the error: The parameter is incorrect.' } '20261209-170100'
+    $cap = Invoke-Captured { Invoke-S4PartB $ctxF }
+    Assert ($null -eq $cap.Threw) "all start-failed: Invoke-S4PartB returns without an exception ($($cap.Threw))"
+    Assert ($script:launchN -eq 1 -and $ctxF.Stopped -eq 'P-agent') 'all start-failed: only the first run attempted, stopped at P-agent'
+    Assert ($cap.Text.Contains('STOPPED: Part B: run P-agent could not be started (start-failed)')) 'all start-failed: clear STOPPED message'
+    Assert (-not ($cap.Text -match '-> FAIL') -and -not ($cap.Text -match '(?m)^FAIL:')) 'all start-failed: no FAIL lines'
+    $vr = $cap.Ret
+    Assert ($null -ne $vr -and $vr.Premise -eq 'INCONCLUSIVE' -and $vr.Agent0605b -eq 'INCONCLUSIVE' -and $vr.AppendOnly -eq 'INCONCLUSIVE' -and $vr.G0c -eq 'INCONCLUSIVE') 'all start-failed: all four verdicts INCONCLUSIVE'
+    foreach ($ln in 'S4 RESULT 10-03-premise INCONCLUSIVE', 'S4 RESULT 06-05b INCONCLUSIVE', 'S4 RESULT audit-append-only INCONCLUSIVE', 'S4 RESULT 08-G0c INCONCLUSIVE') {
+        Assert (@($cap.Lines | Where-Object { $_ -ceq $ln }).Count -eq 1) "all start-failed: prints '$ln'"
+    }
+    Assert ((Get-S4Summary 3 0 $ctxF.Stopped) -ceq 'Summary: 3 passed, 0 failed; Part B INCONCLUSIVE (stopped at P-agent).') 'all start-failed: Summary line says INCONCLUSIVE'
+    Assert ((Get-S4Summary 5 1 $null) -ceq 'Summary: 5 passed, 1 failed.') 'summary: normal form unchanged'
+    # 8e whoami works, every Python launch fails (exactly run 163331): premise PASS, stop at B1, rest INCONCLUSIVE
+    $ctxW = New-TestCtx { param($f, $a, $c, $w, $o, $e, $i) if ($f -like '*whoami.exe') { [IO.File]::WriteAllText($o, $csv); return 0 }; throw 'The parameter is incorrect.' } '20261209-170200'
+    $cap = Invoke-Captured { Invoke-S4PartB $ctxW }
+    Assert ($null -eq $cap.Threw -and $ctxW.Stopped -eq 'B1') "163331 replay: no exception, stopped at B1 ($($cap.Threw))"
+    Assert ($cap.Ret.Premise -eq 'PASS' -and $cap.Ret.Agent0605b -eq 'INCONCLUSIVE' -and $cap.Ret.AppendOnly -eq 'INCONCLUSIVE' -and $cap.Ret.G0c -eq 'INCONCLUSIVE') '163331 replay: premise PASS, the other three INCONCLUSIVE'
+    Assert (@($cap.Lines | Where-Object { $_ -like 'PASS:   P-*' }).Count -eq 2 -and -not ($cap.Text -match '-> FAIL') -and -not ($cap.Text -match '(?m)^FAIL:')) '163331 replay: two P PASS lines, no FAIL lines'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $pdir 's4-verify-20261209-170200-B2.py'))) '163331 replay: no code file for B2 (nothing after the stop)'
+    # 8f every launch works; the agent secret run prints the canary: the leak check must see the agent output ($rs/$Rs clash fixed)
+    $ctxK = New-TestCtx { param($f, $a, $c, $w, $o, $e, $i)
+        if ($f -like '*whoami.exe') { [IO.File]::WriteAllText($o, $csv); return 0 }
+        if ($o -like '*-S1.out') { [IO.File]::WriteAllText($o, "RESULT s_read OK:ULTRON_G0_CANARY=sk-test-ULTRONS4CANARY$tok`n"); return 0 }
+        [IO.File]::WriteAllText($o, ''); return 0 } '20261209-170300'
+    $cap = Invoke-Captured { Invoke-S4PartB $ctxK }
+    Assert ($null -eq $cap.Threw -and $null -eq $ctxK.Stopped) "leak replay: runs to the end without an exception ($($cap.Threw))"
+    Assert ($cap.Text.Contains('canary token in agent stdout/stderr: True') -and $cap.Ret.G0c -eq 'FAIL') 'leak replay: canary in agent stdout detected -> 08-G0c FAIL'
+    Assert (@($cap.Lines | Where-Object { $_ -ceq 'S4 RESULT 08-G0c FAIL' }).Count -eq 1) 'leak replay: S4 RESULT 08-G0c FAIL printed'
+} catch { Assert $false "section 8 threw: $($_.Exception.Message)" }
+$vsrc = [IO.File]::ReadAllText("$Repo\scripts\s4-verify.ps1")
+Assert (-not $vsrc.Contains('b64decode')) 's4-verify: no base64 -c launch left'
+Assert (-not ($vsrc -match '\$rs\b' -and $vsrc -match '\$Rs\b')) 's4-verify: no $rs/$Rs pair (case-insensitive clash)'
 Write-Output "scratch folder left in place: $dir"
 
 Write-Output "test19 summary: $($script:ok) OK, $($script:bad) FAIL"
