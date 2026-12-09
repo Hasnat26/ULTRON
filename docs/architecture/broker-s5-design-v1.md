@@ -74,8 +74,8 @@ UTF-8 with replacement, so at most 1,048,576 characters. JSON escaping is worst 
 (`\u00XX`), about 6 MiB; a 4-byte UTF-8 character becomes a 12-byte surrogate pair escape with `ensure_ascii` (3x);
 the envelope adds well under 1 KiB. 8 MiB covers the worst case with room to spare. Timeouts: header within 5 s of connect, body within 10 s,
 response write 10 s; tool execution is bounded by the tool limits (fs.read 1 MiB, fs.list size, fs.create ARGS_MAX_BYTES).
-**Malformed or oversized frames** (each gets exactly one audit record without request-derived text; only length and
-SHA-256 of what was read; audit failure -> close without a response):
+**Malformed or oversized frames** (each request-side row gets exactly one audit record without request-derived text; only length and
+SHA-256 of what was read; audit failure -> close without a response. Exception, DL-050 / interface v1.3: the response-size row below adds a second linked `response_replaced` record):
 | Condition | Broker action |
 |---|---|
 | N > REQUEST_MAX_BYTES | do not read the body; response `deny E_ARGS_OVERSIZE`; disconnect |

@@ -101,8 +101,11 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
   (record schema). Request-side checks unchanged. G0 06-01 must exclude `response_replaced` records from its call count.
 - **Architect notes (not verified by this docs edit):** per the architect agent, `_reject` already writes a second record
   when `handle` raises after writing its own (broker_frames.py:262), so "exactly one per connection" was not strict
-  before; `fs.read` caps output at 1 MiB, so the oversize path is defence in depth today; test_s51_frames.py:469 will
-  change to expect 2 records in S5.1b.
+  before; `fs.read` caps output at 1 MiB, so the oversize path is defence in depth today. Correction (verifier, FACT):
+  test_s51_frames.py:468-472 (the unencodable case) checks only `reason_code` and `responded`, not a record count; S5.1b
+  must add record-count assertions for the oversize and unencodable cases and keep that test's existing checks.
+- **Open follow-up (owner approval needed before the S5.1b tests are written):** G0 06-01 in
+  `docs/security/g0-test-cases-v1.md:40` says "count matches calls" and must be reworded to exclude `response_replaced`.
 - **Recorded in:** `docs/architecture/broker-interface-v1.md` v1.3; `docs/architecture/broker-s5-design-v1.md` (response row).
 - **Effect and limits:** docs only. No code, test, ACL, account or system change. S5.1b (tests first, then code) is not started.
 - **Undo:** a new DL entry.
