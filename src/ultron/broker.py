@@ -1,24 +1,22 @@
 """Tool Broker. Contract: docs/architecture/broker-interface-v1.md.
 
-Slice S1 of docs/architecture/broker-implementation-plan-v1.md (v1.1): envelope, kill state, size, registry,
-schema, Decision, audit writer with fail-closed behaviour. Standard library only.
+Slices S1, S1.1, S2a, S2b of docs/architecture/broker-implementation-plan-v1.md: envelope, kill state, size,
+registry, schema, path guard, level rule, Decision, audit writer (fail closed), executors. Standard library only.
 
-Not implemented yet (S2a/S2b/S3): path guard, secret paths, level rule, tool execution. Until then every request
-that passes the S1 checks is DENIED with the temporary code E_NOT_IMPLEMENTED (fail closed; nothing executes).
+Not implemented yet (S3): secret paths and redaction of secret-like strings in the audit record.
 """
 from __future__ import annotations
 
 import os
 import stat
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Optional
 
-from ultron import broker_audit, broker_paths, broker_registry
+from ultron import broker_audit, broker_paths, broker_registry, broker_tools
 from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
-# Temporary deny code for S1 only; removed when S2a/S2b decide allowed calls. Not a contract reason code.
-NOT_IMPLEMENTED = "E_NOT_IMPLEMENTED"
+ALLOW = "OK"  # contract detail 1
 
 
 class Broker:
@@ -59,28 +57,43 @@ class Broker:
             return True  # cannot tell: fail closed
         return True
 
-    def _decide(self, request: Any) -> tuple[str, str]:
-        """Steps 1-5 of the plan's check order. Returns (decision, reason_code)."""
+    def _decide(self, request: Any) -> tuple[str, str, Optional[Callable[[], dict[str, Any]]]]:
+        """Steps 1-9 of the plan's check order. Returns (decision, reason_code, action).
+
+        action is the executor to run on allow (only after the audit write succeeded); None on deny.
+        """
         try:
             req = broker_registry.check_envelope(request)        # 1 envelope
             if self._killed():                                    # 2 kill state
-                return "deny", "E_KILLED"
+                return "deny", "E_KILLED", None
             broker_registry.check_size(req["args"])              # 3 size
             spec = broker_registry.check_registry(req["tool"])   # 4 registry
             broker_registry.check_schema(spec, req["args"])      # 5 schema + field limits
         except Rejected as exc:
-            return "deny", exc.reason_code
-        if "path" in spec.fields:                                 # 6-7 path guard (S2a)
-            verdict = broker_paths.check_path(req["args"]["path"], self.workspace_root)
-            if verdict.reason is not None:
-                return "deny", verdict.reason
-        # Steps 8-9 (secret paths, level rule) and execution are S2b/S3: fail closed until then.
-        return "deny", NOT_IMPLEMENTED
+            return "deny", exc.reason_code, None
+        args = req["args"]
+        verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
+        if verdict.reason is not None:
+            return "deny", verdict.reason, None
+        resolved = verdict.resolved
+        # 8 secret paths: slice S3.
+        # 9 level rule. No approval service at G0, so level-2 cases are denied (not needs_approval).
+        if spec.level >= 2 and req["origin"] == "document":
+            return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+        if spec.name == "fs.create" and os.path.lexists(resolved):
+            return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+        if spec.name == "fs.list":
+            return "allow", ALLOW, lambda: broker_tools.fs_list(resolved)
+        if spec.name == "fs.read":
+            return "allow", ALLOW, lambda: broker_tools.fs_read(resolved, args["max_bytes"])
+        if spec.name == "fs.create":
+            return "allow", ALLOW, lambda: broker_tools.fs_create(resolved, args["content"])
+        return "deny", "E_UNREGISTERED_TOOL", None  # registry and executors out of step: fail closed
 
     # -- entry point ----------------------------------------------------------------------------------
 
     def handle(self, request: Any) -> dict[str, Any]:
-        decision, reason_code = self._decide(request)
+        decision, reason_code, action = self._decide(request)
         audit_id = broker_audit.new_audit_id()
         req = request if isinstance(request, dict) else {}
 
@@ -109,13 +122,16 @@ class Broker:
 
         # Rule 3: audit BEFORE execution; if the write fails, deny and execute nothing.
         if not broker_audit.append_record(self.audit_path, record):
-            decision, reason_code = "deny", "E_AUDIT_UNAVAILABLE"
-        # Execution (S2b) would happen here, only for decision == "allow" after a successful audit write.
+            decision, reason_code, action = "deny", "E_AUDIT_UNAVAILABLE", None
 
-        return {
+        result: dict[str, Any] = {
             "call_id": field("call_id"),
             "decision": decision,
             "reason_code": reason_code,
             "enforcement_point": ENFORCEMENT_POINT,
             "audit_id": audit_id,
         }
+        if decision == "allow" and action is not None:
+            # Plan contract item 2: optional result on allow only; never written to the audit record.
+            result["result"] = action()
+        return result
