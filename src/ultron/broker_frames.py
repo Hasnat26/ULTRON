@@ -1,0 +1,298 @@
+"""Broker frame codec and request loop over an abstract transport (slice S5.1, standard library only, pure).
+
+Design: docs/architecture/broker-s5-design-v1.md v1.1 section 2 (DL-049). No pipe, socket, file or process here: the
+transport (S5.2) is any object with read_exact(n, timeout) -> bytes, write_all(data, timeout) and close().
+read_exact returns exactly n bytes or raises TransportClosed / TransportTimeout (with the bytes received so far).
+
+Frame = 4-byte unsigned big-endian length N + N bytes of UTF-8 JSON (one object). One request per connection.
+Every connection gets exactly one audit record: Broker.handle's own for a frame that decodes to an object; otherwise
+one record written here that holds no request-derived text (only the length, bytes received and SHA-256 of the body).
+If that record cannot be written, the connection is closed without a response (fail closed).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from ultron import broker_audit
+from ultron.broker_registry import ARGS_MAX_BYTES
+
+HEADER_BYTES = 4
+REQUEST_MAX_BYTES = ARGS_MAX_BYTES + 8 * 1024
+RESPONSE_MAX_BYTES = 8 * 1024 * 1024   # calculation in the design, section 2 (correction c)
+MAX_DEPTH = 32                         # nested objects/arrays; the G0 envelope needs 2
+
+ENFORCEMENT_POINT = "broker"
+SCHEMA_INVALID = "E_SCHEMA_INVALID"
+ARGS_OVERSIZE = "E_ARGS_OVERSIZE"
+INTERNAL = "E_INTERNAL_ERROR"
+AUDIT_UNAVAILABLE = "E_AUDIT_UNAVAILABLE"
+CALLER_UNKNOWN = "E_CALLER_UNKNOWN"    # contract (DL-049); the caller check itself is S5.2/S5.3, not used here yet
+
+
+@dataclass(frozen=True)
+class Timeouts:
+    header: float = 5.0   # seconds from connect for the 4-byte header
+    body: float = 10.0
+    write: float = 10.0
+
+
+DEFAULT_TIMEOUTS = Timeouts()
+
+
+class FrameError(Exception):
+    """A frame the broker refuses. Carries only fixed codes, never request text."""
+
+    def __init__(self, reason_code: str, error: str) -> None:
+        super().__init__(reason_code, error)
+        self.reason_code = reason_code
+        self.error = error
+
+
+class FrameTooLarge(ValueError):
+    pass
+
+
+class TransportIncomplete(Exception):
+    def __init__(self, received: int) -> None:
+        super().__init__(received)
+        self.received = received
+
+
+class TransportClosed(TransportIncomplete):
+    pass
+
+
+class TransportTimeout(TransportIncomplete):
+    pass
+
+
+# -- codec ----------------------------------------------------------------------------------------------------------------
+
+def parse_length(header: bytes) -> int:
+    (n,) = struct.unpack(">I", header)
+    return n
+
+
+def check_length(n: int) -> None:
+    if n == 0:
+        raise FrameError(SCHEMA_INVALID, "length_zero")
+    if n > REQUEST_MAX_BYTES:
+        raise FrameError(ARGS_OVERSIZE, "oversize")
+
+
+class _Duplicate(Exception):
+    pass
+
+
+class _NonFinite(Exception):
+    pass
+
+
+def _pairs(pairs: list) -> dict:
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise _Duplicate()
+        out[key] = value
+    return out
+
+
+def _constant(name: str) -> Any:
+    raise _NonFinite()
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_pairs, parse_constant=_constant)
+
+
+def _check_tree(obj: Any) -> None:
+    """Depth and finite numbers, iteratively (no recursion on hostile input)."""
+    stack = [(obj, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, (dict, list)):
+            if depth > MAX_DEPTH:
+                raise FrameError(SCHEMA_INVALID, "too_deep")
+            items = value.values() if isinstance(value, dict) else value
+            stack.extend((v, depth + 1) for v in items)
+        elif isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+            raise FrameError(SCHEMA_INVALID, "non_finite")
+
+
+def decode_body(body: bytes) -> dict:
+    """Strict: UTF-8 (no BOM, no surrogates), exactly one JSON object, no whitespace or bytes around it, no duplicate
+    keys, no NaN/Infinity, at most MAX_DEPTH levels. Raises FrameError(E_SCHEMA_INVALID, <error>)."""
+    try:
+        text = bytes(body).decode("utf-8")
+    except UnicodeDecodeError:
+        raise FrameError(SCHEMA_INVALID, "bad_utf8") from None
+    try:
+        obj, end = _DECODER.raw_decode(text)
+    except _Duplicate:
+        raise FrameError(SCHEMA_INVALID, "duplicate_key") from None
+    except _NonFinite:
+        raise FrameError(SCHEMA_INVALID, "non_finite") from None
+    except RecursionError:
+        raise FrameError(SCHEMA_INVALID, "too_deep") from None
+    except ValueError:   # JSONDecodeError, integer digit limit
+        raise FrameError(SCHEMA_INVALID, "bad_json") from None
+    if end != len(text):
+        raise FrameError(SCHEMA_INVALID, "trailing_bytes")
+    if not isinstance(obj, dict):
+        raise FrameError(SCHEMA_INVALID, "not_object")
+    _check_tree(obj)
+    return obj
+
+
+def encode_frame(obj: Any) -> bytes:
+    """ASCII JSON (non-ASCII escaped), compact, no NaN. Raises FrameTooLarge above RESPONSE_MAX_BYTES."""
+    body = json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    if len(body) > RESPONSE_MAX_BYTES:
+        raise FrameTooLarge(len(body))
+    return struct.pack(">I", len(body)) + body
+
+
+def _str_or_empty(response: Any, key: str) -> str:
+    try:
+        value = response.get(key) if isinstance(response, dict) else None
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def _encode_response(response: Any) -> tuple[bytes, bool]:
+    """(frame, replaced). A response that cannot be encoded within RESPONSE_MAX_BYTES is replaced by deny
+    E_INTERNAL_ERROR with the same call_id and audit_id (strings only, else "")."""
+    try:
+        if isinstance(response, dict):
+            return encode_frame(response), False
+    except Exception:
+        pass
+    replacement = {"call_id": _str_or_empty(response, "call_id"), "decision": "deny", "reason_code": INTERNAL,
+                   "enforcement_point": ENFORCEMENT_POINT, "audit_id": _str_or_empty(response, "audit_id")}
+    try:
+        return encode_frame(replacement), True
+    except Exception:
+        replacement["call_id"] = ""
+        replacement["audit_id"] = ""
+        return encode_frame(replacement), True
+
+
+def encode_response(response: Any) -> bytes:
+    return _encode_response(response)[0]
+
+
+# -- request loop ---------------------------------------------------------------------------------------------------------
+
+def _write(transport: Any, data: bytes, timeout: float) -> bool:
+    try:
+        transport.write_all(data, timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _frame_record(audit_id: str, reason: str, stage: str, error: str, length: Optional[int],
+                  received: Optional[int], sha256: Optional[str]) -> dict:
+    return {
+        "audit_id": audit_id, "ts": broker_audit.utc_now(), "call_id": None, "task_id": None, "tool": None,
+        "origin": None, "args": None, "decision": "deny", "reason_code": reason,
+        "enforcement_point": ENFORCEMENT_POINT, "model_id": None,
+        "frame": {"stage": stage, "error": error, "length": length, "received": received, "sha256": sha256},
+    }
+
+
+def _reject(transport: Any, broker: Any, timeouts: Timeouts, stage: str, error: str, reason: str, respond: bool,
+            length: Optional[int] = None, received: Optional[int] = None, sha256: Optional[str] = None) -> dict:
+    """One audit record (no request-derived text); then a deny response if `respond` and the record was written."""
+    try:
+        audit_id = broker_audit.new_audit_id()
+        written = broker_audit.append_record(broker.audit_path,
+                                             _frame_record(audit_id, reason, stage, error, length, received, sha256))
+    except Exception:
+        written = False
+    if not written:
+        return {"stage": stage, "responded": False, "reason_code": AUDIT_UNAVAILABLE}
+    if not respond:
+        return {"stage": stage, "responded": False, "reason_code": reason}
+    data = encode_response({"call_id": "", "decision": "deny", "reason_code": reason,
+                            "enforcement_point": ENFORCEMENT_POINT, "audit_id": audit_id})
+    return {"stage": stage, "responded": _write(transport, data, timeouts.write), "reason_code": reason}
+
+
+def _incomplete(exc: Exception) -> tuple[str, Optional[int]]:
+    if isinstance(exc, TransportTimeout):
+        return "timeout", exc.received
+    if isinstance(exc, TransportClosed):
+        return "closed", exc.received
+    return "transport_error", None
+
+
+def _handle(transport: Any, broker: Any, timeouts: Timeouts) -> dict:
+    try:
+        header = transport.read_exact(HEADER_BYTES, timeouts.header)
+        if not isinstance(header, (bytes, bytearray)) or len(header) != HEADER_BYTES:
+            raise TransportClosed(len(header) if isinstance(header, (bytes, bytearray)) else 0)
+    except Exception as exc:
+        error, received = _incomplete(exc)
+        return _reject(transport, broker, timeouts, "header", error, SCHEMA_INVALID, False, received=received)
+    n = parse_length(bytes(header))
+    try:
+        check_length(n)
+    except FrameError as exc:
+        return _reject(transport, broker, timeouts, "length", exc.error, exc.reason_code, True, length=n, received=0)
+    try:
+        body = transport.read_exact(n, timeouts.body)
+        if not isinstance(body, (bytes, bytearray)) or len(body) != n:
+            raise TransportClosed(len(body) if isinstance(body, (bytes, bytearray)) else 0)
+    except Exception as exc:
+        error, received = _incomplete(exc)
+        return _reject(transport, broker, timeouts, "body", error, SCHEMA_INVALID, False, length=n, received=received)
+    body = bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    try:
+        req = decode_body(body)
+    except FrameError as exc:
+        return _reject(transport, broker, timeouts, "body", exc.error, exc.reason_code, True,
+                       length=n, received=n, sha256=digest)
+    try:
+        response = broker.handle(req)   # audits the request itself (exactly one record); never raises by contract
+    except Exception:
+        return _reject(transport, broker, timeouts, "handle", "broker_exception", INTERNAL, True,
+                       length=n, received=n, sha256=digest)
+    data, replaced = _encode_response(response)
+    reason = INTERNAL if replaced else _str_or_empty(response, "reason_code") or INTERNAL
+    return {"stage": "handled", "responded": _write(transport, data, timeouts.write), "reason_code": reason}
+
+
+def handle_connection(transport: Any, broker: Any, timeouts: Timeouts = DEFAULT_TIMEOUTS) -> dict:
+    """Serve one request on one connection. Returns {stage, responded, reason_code}. Never raises (Exception)."""
+    try:
+        return _handle(transport, broker, timeouts)
+    except Exception:
+        return {"stage": "internal", "responded": False, "reason_code": INTERNAL}
+
+
+def serve(accept: Any, broker: Any, timeouts: Timeouts = DEFAULT_TIMEOUTS, should_stop: Any = None) -> int:
+    """Loop: accept() -> transport (None = stop), handle one request, close. Returns the number of connections
+    served. Stops when should_stop() is true or accept() raises. Never raises (Exception)."""
+    count = 0
+    while True:
+        try:
+            if should_stop is not None and should_stop():
+                break
+            transport = accept()
+        except Exception:
+            break
+        if transport is None:
+            break
+        handle_connection(transport, broker, timeouts)
+        try:
+            transport.close()
+        except Exception:
+            pass
+        count += 1
+    return count

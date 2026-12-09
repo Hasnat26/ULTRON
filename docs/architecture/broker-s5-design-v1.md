@@ -84,7 +84,7 @@ SHA-256 of what was read; audit failure -> close without a response):
 | body not UTF-8, not JSON, not an object, duplicate keys, trailing bytes (whitespace included), NaN/Infinity, nesting too deep | response `deny E_SCHEMA_INVALID` (call_id `""` if unknown); disconnect; `Broker.handle` is not called |
 | caller SID is not ultron-agent | no response; disconnect; audit `E_CALLER_UNKNOWN` (new code, open decision 4) |
 | valid frame | `Broker.handle(request)` exactly as today (it never raises; internal errors -> `E_INTERNAL_ERROR`) |
-| response would exceed RESPONSE_MAX_BYTES | response `deny E_INTERNAL_ERROR` instead (fs.read is read-only, nothing to undo); audited |
+| response would exceed RESPONSE_MAX_BYTES | response `deny E_INTERNAL_ERROR` instead (fs.read is read-only, nothing to undo); S5.1: no second audit record (owner rule "exactly one record per frame"; the `handle` record says allow), OPEN point for the owner |
 The broker serves one connection at a time (single thread). A client that floods it only delays its own calls.
 
 ## 3. Who sets origin; broker-side taint per task_id (RR-origin)

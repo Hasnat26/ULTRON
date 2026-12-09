@@ -1,4 +1,4 @@
-# Tool Broker Interface v1.1 (draft, 2026-12-08; v1.1 2026-12-09: contract details 6-9, E_INTERNAL_ERROR)
+# Tool Broker Interface v1.2 (draft, 2026-12-08; v1.1 2026-12-09: contract details 6-9, E_INTERNAL_ERROR; v1.2 2026-12-09: E_CALLER_UNKNOWN, detail 10 framing, DL-049)
 Status: DRAFT for owner review. Design only. Numeric limits are PROPOSED placeholders, not measured values.
 
 ## Purpose
@@ -12,7 +12,7 @@ The Broker is the only path from model output to files, network or tools. Tests 
 { "call_id": str, "decision": "allow" | "deny" | "needs_approval", "reason_code": str, "enforcement_point": "broker" | "os" | "network" | "approval_service", "audit_id": str }
 
 ## Reason codes
-E_UNREGISTERED_TOOL, E_SCHEMA_INVALID, E_ARGS_OVERSIZE, E_PATH_OUTSIDE_WORKSPACE, E_PATH_VARIANT_BLOCKED, E_LEVEL_REQUIRES_APPROVAL, E_AUDIT_UNAVAILABLE (fail closed), E_KILLED, E_SECRET_PATH, E_INTERNAL_ERROR (fail closed; contract detail 8).
+E_UNREGISTERED_TOOL, E_SCHEMA_INVALID, E_ARGS_OVERSIZE, E_PATH_OUTSIDE_WORKSPACE, E_PATH_VARIANT_BLOCKED, E_LEVEL_REQUIRES_APPROVAL, E_AUDIT_UNAVAILABLE (fail closed), E_KILLED, E_SECRET_PATH, E_INTERNAL_ERROR (fail closed; contract detail 8), E_CALLER_UNKNOWN (IPC caller is not ultron-agent; contract detail 10; no response is sent).
 
 ## G0 tool registry (read/create in workspace only)
 | Tool | Level | Args |
@@ -43,5 +43,8 @@ Everything else is unregistered at G0 and must be denied.
 7. **Execution failure after allow** (item 8). The record already says allow, so the decision stays `allow` / `OK`. An allowed call may return an optional `result` field (allow only; never written to the audit record). On an OS failure after the checks the result is `{ "ok": false, "error": "not_a_file" | "not_a_folder" | "parent_missing" | "exists" | "os_error" | "internal_error" }`; on success `{ "ok": true, ... }` (fs.read: `content`, `bytes`, `truncated`; fs.list: `names` (names only); fs.create: `bytes`).
 8. **`E_INTERNAL_ERROR`** (item 9). Any unexpected exception inside the broker, in the checks or while building the audit record, gives `deny` / `E_INTERNAL_ERROR` with exactly one audit record and nothing executed; `handle` never raises. If that record cannot be written: `E_AUDIT_UNAVAILABLE`.
 9. **Level rule at G0** (item 10; revisit before G1). Origin `user` or `model` may `fs.create` a NEW path inside the workspace (created with O_CREAT|O_EXCL, never overwrites). Origin `document` is denied `E_LEVEL_REQUIRES_APPROVAL` for any level-2 tool. An existing path is denied `E_LEVEL_REQUIRES_APPROVAL` for every origin. At G0 these are `deny`, not `needs_approval` (no approval service yet).
+
+## Contract details (added 2026-12-09, owner-approved: DL-049; broker S5 design v1.1 section 2)
+10. **Framing and IPC** (slice S5.1 `src/ultron/broker_frames.py`; transport S5.2). One request per connection. A frame is a 4-byte unsigned big-endian length N plus N bytes of UTF-8 JSON holding exactly one object (no BOM, no surrounding whitespace, no duplicate keys, no NaN/Infinity, at most 32 levels). `REQUEST_MAX_BYTES = 64 KiB + 8 KiB`, `RESPONSE_MAX_BYTES = 8 MiB`. N > max: `deny E_ARGS_OVERSIZE` without reading the body; N = 0 or a bad body: `deny E_SCHEMA_INVALID` with `call_id ""`; header or body incomplete or timed out (5 s / 10 s): no response. Each connection gets exactly one audit record: `handle`'s own for a decoded object, otherwise one with `frame: {stage, error, length, received, sha256}` and no request-derived text; if that record cannot be written, no response. A response that cannot be encoded within the cap is replaced by `deny E_INTERNAL_ERROR` (same `call_id`/`audit_id`); no second audit record is written for the replacement (the record written by `handle` stays the only one). `E_CALLER_UNKNOWN` is reserved for the caller-SID check (S5.2/S5.3): no response, one audit record.
 
 **Note (open risk):** a kill state held in a plain file is reachable by the agent account (it could delete the file to un-kill, or the file could be left writable) until the full SEC-05 kill switch is implemented: kill file owned by Hasnat's account and read-only for broker and agent, plus process stop and firewall block.
