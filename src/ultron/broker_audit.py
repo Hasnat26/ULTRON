@@ -30,6 +30,9 @@ HEAD_CHARS = 64
 # Defensive bounds on the shape of recorded args (a 64 KB args object can still hold many keys).
 MAX_KEYS = 32
 KEY_CAP = 64
+# Plan v1.3 (S3.1 c): redaction never scans more than this many characters of one string (64 KB of text,
+# counted in characters). Only the first STRING_CAP characters or the 64-character head are ever recorded.
+REDACT_MAX_CHARS = 64 * 1024
 
 
 def _sha256(value: str) -> str:
@@ -38,10 +41,11 @@ def _sha256(value: str) -> str:
 
 def cap_string(value: Any) -> Any:
     """Secret-like parts are redacted (S3); then strings up to STRING_CAP characters are kept and longer
-    ones become {len, sha256, head}. len and sha256 describe the original; head is taken after redaction."""
+    ones become {len, sha256, head}. len and sha256 describe the original; head is taken after redaction.
+    Redaction only sees the first REDACT_MAX_CHARS characters (S3.1 c)."""
     if not isinstance(value, str):
         return value
-    clean = redact_text(value)
+    clean = redact_text(value[:REDACT_MAX_CHARS])
     if len(value) > STRING_CAP:
         return {"len": len(value), "sha256": _sha256(value), "head": clean[:HEAD_CHARS]}
     return clean

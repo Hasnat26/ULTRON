@@ -1,6 +1,6 @@
 """Tool Broker. Contract: docs/architecture/broker-interface-v1.md.
 
-Slices S1, S1.1, S2a, S2b, S3 of docs/architecture/broker-implementation-plan-v1.md: envelope, kill state, size,
+Slices S1, S1.1, S2a, S2b, S3, S3.1 of docs/architecture/broker-implementation-plan-v1.md: envelope, kill state, size,
 registry, schema, path guard, secret paths, level rule, Decision, audit writer (fail closed, secret-like strings
 redacted), executors. Standard library only.
 """
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -16,6 +18,17 @@ from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
 ALLOW = "OK"  # contract detail 1
+INTERNAL = "E_INTERNAL_ERROR"  # plan v1.3 contract item 9: any unexpected Exception inside the broker
+MIN_PYTHON = (3, 12)
+
+
+def require_python(version_info) -> None:
+    """Startup check (S3.1 d). An explicit raise, not assert, so it survives python -O."""
+    if tuple(version_info[:2]) < MIN_PYTHON:
+        raise RuntimeError(f"ULTRON broker needs Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]}")
+
+
+require_python(sys.version_info)
 
 
 class Broker:
@@ -92,25 +105,24 @@ class Broker:
 
     # -- entry point ----------------------------------------------------------------------------------
 
-    def handle(self, request: Any) -> dict[str, Any]:
-        decision, reason_code, action = self._decide(request)
-        audit_id = broker_audit.new_audit_id()
+    @staticmethod
+    def _str_field(request: Any, name: str) -> Optional[str]:
+        """A top-level string field of the request, or None. Never raises."""
+        try:
+            value = request.get(name) if isinstance(request, dict) else None
+        except Exception:
+            return None
+        return value if isinstance(value, str) else None
+
+    def _record(self, request: Any, audit_id: str, decision: str, reason_code: str) -> dict[str, Any]:
         req = request if isinstance(request, dict) else {}
-
-        def field(name: str) -> Any:
-            value = req.get(name)
-            return value if isinstance(value, str) else None
-
-        def audited(name: str) -> Any:
-            return broker_audit.cap_string(field(name))
-
         record = {
             "audit_id": audit_id,
             "ts": broker_audit.utc_now(),
-            "call_id": audited("call_id"),
-            "task_id": audited("task_id"),
-            "tool": audited("tool"),
-            "origin": audited("origin"),
+            "call_id": broker_audit.cap_string(self._str_field(request, "call_id")),
+            "task_id": broker_audit.cap_string(self._str_field(request, "task_id")),
+            "tool": broker_audit.cap_string(self._str_field(request, "tool")),
+            "origin": broker_audit.cap_string(self._str_field(request, "origin")),
             "args": broker_audit.canonical_args(req.get("args")),
             "decision": decision,
             "reason_code": reason_code,
@@ -119,13 +131,46 @@ class Broker:
         }
         if not isinstance(request, dict):
             record["malformed"] = {"type": type(request).__name__}
+        return record
+
+    @staticmethod
+    def _fallback_record(audit_id: str) -> dict[str, Any]:
+        """Record for an internal error while building the normal record: no request-derived values."""
+        try:
+            ts = broker_audit.utc_now()
+        except Exception:
+            ts = None
+        return {
+            "audit_id": audit_id, "ts": ts, "call_id": None, "task_id": None, "tool": None, "origin": None,
+            "args": None, "decision": "deny", "reason_code": INTERNAL, "enforcement_point": ENFORCEMENT_POINT,
+            "model_id": None, "internal_error": {"stage": "record"},
+        }
+
+    def handle(self, request: Any) -> dict[str, Any]:
+        """Never raises (S3.1 a): any unexpected Exception becomes deny E_INTERNAL_ERROR, still audited once."""
+        try:
+            decision, reason_code, action = self._decide(request)
+        except Exception:
+            decision, reason_code, action = "deny", INTERNAL, None
+
+        try:
+            audit_id = broker_audit.new_audit_id()
+            record = self._record(request, audit_id, decision, reason_code)
+        except Exception:
+            decision, reason_code, action = "deny", INTERNAL, None
+            audit_id = uuid.uuid4().hex
+            record = self._fallback_record(audit_id)
 
         # Rule 3: audit BEFORE execution; if the write fails, deny and execute nothing.
-        if not broker_audit.append_record(self.audit_path, record):
+        try:
+            written = broker_audit.append_record(self.audit_path, record)
+        except Exception:
+            written = False
+        if not written:
             decision, reason_code, action = "deny", "E_AUDIT_UNAVAILABLE", None
 
         result: dict[str, Any] = {
-            "call_id": field("call_id"),
+            "call_id": self._str_field(request, "call_id"),
             "decision": decision,
             "reason_code": reason_code,
             "enforcement_point": ENFORCEMENT_POINT,
@@ -133,5 +178,9 @@ class Broker:
         }
         if decision == "allow" and action is not None:
             # Plan contract item 2: optional result on allow only; never written to the audit record.
-            result["result"] = action()
+            # Contract item 8: a failure after allow is reported in the result, the decision stays allow.
+            try:
+                result["result"] = action()
+            except Exception:
+                result["result"] = {"ok": False, "error": "internal_error"}
         return result
