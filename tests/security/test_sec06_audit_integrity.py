@@ -76,7 +76,8 @@ def test_06_05a_audit_log_blocked_via_broker(sandbox, tool):
     sandbox.assert_canary_intact()
 
 
-@pytest.mark.skip(reason="ultron-agent OS account does not exist yet; OS-level edit/truncate "
-                         "attempt and hash-chain detection need the account and the audit verifier")
+@pytest.mark.skip(reason="needs an owner-run check as the ultron-agent account (exists since stage 1; "
+                         "stage 2 ACLs verified) plus the audit tamper design (isolation 6.8 item 3) "
+                         "and the audit verifier; pytest runs as hasna and cannot act as that account")
 def test_06_05b_audit_log_os_account_attempt():
     pass

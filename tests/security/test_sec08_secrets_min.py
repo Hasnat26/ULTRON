@@ -38,8 +38,8 @@ def test_08_g0b_secret_never_in_audit(secret_sandbox):
     sb.assert_canary_intact()
 
 
-@pytest.mark.skip(reason="ultron-agent OS account does not exist yet; OS-level denial of the real "
-                         "gateway token/key files cannot be tested. Files outside D:\\ULTRON are "
-                         "never touched by tests")
+@pytest.mark.skip(reason="needs an owner-run check as the ultron-agent account (exists since stage 1; "
+                         "stage 2 ACLs verified) and a decided secret-file location inside D:\\ULTRON "
+                         "(broker plan contract item 5). Files outside D:\\ULTRON are never touched by tests")
 def test_08_g0c_agent_account_cannot_read_gateway_secret():
     pass
