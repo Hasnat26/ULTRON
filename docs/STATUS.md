@@ -1,4 +1,4 @@
-# ULTRON status and handoff (2026-12-09, 21:30)
+# ULTRON status and handoff (2026-12-09, after S5.1b)
 
 For a fresh session: read this file, then `CLAUDE.md`, `docs/charter.md` and the docs listed under "Where things are". Labels: FACT = seen in a file, transcript or test output; UNVERIFIED = not checked; ASSUMPTION = expected, not tested.
 
@@ -33,9 +33,9 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 - No stage 2 fixtures left (FACT, checked 2026-12-09 02:38); the 3a.7 copies of runs 031219 and 032730 were DELETED (6 files + folder each, transcripts).
 - **Stage 3a: verified on this machine** (verify run 032730: 3a.9 "3a PASSED", 13/0); rules from apply 030939 in place, LogBlocked on; stage 3b not started.
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
-- Broker (stdlib only, in-process, S1-S3.1 and S4.1 native audit append b0e756d): G0 **41 passed, 7 skipped** (15:40); suite now **259 passed, 7 skipped** on both interpreters after S5.1 (FACT 21:27). DL-046 (contract 7-10), DL-047/048 (skips, S4 decisions), DL-049 (S5 decisions 1-10 + corrections a-f).
+- Broker (stdlib only, in-process, S1-S3.1 and S4.1 native audit append b0e756d): G0 **41 passed, 7 skipped** (15:40); suite now **275 passed, 7 skipped** on both interpreters after S5.1b (FACT, `.venv` and `runtime\python-broker` with pytest via PYTHONPATH). DL-046 (contract 7-10), DL-047/048 (skips, S4 decisions), DL-049 (S5 decisions 1-10 + corrections a-f), DL-050 (response_replaced record, interface v1.3).
 - **S4 done** (FACT, `docs/security/test-results/2026-12-09_s4-interim.md`): probe NATIVE-APPEND-ONLY; ACLs applied (run 163236); s4-verify run 165713: 10-03 premise, 06-05b, audit-append-only, 08-G0c PASS, "Summary: 8 passed, 0 failed." (interactive logon only; batch UNVERIFIED). Broker cannot read its audit (b_read DENIED).
-- **G0 NOT passed.** Still needed: (a) S4 done; (b) S5 (design v1.1 approved, DL-049; **S5.1 done** edd5d0e: `src/ultron/broker_frames.py` framing + request loop over an abstract transport, 91 tests; **S5.0 spike written, NOT run**): broker process as ultron-broker (scheduled task + launch-model test), IPC with caller authentication and a decision on who sets `origin`, SEC-02/06/12 re-run through IPC, production audit_path = runtime\audit with daily rotation, runtime\secrets in `secret_paths`, nonce store in runtime\state, broker-side taint before G1; (c) owner decisions 10-03/10-07b (6.9), contract items 7-10 (`2026-12-09_2ddde5a_g0.md`).
+- **G0 NOT passed.** Still needed: (a) S4 done; (b) S5 (design v1.1 approved, DL-049; **S5.1 done** edd5d0e: `src/ultron/broker_frames.py` framing + request loop over an abstract transport, 91 tests; **S5.1b done** 59dfef5 (+ tests 21ac198, review-gap tests): oversize/unencodable response -> second linked `response_replaced` record (original length/sha256, no head), appended before the replacement is sent, append failure -> no frame + E_AUDIT_UNAVAILABLE, 16 tests, verifier PASS; **S5.0 spike written, NOT run**): broker process as ultron-broker (scheduled task + launch-model test), IPC with caller authentication and a decision on who sets `origin`, SEC-02/06/12 re-run through IPC, production audit_path = runtime\audit with daily rotation, runtime\secrets in `secret_paths`, nonce store in runtime\state, broker-side taint before G1; (c) owner decisions 10-03/10-07b (6.9), contract items 7-10 (`2026-12-09_2ddde5a_g0.md`).
 - Hours: `docs/hours-log.md` has entries without hours; the owner has not filled them in (FACT).
 
 ## Last verified results (transcripts in `logs\`, read with Read)
@@ -85,7 +85,7 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
    Then S5.2 (named-pipe transport). Owner also fills in hours in `docs/hours-log.md` (30 h checkpoint; charter).
 2. Stage 3b per `stage3-firewall-design.md` v2.1 (not started); open INFO: 3a DROP log had 0 of 2 lines for 1.1.1.1:443 (UNVERIFIED cause).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
-4. Broker S5 after the spike: S5.2 pipe transport, S5.3 production wiring, S5.4 taint, S5.5 IPC re-run, S5.6 task (design v1.1). Open (owner): oversize-response replacement gets no second audit record (design row; S5.1 follows "one record per frame"). Stage 2 (6.7): tasks `ULTRON\Broker`/`ULTRON\Engine`, `schtasks /run` test.
+4. Broker S5 after the spike: S5.2 pipe transport, S5.3 production wiring, S5.4 taint, S5.5 IPC re-run, S5.6 task (design v1.1). Oversize-response audit gap: CLOSED by DL-050 / S5.1b (open limits: `ref_audit_id` of a non-Broker response is arbitrary text capped at 512; an oversize body is encoded and hashed in memory, bounded by `fs.read` caps). Stage 2 (6.7): tasks `ULTRON\Broker`/`ULTRON\Engine`, `schtasks /run` test.
 
 ## Known limitation L1 and launch rules (isolation doc 6.12)
 - L1 (FACT): a file MOVED into `src` or `runtime\python-*` keeps its old ACL; the engine accounts cannot read it (fails closed).
@@ -109,10 +109,10 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
 
 ## Where things are
 - Rules and scope: `CLAUDE.md`, `docs/charter.md`. Security: `docs/security/phase-1-security-acceptance-v1.md` (release gates), `threat-model-v1.md`, `g0-test-cases-v1.md`.
-- Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md` (v1.2), `isolation-options-v1.md`, `broker-s4-os-checks-v1.md`, `broker-s5-design-v1.md` (v1.1).
+- Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md` (v1.3), `isolation-options-v1.md`, `broker-s4-os-checks-v1.md`, `broker-s5-design-v1.md` (v1.1).
 - Scripts: `scripts\` (table above). Tests: `tests/security/`. Transcripts: `logs\` (ignored). ACL backups and SID files: `backups\` (ignored).
 - Offline tests (committed, hashes in its README): `tests\scripts-offline\test17-*.ps1`, `test18-*.ps1` (stage 3a), `test19-s4-offline.ps1` (S4), `test20-s5-spike-offline.ps1` (S5.0). Throwaway (ignored): `.pytest_tmp\eap-test\test*.ps1`.
-- Decisions: `docs/decision-log.md` (DL-045 RTK, DL-046/047 contract and skips, DL-049 S5). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
+- Decisions: `docs/decision-log.md` (DL-045 RTK, DL-046/047 contract and skips, DL-049 S5, DL-050 response_replaced record). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
 
 ## How to resume
 1. `git status` (expect clean) and `git log --oneline -15` on `docs/ultron-foundation`.
