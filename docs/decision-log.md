@@ -65,3 +65,23 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
   hash-chain head are broker/verifier work for S4.1/S5. The fsync question raised with these decisions (S4.0) adds
   probe verdict APPEND-OK-FSYNC-DENIED, which needs a further owner decision if it occurs.
 - **Undo:** a new DL entry.
+
+## DL-049 (2026-12-09): S5 design decisions 1-10 approved as recommended, with corrections a-f
+- **Decision (owner, in chat 2026-12-09):** "the ten S5 decisions as recommended in broker-s5-design-v1.md section 6
+  (record them as DL-049 owner-approved, with my corrections below)". The ten: (1) launch model A (owner-started
+  `-Credential`) for G0, scheduled task in S5.6 before G3, never a service; (2) named pipe with explicit DACL and caller
+  SID check, mailbox only as fallback, loopback TCP excluded; (3) one request per connection; (4) add reason code
+  `E_CALLER_UNKNOWN` only, malformed frames use `E_SCHEMA_INVALID`/`E_ARGS_OVERSIZE` (interface contract change);
+  (5) `RESPONSE_MAX_BYTES` 8 MiB; (6) taint record-only at G0, enforcement with broker-minted task ids is the G1
+  condition; (7) `runtime\state` only when needed for taint persistence, before G1; (8) secret_paths = `runtime\secrets`,
+  `runtime\approvals`, `runtime\state`, `runtime\kill`; (9) "Deny log on locally" after S5.6; (10) the IPC case runner
+  runs as ultron-agent via the S4.0.2 stdin-file launch.
+- **Corrections (owner):** (a) pipe DACL grants the agent FILE_READ_DATA|FILE_WRITE_DATA|FILE_READ_ATTRIBUTES|SYNCHRONIZE,
+  not GENERIC_WRITE (which includes FILE_CREATE_PIPE_INSTANCE, ASSUMPTION for the spike); nMaxInstances = 1; (b) one pipe
+  handle for the broker's life (Disconnect/Connect, never CloseHandle between requests); (c) 8 MiB with the recorded
+  calculation; (d) the broker needs no rights on `logs\` (handles inherited from the elevated parent, FACT run 165713);
+  (e) effort estimate separated from owner hours, no owner hours recorded; (f) slice S5.0 spike before S5.2.
+- **Recorded in:** `docs/architecture/broker-s5-design-v1.md` v1.1; `broker-interface-v1.md` (reason code, with S5.1).
+- **Effect and limits:** design only, plus slice S5.1 (framing and request loop, no transport, no caller check). No
+  ACL, account or system change. The spike script is written but not run.
+- **Undo:** a new DL entry.

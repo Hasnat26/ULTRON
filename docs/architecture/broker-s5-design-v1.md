@@ -1,5 +1,8 @@
-# Broker S5: broker as a process, IPC, origin/taint, production wiring, design v1 (2026-12-09)
-Status: **DESIGN for owner review. No code, no script, nothing run.** G0 is NOT passed.
+# Broker S5: broker as a process, IPC, origin/taint, production wiring, design v1.1 (2026-12-09)
+Status: **v1.1: the ten decisions of section 6 are owner-approved as recommended (DL-049, 2026-12-09), with the owner's
+corrections a-f applied** (pipe DACL rights, one pipe handle for the broker's life, response-size calculation, `logs\`
+redirection fact, hours wording, slice S5.0 spike). Slice S5.1 (framing, request loop) implemented; nothing else run.
+G0 is NOT passed.
 Labels: FACT (seen in a file, transcript or tool output on 2026-12-09), ASSUMPTION, INFERENCE, UNVERIFIED, ESTIMATE.
 Inputs: broker interface v1.1 (`broker-interface-v1.md`), broker plan v1.4, S4 design and results
 (`broker-s4-os-checks-v1.md`, `docs/security/test-results/2026-12-09_s4-interim.md`), isolation doc 6.1/6.3/6.5/6.6/6.8/6.11,
@@ -44,10 +47,18 @@ today: default process DACL grants only the process user, SYSTEM and Administrat
 ## 2. Agent-to-broker IPC channel
 | Option | Caller identity | Fit with current ACLs | stdlib | Verdict |
 |---|---|---|---|---|
-| **Named pipe `\\.\pipe\ultron-broker` with explicit DACL** | (a) DACL allows only ultron-agent (connect RW) and ultron-broker/SYSTEM; (b) after the first read the broker calls `ImpersonateNamedPipeClient`, `OpenThreadToken`, `GetTokenInformation(TokenUser)`, `RevertToSelf` and compares the SID with ultron-agent's | no filesystem path: unaffected by the agent's D: deny | `multiprocessing.connection` AF_PIPE takes no security attributes (UNVERIFIED in detail; it creates its own pipes): **ctypes needed** for `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateNamedPipeW` (`FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, byte mode, 1 instance), `ConnectNamedPipe`, overlapped `ReadFile`/`WriteFile` + `WaitForSingleObject` + `CancelIoEx` for timeouts, the token calls, `DisconnectNamedPipe`, `CloseHandle`, `LocalFree` | **recommended** |
+| **Named pipe `\\.\pipe\ultron-broker` with explicit DACL** | (a) DACL allows only ultron-agent, with explicit minimal rights `FILE_READ_DATA \| FILE_WRITE_DATA \| FILE_READ_ATTRIBUTES \| SYNCHRONIZE` (0x00100083), and ultron-broker/SYSTEM; (b) after the first read the broker calls `ImpersonateNamedPipeClient`, `OpenThreadToken`, `GetTokenInformation(TokenUser)`, `RevertToSelf` and compares the SID with ultron-agent's | no filesystem path: unaffected by the agent's D: deny | `multiprocessing.connection` AF_PIPE takes no security attributes (UNVERIFIED in detail; it creates its own pipes): **ctypes needed** for `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateNamedPipeW` (`FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, byte mode, 1 instance), `ConnectNamedPipe`, overlapped `ReadFile`/`WriteFile` + `WaitForSingleObject` + `CancelIoEx` for timeouts, the token calls, `DisconnectNamedPipe`, `CloseHandle`, `LocalFree` | **recommended** |
 | File mailbox folder (request/response files) | folder ACL (agent create in `inbox`, broker read; broker write in `outbox`) | the agent has no writable folder on D: today; needs a new grant that beats the root deny (6.8 item 5); TOCTOU on files the agent controls; polling latency; files left behind | pure stdlib | possible fallback; more moving parts and a new agent write location |
 | AF_UNIX socket | socket file ACL | needs a socket file in a folder both can use (same new grant as the mailbox) | CPython support for AF_UNIX on Windows UNVERIFIED | not chosen (UNVERIFIED support, same folder problem) |
 | Loopback TCP `127.0.0.1` | token in the request only; any local process can connect | n/a | pure stdlib | **not a candidate** while the stage 3a loopback gap is open (any account's process reaches the port); would also make the broker a SEC-09 listener |
+**Pipe rights (v1.1, correction a):** the agent ACE is 0x00100083, **not** GENERIC_WRITE: for a pipe, GENERIC_WRITE maps
+to FILE_GENERIC_WRITE, which includes FILE_APPEND_DATA = FILE_CREATE_PIPE_INSTANCE (0x4), so it would let the agent
+create a second server instance (ASSUMPTION from the Win32 docs; spike S5.0 case K1 tests it). `nMaxInstances = 1`.
+The agent client must then open the pipe with exactly those rights (`CreateFileW(0x00100083)`); Python `open(..., "r+b")`
+asks for GENERIC_READ|GENERIC_WRITE and is expected to be refused (spike K2, INFO).
+**One pipe handle for the broker's life (v1.1, correction b):** after each request the broker calls `FlushFileBuffers`,
+`DisconnectNamedPipe` and `ConnectNamedPipe` again on the same handle; it never closes the handle between requests,
+because closing the last instance frees the name for a squatter.
 Squatting: the broker creates the pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`; if the name exists (someone created it first)
 startup fails closed. The engine checks the server with `GetNamedPipeServerProcessId` + the process's token user =
 ultron-broker before sending (ctypes on the engine side; ASSUMPTION that the agent may query a process of another
@@ -58,15 +69,19 @@ gives an identification-level token; reading TokenUser from it is expected to wo
 **Framing** (same for every transport): one request per connection. Request = 4-byte unsigned big-endian length N, then N
 bytes of UTF-8 JSON (the interface request object). Response = same framing, the interface response object plus, for
 allowed reads, `result`. Limits: `REQUEST_MAX_BYTES = ARGS_MAX_BYTES + 8 KiB` (envelope room; the broker's own size
-check still applies to `args`); `RESPONSE_MAX_BYTES = 8 MiB` (fs.read returns up to 1 MiB decoded text; JSON escaping can
-grow it, ASSUMPTION about the worst case, open decision 5). Timeouts: header within 5 s of connect, body within 10 s,
+check still applies to `args`); `RESPONSE_MAX_BYTES = 8 MiB`. Calculation (v1.1, correction c): fs.read returns at most 1 MiB of bytes, decoded as
+UTF-8 with replacement, so at most 1,048,576 characters. JSON escaping is worst for control characters: 6 bytes each
+(`\u00XX`), about 6 MiB; a 4-byte UTF-8 character becomes a 12-byte surrogate pair escape with `ensure_ascii` (3x);
+the envelope adds well under 1 KiB. 8 MiB covers the worst case with room to spare. Timeouts: header within 5 s of connect, body within 10 s,
 response write 10 s; tool execution is bounded by the tool limits (fs.read 1 MiB, fs.list size, fs.create ARGS_MAX_BYTES).
 **Malformed or oversized frames** (each gets exactly one audit record without request-derived text; only length and
 SHA-256 of what was read; audit failure -> close without a response):
 | Condition | Broker action |
 |---|---|
-| N = 0, N > REQUEST_MAX_BYTES, header incomplete or timed out | do not read the body; response `deny E_ARGS_OVERSIZE` (N too big) or no response (incomplete/timeout); disconnect |
-| body not UTF-8, not JSON, not an object, duplicate keys, trailing bytes | response `deny E_SCHEMA_INVALID` (call_id `""` if unknown); disconnect; `Broker.handle` is not called |
+| N > REQUEST_MAX_BYTES | do not read the body; response `deny E_ARGS_OVERSIZE`; disconnect |
+| N = 0 | response `deny E_SCHEMA_INVALID` (an empty body is not an object); disconnect |
+| header or body incomplete or timed out | no response; disconnect |
+| body not UTF-8, not JSON, not an object, duplicate keys, trailing bytes (whitespace included), NaN/Infinity, nesting too deep | response `deny E_SCHEMA_INVALID` (call_id `""` if unknown); disconnect; `Broker.handle` is not called |
 | caller SID is not ultron-agent | no response; disconnect; audit `E_CALLER_UNKNOWN` (new code, open decision 4) |
 | valid frame | `Broker.handle(request)` exactly as today (it never raises; internal errors -> `E_INTERNAL_ERROR`) |
 | response would exceed RESPONSE_MAX_BYTES | response `deny E_INTERNAL_ERROR` instead (fs.read is read-only, nothing to undo); audited |
@@ -101,9 +116,10 @@ only because nothing is enforced at G0).
 | Audit chain state | not in S5 (broker cannot read its audit, FACT); if a chain is added later its state lives in `runtime\state` | `runtime\state`: broker M, agent deny, hasna F (not created yet) | n/a in S5 | n/a |
 | Secret paths | `runtime\secrets`, `runtime\approvals`, `runtime\state`, `runtime\kill` (all outside the workspace already; defence in depth) | as now | each path given as an absolute path | denied `E_SECRET_PATH` (exists) |
 | Kill state | `runtime\kill\KILL` (file present = killed; absent inside an existing folder = running; parent missing or unreadable = killed, FACT S1.1) | `runtime\kill`: hasna F creates/deletes the file (kill script, stage 4); broker R (FACT) suffices for `os.stat` of the folder and `os.lstat` of the file; agent deny (FACT, inherited from `runtime`) so the agent cannot remove the file (closes the interface "open risk") | parent folder exists and is a directory | per call: `E_KILLED` (exists); startup while killed: start, deny everything |
-| Pipe | `\\.\pipe\ultron-broker`, SDDL `D:P(A;;GRGW;;;<agent SID>)(A;;GA;;;<broker SID>)(A;;GA;;;SY)` (no Everyone, no hasna) | n/a | created with FIRST_PIPE_INSTANCE | exit |
-Every startup failure: one line to stderr, which the launcher redirects to `logs\` (ASSUMPTION: the broker itself
-cannot write `logs\`; not checked), non-zero exit, no pipe. The engine treats "no pipe" or "no response" as deny.
+| Pipe | `\\.\pipe\ultron-broker`, SDDL `D:P(A;;0x00100083;;;<agent SID>)(A;;GA;;;<broker SID>)(A;;GA;;;SY)` (no Everyone, no hasna), `nMaxInstances` 1, one handle kept for the broker's life | n/a | created with FIRST_PIPE_INSTANCE | exit |
+Every startup failure: one line to stderr. The broker needs **no rights on `logs\`** (FACT, v1.1 correction d): in S4
+run 165713 the ULTRON accounts' stdout/stderr reached `logs\*.out`/`*.err` because the elevated parent opens the
+redirect files and the child inherits the handles, non-zero exit, no pipe. The engine treats "no pipe" or "no response" as deny.
 
 ## 5. Test plan
 Offline (as hasna, pytest, no account): framing codec (lengths 0, 1, max, max+1, truncated header/body, bad UTF-8, bad
@@ -138,7 +154,7 @@ agent's process, UNVERIFIED); (3) batch-logon behaviour differs from interactive
 blocks "Deny log on locally" until S5.6; (5) a single-threaded broker is a denial-of-service point for the engine (the
 engine can only hurt itself); (6) taint is record-only at G0, so RR-origin stays open until the section 3 condition
 holds; (7) the creating-handle rights of S4 residual 2 remain (the broker code asks for append only).
-**Open decisions for the owner (recommendation in brackets):**
+**Decisions (owner-approved as recommended, DL-049, 2026-12-09; corrections a-f in the text above):**
 1. Launch model for G0: A owner-started `-Credential`, B scheduled task, C service. [A now; B in S5.6 before G3; never C]
 2. IPC transport: named pipe with explicit DACL + caller SID check. [yes; mailbox only as fallback; TCP excluded]
 3. One request per connection vs a persistent session. [one per connection]
@@ -150,10 +166,19 @@ holds; (7) the creating-handle rights of S4 residual 2 remain (the broker code a
 8. secret_paths list of section 4. [as listed]
 9. "Deny log on locally" for both accounts (isolation 6.11). [after S5.6 proves the scheduled task]
 10. Who runs the IPC case runner. [ultron-agent via the S4.0.2 stdin-file launch]
-**Hours ESTIMATE (UNVERIFIED; broker plan v1.4 had 3-5 h for S5, this design is larger):** S5.1 1-1.5 h, S5.2 2-3 h,
-S5.3 1.5-2 h, S5.4 1 h, S5.5 1.5-2 h, S5.6 1-1.5 h: **8-11 h**. The hours log has no hours filled in (STATUS), so the
-charter's 60 h budget and 30 h checkpoint cannot be checked; that needs the owner first.
+**Effort ESTIMATE (UNVERIFIED; v1.1 correction e):** 8-11 h of build and review effort for S5 (S5.0 0.5-1 h, S5.1 1-1.5 h,
+S5.2 2-3 h, S5.3 1.5-2 h, S5.4 1 h, S5.5 1.5-2 h, S5.6 1-1.5 h; broker plan v1.4 had 3-5 h). This is Claude Code tool
+time plus review, not owner hours. **No owner hours are recorded** (`docs/hours-log.md` has entries without hours), so
+the charter's 60 h cap and 30 h checkpoint cannot be checked; no owner hours are estimated or invented here.
 **Slices, in order** (each test first, its own commit, owner go before each):
+- **S5.0** spike `scripts\s5-pipe-spike.ps1` (owner-run, elevated launcher, written 2026-12-09, NOT run), throw-away pipe
+  `\\.\pipe\ultron-spike-<stamp>`, server as ultron-broker, client as ultron-agent, nothing in `runtime\audit`,
+  `workspace` or `secrets`. Questions: K1 the agent cannot create a second instance (refused with 5 = DACL; 231 = instance
+  limit only, INFO); K2 agent client via Python `open(r"\\.\pipe\...", "r+b", buffering=0)` (INFO) vs K3 ctypes
+  `CreateFileW(0x00100083)` (must work); caller SID via `ImpersonateNamedPipeClient` + `OpenThreadToken` + `TokenUser`
+  works for ultron-broker without SeImpersonatePrivilege (identification level) and yields the agent SID; K4 a hasna
+  client is refused by the DACL; K5 `GetNamedPipeServerProcessId` + token read by the agent (expected denied -> fallback,
+  INFO); K6 `OpenProcess(PROCESS_TERMINATE)` on the server by the agent denied. Must answer before S5.2.
 - **S5.1** framing codec + request loop over an abstract transport; malformed-frame table; response cap (pure stdlib, offline).
 - **S5.2** named-pipe transport via ctypes (DACL from SDDL, FIRST_PIPE_INSTANCE, REJECT_REMOTE_CLIENTS, caller SID,
   overlapped timeouts); offline tests with a hasna test instance.
@@ -166,10 +191,10 @@ G0 can be signed off after S5.5 PASS plus the owner decisions on 10-03/10-07b an
 
 ## 7. UNVERIFIED (in this design)
 1. That `multiprocessing.connection` cannot set a pipe DACL (reason ctypes is chosen); exact CPython internals not read.
+1a. That GENERIC_WRITE on a pipe includes FILE_CREATE_PIPE_INSTANCE, and that 0x00100083 is enough for a client (spike K1, K3).
 2. Identification-level token query without SeImpersonatePrivilege; agent-side query of the broker's process token.
 3. That `Start-Process -Credential` uses an interactive logon type and would be blocked by "Deny log on locally".
 4. That the broker process ends with the owner's session under model A.
 5. Batch logon right, task security descriptor, behaviour of every S4 result under batch logon.
 6. That ultron-agent cannot terminate a process of ultron-broker (default process DACL).
-7. Worst-case JSON growth of a 1 MiB fs.read result (RESPONSE_MAX_BYTES).
-8. Python `open()` on a `\\.\pipe\` path for a simple client.
+7. Python `open()` on a `\\.\pipe\` path with the minimal DACL (spike K2; expected refused).
