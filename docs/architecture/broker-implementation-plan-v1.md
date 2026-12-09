@@ -1,4 +1,5 @@
-# Broker implementation plan v1.3 (draft, 2026-12-09)
+# Broker implementation plan v1.4 (draft, 2026-12-09)
+v1.4 (2026-12-09, S4 probe): slice S4.1 native append in `broker_audit.append_record` after the owner-run probe `logs\s4-probe-20261209-162635` printed `PROBE VERDICT: NATIVE-APPEND-ONLY` (S4 design 3.2 outcome B).
 v1.3 (2026-12-09, S3 review): internal-error containment (`E_INTERNAL_ERROR`, contract item 9), redaction input bound (64 K characters), Python >= 3.12 startup check, level-rule finding (contract item 10); slice S3.1.
 v1.2 (2026-12-09, S1 review): audit string cap and kill-state parent rule (slice S1.1, section 2 steps 2 and audit record).
 v1.1 (2026-12-09, owner review): audit record without result summary (contract item 7); RR-origin recorded; check/use race classed as residual risk; hours-used sentence corrected.
@@ -43,6 +44,7 @@ Each slice: failing tests already exist (G0) or are written first; the slice end
 | S-close G0 evidence | all 41 green; 7 skips remain with owner status | results file under `docs/security/` (format per acceptance spec), STATUS.md | G0 gate record | 0.5-1 h |
 | **Sum to all 41 green** | 8 + 22 + 8 + 3 = **41** | | | **6-9.75 h** |
 | S4 OS-level G0 skips (after S-close) | 06-05b, 08-G0c (currently skipped) | new owner-run script in `scripts\` (runs as the ULTRON accounts, transcript), tests or checks for audit ACL and a synthetic secret file inside `D:\ULTRON` | SEC-06, SEC-08 | 2-3 h (UNVERIFIED: needs open items 4-5) |
+| S4.1 native audit append (v1.4) | 18 new tests in `tests/security/test_s41_native_append.py` (owner-approved new file): append at end, sequential appends, new file in existing folder, UTF-8, missing folder (not created), directory path, NUL in path, 20 KB line, handle closed (rename + delete), unserialisable record, never Python `open()`, `CreateFileW` access `FILE_APPEND_DATA|SYNCHRONIZE` / share read+write / `OPEN_ALWAYS`, invalid or NULL handle without fallback, write/short-write/flush failure closes the handle, pointer-sized prototypes | `src/ultron/broker_audit.py` (ctypes, stdlib), new test file | SEC-06 | done 2026-12-09 (168 passed, 7 skipped on both `.venv` and `runtime\python-broker\python.exe`, Python 3.14.10). Daily rotation (`audit-YYYY-MM-DD.jsonl`, DL-048) still open for S5 |
 | S5 broker as a process (`ultron-broker`) with an IPC endpoint | none of G0; needed before Phase 3 agent loop | new `src/ultron/broker_service.py`, launch task `ULTRON\Broker` (6.5) | SEC-02/06/12 re-run through IPC, SEC-09 if it listens | 3-5 h (UNVERIFIED: design not written) |
 
 Total ESTIMATE: **6-10 h** to turn the 41 G0 failures green (S0-S-close); **11-18 h** including S4 and S5.

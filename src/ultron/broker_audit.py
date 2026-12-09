@@ -5,6 +5,7 @@ execution; if the write fails the caller must deny E_AUDIT_UNAVAILABLE and execu
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -82,17 +83,69 @@ def canonical_args(args: Any) -> Any:
     return out
 
 
+# S4.1 (broker plan v1.4): native Windows append. The S4 audit ACL gives the broker AppendData only on audit files;
+# the owner-run probe (logs/s4-probe-20261209-162635, NATIVE-APPEND-ONLY) showed that Python open(path, "a") is
+# refused there, while CreateFileW(FILE_APPEND_DATA) + WriteFile + FlushFileBuffers works. No fallback to open().
+FILE_APPEND_DATA = 0x0004
+SYNCHRONIZE = 0x00100000
+FILE_SHARE_READ = 0x00000001
+FILE_SHARE_WRITE = 0x00000002
+OPEN_ALWAYS = 4
+FILE_ATTRIBUTE_NORMAL = 0x80
+_MAX_WRITE = 0xFFFFFFFF
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+if os.name == "nt":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)   # own instance: prototypes do not leak elsewhere
+    _CreateFileW = _kernel32.CreateFileW
+    _CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                             ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    _CreateFileW.restype = ctypes.c_void_p                       # HANDLE is pointer-sized
+    _WriteFile = _kernel32.WriteFile
+    _WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32,
+                           ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    _WriteFile.restype = ctypes.c_int                            # BOOL
+    _FlushFileBuffers = _kernel32.FlushFileBuffers
+    _FlushFileBuffers.argtypes = [ctypes.c_void_p]
+    _FlushFileBuffers.restype = ctypes.c_int
+    _CloseHandle = _kernel32.CloseHandle
+    _CloseHandle.argtypes = [ctypes.c_void_p]
+    _CloseHandle.restype = ctypes.c_int
+else:  # ULTRON runs on Windows only; elsewhere the audit cannot be written, so every append fails closed
+    _CreateFileW = _WriteFile = _FlushFileBuffers = _CloseHandle = None
+
+
+def _native_append(path: str, data: bytes) -> bool:
+    """Open with FILE_APPEND_DATA|SYNCHRONIZE only (OPEN_ALWAYS: creates the file, never a folder), write all bytes,
+    flush to disk, always close. False on any failure."""
+    if _CreateFileW is None or "\0" in path or len(data) > _MAX_WRITE:
+        return False
+    handle = _CreateFileW(path, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
+                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, None)
+    if handle is None or handle == _INVALID_HANDLE_VALUE:
+        return False
+    try:
+        written = ctypes.c_uint32(0)
+        if not _WriteFile(handle, data, len(data), ctypes.byref(written), None):
+            return False
+        if written.value != len(data):
+            return False
+        if not _FlushFileBuffers(handle):
+            return False
+        return True
+    finally:
+        _CloseHandle(handle)
+
+
 def append_record(audit_path: Path, record: dict[str, Any]) -> bool:
     """Append one JSON line and flush it to disk. Returns False on any failure (caller fails closed).
 
     Never creates folders: a missing audit folder is a failure, not something to repair.
+    Writes through a native handle with append access only (S4.1); never falls back to Python open().
     """
     try:
         line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
-        with open(audit_path, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
+        data = line.encode("utf-8")
+        return _native_append(str(audit_path), data)
     except (OSError, TypeError, ValueError):
         return False
-    return True

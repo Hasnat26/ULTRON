@@ -8,6 +8,7 @@ isolation doc 6.4/6.8, `scripts\stage2-verify.ps1` (launch method), DL-046, DL-0
 > NORESULT) was a **script defect, not a machine result**: Python-level refusals carry errno 13 and no Win32 code,
 > and the old `Test-DeniedResult` accepted only `winerror=5`. Fixed in S4.0.1 (section 3.1); that run's lines are kept
 > as a test fixture in test19. Its transcript and probe folder are left untouched.
+Probe run 2 (2026-12-09 16:26, `logs\s4-probe-20261209-162635`, script 013672BA): `PROBE VERDICT: NATIVE-APPEND-ONLY` (FACT); S4.1 done (broker plan v1.4).
 Revision S4.0.1 (2026-12-09 16:26): C-runtime refusals reported as `errno=<n>`, accepted only with a native back-up case.
 Revision S4.0 (2026-12-09 16:12): fsync / FlushFileBuffers cases and verdict APPEND-OK-FSYNC-DENIED; s4-acls checks
 the probe transcript; owner decisions DL-048 recorded (sections 3.2, 3.4, 4, 10).
@@ -182,7 +183,8 @@ the fixture). `s4-verify.ps1 -PrivOnly` is read-only apart from its logs. Hashes
 7. Verify (elevated): `s4-verify.ps1 -EffectTests -AppendMethod <python for A | native for B>`; YES, both passwords;
    optional second YES deletes this run's fixtures.
 8. Claude reads the transcripts and records results (STATUS, G0 results file). Outcome B: slice S4.1 (native append +
-   FlushFileBuffers in `broker_audit`, test first) before S5 points the broker at `runtime\audit`. Rotation
+   FlushFileBuffers in `broker_audit`, test first) before S5 points the broker at `runtime\audit`: **done 2026-12-09**
+   (`tests/security/test_s41_native_append.py`, 18 tests; suite 168 passed, 7 skipped on both interpreters). Rotation
    (`audit-YYYY-MM-DD.jsonl`, UTC) also lands in S4.1/S5.
 Rollback any time after step 6: `s4-rollback.ps1 -Stamp <stamp of step 6>`.
 
