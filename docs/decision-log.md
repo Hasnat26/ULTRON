@@ -50,3 +50,18 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Effect and limits:** these two cases are not exercised at G0. Reopen 10-03 if either account ever gets the
   symlink privilege (or Developer Mode is turned on); reopen 10-07b if WSL is installed.
 - **Undo:** a new DL entry; restore the tests' skip conditions.
+
+## DL-048 (2026-12-09): S4 open questions decided (nonce store, secrets, C/D fallback, 10-03 wording, rotation)
+- **Decision (owner, in chat 2026-12-09), verbatim:** "(1) nonce store moves to runtime\state (broker Modify) before
+  G2, record in the isolation doc, no ACL change now; (2) runtime\secrets = G0 canary and non-credential config only,
+  real API keys go to Credential Manager at G4; (3) for probe verdicts C/D accept "detected, not blocked" at G0, with
+  the chain head anchored in an owner-only file the broker cannot write; (4) 10-03 is not run as ultron-broker, only
+  reword the skip reason to say the pytest skip fires because the runner (hasna, unelevated) lacks the privilege, and
+  the premise for the ULTRON accounts is proven by s4-verify P-agent/P-broker; (5) audit rotation per UTC day, file
+  name audit-YYYY-MM-DD.jsonl, owner archives and deletes monthly, broker code change goes into S4.1/S5, not now."
+- **Recorded in:** isolation doc 6.3 (nonce store row); `docs/architecture/broker-s4-os-checks-v1.md` sections 3.2,
+  3.4, 4, 10; 10-03 skip text in `tests/security/test_sec10_path_escape.py` and `docs/security/g0-test-cases-v1.md`.
+- **Effect and limits:** no ACL change, no code change now. `runtime\state` does not exist yet. Rotation and the
+  hash-chain head are broker/verifier work for S4.1/S5. The fsync question raised with these decisions (S4.0) adds
+  probe verdict APPEND-OK-FSYNC-DENIED, which needs a further owner decision if it occurs.
+- **Undo:** a new DL entry.

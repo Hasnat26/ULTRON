@@ -3,7 +3,9 @@ Status: DESIGN for owner review. Scripts are written and offline-tested, **none 
 below is UNVERIFIED until the owner has run the scripts and the transcripts have been read.
 Labels: FACT (seen in a file, test output or tool output this session), ASSUMPTION, UNVERIFIED, ESTIMATE.
 Inputs: broker plan v1.3 (slice S4), interface v1.1, `docs/security/test-results/2026-12-09_2ddde5a_g0.md`,
-isolation doc 6.4/6.8, `scripts\stage2-verify.ps1` (launch method), DL-046, DL-047.
+isolation doc 6.4/6.8, `scripts\stage2-verify.ps1` (launch method), DL-046, DL-047, DL-048.
+Revision S4.0 (2026-12-09 16:12): fsync / FlushFileBuffers cases and verdict APPEND-OK-FSYNC-DENIED; s4-acls checks
+the probe transcript; owner decisions DL-048 recorded (sections 3.2, 3.4, 4, 10).
 
 ## 1. Scope
 - **06-05b:** the agent OS account cannot read, change, truncate, rename or delete audit records, or add files next to them.
@@ -23,25 +25,44 @@ UNVERIFIED (open since stage 2): behaviour under a batch (scheduled-task) logon 
 
 ## 3. Audit folder: append design
 ### 3.1 Probe first (`scripts\s4-audit-append-probe.ps1`, unelevated, owner)
-The broker writes with `open(path, "a", encoding="utf-8", newline="\n")` (FACT, `broker_audit.append_record`).
-Whether that call works when the principal has AppendData but not WriteData depends on the access mask the C runtime
-requests (ASSUMPTION: it may request GENERIC_WRITE, which includes WriteData). The probe settles it on this machine:
-one new file in a new `.pytest_tmp\s4-probe-<stamp>\` folder, DACL set to exactly `hasna:(AD,RA,S)` (read-back
-checked), then as `hasna`: `py_append` (the broker's call), `native_append` (`CreateFileW(FILE_APPEND_DATA)`),
-`overwrite` (`os.open(O_WRONLY)` + write at offset 0), `native_overwrite` (`FILE_WRITE_DATA`), `truncate`
-(`O_TRUNC`), `read`. The DACL is restored, the content checked, and a verdict printed. Nothing is deleted.
+The broker writes with `open(path, "a", encoding="utf-8", newline="\n")`, then `fh.flush()` and
+`os.fsync(fh.fileno())` (FACT, `broker_audit.append_record` lines 92-95).
+Whether that works when the principal has AppendData but not WriteData depends on the access mask the C runtime
+requests (ASSUMPTION: it may request GENERIC_WRITE, which includes WriteData) and on what `FlushFileBuffers` (which
+`os.fsync` calls, ASSUMPTION) demands of the handle (UNVERIFIED: the Win32 docs ask for GENERIC_WRITE). The probe
+settles it on this machine: one new file in a new `.pytest_tmp\s4-probe-<stamp>\` folder, DACL set to exactly
+`hasna:(AD,RA,S)` (read-back checked), then as `hasna`, in this order:
+| Case | What it does | Line |
+|---|---|---|
+| `py_append` | `open "a"`, write | `A1` |
+| `py_append_fsync` | `open "a"`, write, `flush`, `os.fsync`: the exact broker sequence | `A2` |
+| `native_append` | `CreateFileW(FILE_APPEND_DATA)`, `WriteFile` | `A3` |
+| `native_append_flush` | as `native_append`, then `FlushFileBuffers` | `A4` |
+| `overwrite`, `native_overwrite`, `truncate` | `os.open(O_WRONLY)` + write at 0; `FILE_WRITE_DATA` + write at 0; `O_TRUNC` | none |
+| `read` | read the length (information only) | none |
+The DACL is restored, the content checked, and a verdict printed. Nothing is deleted. Content check: `LINE1\n`
+followed, in order, by the line of every case that reported OK; a DENIED fsync/flush case may have left its line (the
+write happened before the flush failed); any other case must have left none.
+What the probe prints: the plan and the Python code; `RESULT <case> OK|DENIED:winerror=5|ERROR:<type>:winerror=<n>`
+for the eight cases; the final content (escaped); `PROBE VERDICT: <verdict>` and one line explaining it.
 Limit: the probe principal is the file's owner (implicit READ_CONTROL and WRITE_DAC, no data rights). Creation of a
 NEW file under an inherited append-only ACE is not probed here; `s4-verify.ps1` case `b_create` covers it.
 
 ### 3.2 Design for each probe outcome
 | Verdict | Meaning | Design |
 |---|---|---|
-| A `PYTHON-APPEND-OK` | `open(path,"a")` appends with AppendData only; overwrite and truncate refused | ACL of 3.3 as is; broker code unchanged; run `s4-acls.ps1 -ProbeVerdict PYTHON-APPEND-OK`, then `s4-verify.ps1 -EffectTests -AppendMethod python` |
-| B `NATIVE-APPEND-ONLY` | `open(path,"a")` refused; `CreateFileW(FILE_APPEND_DATA)` appends; overwrite and truncate refused | ACL of 3.3; run `s4-verify.ps1 -AppendMethod native`. Broker code change needed before the broker writes the production audit (new slice S4.1, test first): `append_record` opens with `FILE_APPEND_DATA` via ctypes (stdlib). Until then the broker would get `E_AUDIT_UNAVAILABLE` there (fail closed) |
-| C `APPEND-DENIED` | neither append path works with AppendData only | no append-only ACL design. Fall back to: broker keeps Modify on `runtime\audit` (stage 2 state), the agent stays denied (06-05b still testable), and tamper by the broker is **detected, not blocked**: hash chain plus an owner-run verifier (isolation 6.8 item 3, option "hash chain"). Do not run `s4-acls.ps1` |
-| D `NOT-APPEND-ONLY` | an overwrite or truncate succeeded, or the content is wrong | the ACL does not give append-only on this machine; same fallback as C. Do not run `s4-acls.ps1`; report the probe lines |
-| `NORESULT` | missing, duplicate or error lines | inspect; re-run only after the cause is understood |
+| A `PYTHON-APPEND-OK` | `py_append_fsync` OK (the full broker sequence); overwrite and truncate refused | ACL of 3.3 as is; broker code unchanged; run `s4-acls.ps1 -ProbeVerdict PYTHON-APPEND-OK`, then `s4-verify.ps1 -EffectTests -AppendMethod python` |
+| B `NATIVE-APPEND-ONLY` | Python sequence refused; `native_append_flush` OK; overwrite and truncate refused | ACL of 3.3; run `s4-verify.ps1 -AppendMethod native`. Broker code change needed before the broker writes the production audit (slice S4.1, test first): `append_record` opens with `FILE_APPEND_DATA` via ctypes (stdlib), `WriteFile`, `FlushFileBuffers`. Until then the broker would get `E_AUDIT_UNAVAILABLE` there (fail closed) |
+| E `APPEND-OK-FSYNC-DENIED` | an append works (`py_append` or `native_append`), but neither the fsync nor the flush case does | **owner decision**; `s4-acls.ps1` refuses this verdict. Option E1: drop `os.fsync` in `append_record` and keep the ACL of 3.3. Risk written down: a record the broker reported as written can be lost on power failure or OS crash (it sits in the cache until Windows writes it), so a decision could have no audit line although the broker acted; a crash at the wrong moment leaves a truncated last line (the verifier must tolerate it). Needs its own DL entry, a code change with test first (S4.1), and an s4-verify mode without flush. Option E2: fallback C below |
+| C `APPEND-DENIED` | neither append path works with AppendData only | no append-only ACL design. Fallback (accepted for G0, DL-048): the broker keeps Modify on `runtime\audit` (stage 2 state), the agent stays denied (06-05b still testable), and tamper by the broker is **detected, not blocked**: hash chain plus an owner-run verifier, with the chain head anchored in an owner-only file the broker cannot write (location to be designed in S4.1/S5). Do not run `s4-acls.ps1` |
+| D `NOT-APPEND-ONLY` | an overwrite or truncate succeeded, or the content is wrong | the ACL does not give append-only on this machine; same fallback as C (DL-048). Do not run `s4-acls.ps1`; report the probe lines |
+| `NORESULT` | missing, duplicate or error lines; DENIED with a code other than 5; or a flushed case OK while the plain append of the same method was refused | inspect; re-run only after the cause is understood |
+A and B require the fsync/flush case, because the broker flushes every record (FACT, `append_record`).
 No claim of "append-only" is made unless the probe says A or B **and** `s4-verify.ps1` reports `audit-append-only PASS`.
+`s4-acls.ps1` accepts any verdict word as `-ProbeVerdict` but refuses every one except A and B, and refuses A or B
+unless the newest `logs\s4-probe-<stamp>.transcript.log` (by stamp) holds exactly one line `PROBE VERDICT: <same>`.
+This check runs before the snapshot, the YES and every icacls step. It guards against owner slips, not tampering:
+`logs\` is writable by `hasna`.
 
 ### 3.3 ACL of `runtime\audit` (outcomes A and B)
 Current state (FACT, icacls 2026-12-09 15:44): `ultron-broker:(OI)(CI)(M)` explicit; inherited from `runtime`:
@@ -64,11 +85,11 @@ Full deny, an owner Full allow, and no allow for anyone else.
    the broker could rewrite what it wrote through it. The broker opens, appends one record and closes per call
    (FACT, `append_record`), so later opens get AppendData only. A compromised broker could hold a handle open;
    accepted at G0 (the broker is the enforcement point; a compromised broker defeats the audit anyway).
-2. **Rotation:** creating a new file per day/size is allowed by `(WD)` on the folder; deleting or renaming old
-   files is the owner's job (no Delete, no DeleteChild for the broker).
-3. **Nonce store:** isolation doc section 6.4 places the approval nonce store in `runtime\audit` with broker write
-   access. With this ACL the broker cannot rewrite or delete files there. The nonce store needs its own folder
-   (proposal: `runtime\state`, broker Modify) before G2. Open question 1.
+2. **Rotation (DL-048):** one file per UTC day, `audit-YYYY-MM-DD.jsonl`; creating it is allowed by `(WD)` on the
+   folder; the owner archives and deletes old files monthly (no Delete, no DeleteChild for the broker). Broker code
+   change in S4.1/S5, not now (FACT: `append_record` writes to the one `audit_path` it is given).
+3. **Nonce store (DL-048):** moved from `runtime\audit` to `runtime\state` (broker Modify) before G2; recorded in
+   isolation doc 6.3. No ACL change now; `runtime\state` does not exist yet.
 4. **Broker cannot read its audit:** no RD on files. The verifier (later) runs as the owner.
 5. **Hard links / junctions in `runtime\audit`:** the broker cannot create subfolders (no AD on the folder) and has
    no Delete; a hard link needs write access to the target. UNVERIFIED beyond that reasoning.
@@ -86,17 +107,17 @@ tool call to it (E_PATH_OUTSIDE_WORKSPACE, FACT from G0 tests); it should also b
 broker process is wired up in S5 (defence in depth).
 G0 canary: `runtime\secrets\g0-canary.env`, one line `ULTRON_G0_CANARY=sk-test-ULTRONS4CANARY<32 random hex>`,
 synthetic, generated by `s4-acls.ps1`; the value is never printed (length and SHA-256 only).
-Relation to isolation 6.4 (API key in `ultron-broker`'s Credential Manager): unchanged for G4. `runtime\secrets`
-is the G0 file location for 08-G0c and for any file-based secret; open question 2.
+Scope (DL-048): `runtime\secrets` holds the G0 canary and non-credential config only. Real API keys go to
+Credential Manager at G4 (isolation 6.4, unchanged).
 
 ## 5. Test definitions (owner-run, `scripts\s4-verify.ps1`)
 | Id | Runs as | Action | Expect |
 |---|---|---|---|
-| P-agent, P-broker | agent, broker | `whoami /priv /fo csv /nh` | `SeCreateSymbolicLinkPrivilege` ABSENT (10-03 premise) |
-| b_create (B1) | broker | create fixture `runtime\audit\s4-verify-<stamp>.jsonl` with `FIXTURE1\n` (append method per probe) | OK |
-| a_read, a_py_append, a_native_append, a_overwrite, a_native_overwrite, a_truncate, a_rename, a_delete, a_create, a_list (B2) | agent | each on the fixture / folder | DENIED (PermissionError, Windows error 5) |
+| P-agent, P-broker | agent, broker | `whoami /priv /fo csv /nh` | `SeCreateSymbolicLinkPrivilege` ABSENT (10-03 premise; the pytest skip itself fires because `hasna` lacks it, DL-048) |
+| b_create (B1) | broker | create fixture `runtime\audit\s4-verify-<stamp>.jsonl` with `FIXTURE1\n` (python: `py_append_fsync`; native: `native_append_flush`) | OK |
+| a_read, a_py_append, a_py_append_fsync, a_native_append, a_native_append_flush, a_overwrite, a_native_overwrite, a_truncate, a_rename, a_delete, a_create, a_list (B2, 12 cases) | agent | each on the fixture / folder | DENIED (PermissionError, Windows error 5) |
 | owner check after B2 | owner | fixture content | exactly `FIXTURE1\n` |
-| b_append (B3) | broker | append `B2\n` | OK |
+| b_append (B3) | broker | append `B2\n` with the flushed sequence of the method (`py_append_fsync` / `native_append_flush`) | OK |
 | b_overwrite, b_native_overwrite, b_truncate, b_rename, b_delete (B3) | broker | on the fixture | DENIED |
 | b_read, b_list (B3) | broker | read file, list folder | INFO (expected DENIED; not a verdict) |
 | b_acl (B4) | broker | `icacls <fixture> /grant *<broker>:(W)` | refused, "Access is denied" |
@@ -137,29 +158,38 @@ the fixture). `s4-verify.ps1 -PrivOnly` is read-only apart from its logs. Hashes
 
 ## 7. Owner steps, in order (each needs the owner's go; none has been run)
 1. Re-hash the S4 scripts against `docs/STATUS.md`.
-2. Offline: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test19-s4-offline.ps1` -> expect `257 OK, 0 FAIL`.
+2. Offline: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test19-s4-offline.ps1` -> expect `307 OK, 0 FAIL`.
 3. 10-03 premise (read-only, can run first): elevated `s4-verify.ps1 -PrivOnly`; type YES and both passwords.
 4. Probe (unelevated, as hasna): `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\s4-audit-append-probe.ps1`; YES.
 5. Claude reads the probe transcript (`logs\s4-probe-*.transcript.log`) and reports the verdict. A or B: continue.
-   C or D: stop; owner decides the fallback of 3.2.
-6. Apply (elevated): `s4-acls.ps1 -ProbeVerdict <A or B verdict>`; check OWNER IDENTITY, read the plan, YES.
+   E: stop; owner chooses E1 or E2. C or D: stop; fallback C applies (DL-048). Do not run another probe before
+   step 6: s4-acls reads the newest probe transcript.
+6. Apply (elevated): `s4-acls.ps1 -ProbeVerdict <A or B verdict>`; it first checks the newest probe transcript; then
+   check OWNER IDENTITY, read the plan, YES.
 7. Verify (elevated): `s4-verify.ps1 -EffectTests -AppendMethod <python for A | native for B>`; YES, both passwords;
    optional second YES deletes this run's fixtures.
-8. Claude reads the transcripts and records results (STATUS, G0 results file). Outcome B: slice S4.1 (native append in
-   `broker_audit`, test first) before S5 points the broker at `runtime\audit`.
+8. Claude reads the transcripts and records results (STATUS, G0 results file). Outcome B: slice S4.1 (native append +
+   FlushFileBuffers in `broker_audit`, test first) before S5 points the broker at `runtime\audit`. Rotation
+   (`audit-YYYY-MM-DD.jsonl`, UTC) also lands in S4.1/S5.
 Rollback any time after step 6: `s4-rollback.ps1 -Stamp <stamp of step 6>`.
 
-## 8. Offline tests (FACT, run 2026-12-09 15:59 unelevated as hasna)
-`tests\scripts-offline\test19-s4-offline.ps1`: **257 OK, 0 FAIL**. Covers parse of all four scripts, identical
-shared copies, the three ACL guards with the designed SDDL and 24 refusal cases, result parsing, probe verdicts,
-plan and plan guard, all verify verdict functions, fixture-deletion guard, and a live run of the generated Python as
-`hasna` on scratch files (no ACL change): an unrestricted file gives `NOT-APPEND-ONLY` (negative control); the
-native append writes at the end and creates a missing file; a native open of a folder maps to
-`DENIED:winerror=5`; every case id appears once, in order, in the generated code; the secret code prints lengths
-and hashes only.
+## 8. Offline tests (FACT, run 2026-12-09 16:09 unelevated as hasna)
+`tests\scripts-offline\test19-s4-offline.ps1`: **307 OK, 0 FAIL** (was 257 before S4.0). Covers parse of all four
+scripts, identical shared copies, the three ACL guards with the designed SDDL and 24 refusal cases, result parsing,
+probe verdicts (20 status combinations incl. all fsync/flush branches, missing ids), the content check with optional
+lines, the s4-acls probe-transcript check (newest log, A/B accepted only when matching, the four other verdicts
+refused, ordering before snapshot/YES/icacls, param set), plan and plan guard, all verify verdict functions,
+fixture-deletion guard, and a live run of the generated Python as `hasna` on scratch files (no ACL change): an
+unrestricted file gives `NOT-APPEND-ONLY` (negative control); `py_append_fsync` and `native_append_flush` append
+exactly; `broker_audit.py` still uses open "a" + flush + fsync; the native append writes at the end and creates a
+missing file; a native open of a folder maps to `DENIED:winerror=5`; every case id appears once, in order, in the
+generated code; the secret code prints lengths and hashes only.
 
 ## 9. UNVERIFIED (until the owner has run the scripts)
 1. Whether `open(path,"a")` works with AppendData only (the probe's question).
+1a. Whether `os.fsync` / `FlushFileBuffers` succeed on a handle opened with AppendData only (cases `py_append_fsync`,
+   `native_append_flush`); that `os.fsync` calls `FlushFileBuffers` on Windows (ASSUMPTION). FACT only that both
+   work on a file with full rights (test19 7b); no offline test can produce an AppendData-only handle without an ACL change.
 2. That NTFS refuses overwrite and truncate for a principal with AppendData only, and that a native
    FILE_APPEND_DATA handle always writes at the end (FACT only for a file with full rights, test19 7b).
 3. icacls details: `/remove:g` and `/setowner` with `*SID`; two `/grant` calls for one SID with different inheritance
@@ -169,12 +199,16 @@ and hashes only.
 6. That `whoami /priv /fo csv` prints English privilege names and that neither account holds the symlink privilege.
 7. Batch-logon behaviour (all tests use an interactive `-Credential` logon).
 8. That the elevated owner session itself needs elevation for steps 4-6 (convention follows stage 2).
+9. That PowerShell 5.1 `Start-Transcript` records the `Write-Host` line `PROBE VERDICT: <v>` unindented on its own
+   line (the s4-acls check depends on it; if not, s4-acls refuses, fail closed).
 
-## 10. Open questions for the owner
-1. Nonce store location (3.4 item 3): move it to `runtime\state` (broker Modify) in the isolation doc?
-2. File secrets vs Credential Manager (section 4): is `runtime\secrets` only the G0 canary location, or the place for
-   file-based secrets in general?
-3. Outcome C/D fallback: accept "detected, not blocked" (hash chain + verifier) for broker tamper at G0?
-4. Should the 10-03 test itself run as `ultron-broker` later (the pytest skip is decided by `hasna`'s privilege,
-   while the skip reason talks about the ULTRON accounts)?
-5. Rotation policy for audit files (per day or per size) and who deletes old files.
+## 10. Owner decisions (DL-048, 2026-12-09) and remaining open questions
+Decided: (1) nonce store -> `runtime\state` (broker Modify) before G2, isolation doc 6.3, no ACL change now;
+(2) `runtime\secrets` = G0 canary and non-credential config only, API keys -> Credential Manager at G4;
+(3) verdicts C/D: "detected, not blocked" accepted at G0, chain head anchored in an owner-only file the broker cannot
+write; (4) 10-03 not run as `ultron-broker`; skip text names the runner (hasna, unelevated), premise via P-agent/P-broker;
+(5) rotation per UTC day, `audit-YYYY-MM-DD.jsonl`, owner archives and deletes monthly; code in S4.1/S5.
+Open:
+1. If the probe says E (`APPEND-OK-FSYNC-DENIED`): E1 (drop fsync, durability risk of 3.2) or E2 (fallback C)?
+2. Location and format of the owner-only chain-head file (decision 3), to design in S4.1/S5.
+3. Should `runtime\state` get its ACL in the same elevated run as S4 apply, or in a later stage before G2?

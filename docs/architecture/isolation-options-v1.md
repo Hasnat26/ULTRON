@@ -146,7 +146,7 @@ Rollback: `icacls D:\ /remove:d ultron-agent` (removes the deny ACEs; inherited 
 | Approval **private** key (signing) | `hasna` only | `hasna` | `hasna` |
 | Approval **public** key (verifying) | `D:\ULTRON\policy\approval_public.key` | `ultron-broker`, `hasna` | `hasna`, Administrators |
 | Signed approval tokens | `D:\ULTRON\runtime\approvals\` | `ultron-broker`, `hasna` | `hasna` |
-| Nonce store (used tokens) | `D:\ULTRON\runtime\audit\` (broker-owned) | `ultron-broker`, `hasna` | `ultron-broker` |
+| Nonce store (used tokens) | `D:\ULTRON\runtime\state\` (moved from `runtime\audit\` by DL-048, 2026-12-09: the S4 audit ACL is append-only for the broker; folder and its broker Modify ACL created before G2, not yet) | `ultron-broker`, `hasna` | `ultron-broker` |
 
 - **Who signs:** the approval console, running as `hasna`, after Hasnat confirms the action shown (canonical path, change summary, action hash).
 - **Who verifies:** the broker, with the public key: signature, expiry, single-use nonce, action hash still matching the request.
