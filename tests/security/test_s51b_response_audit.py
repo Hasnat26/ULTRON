@@ -273,3 +273,31 @@ def test_exact_limit_response_is_not_replaced(sandbox):
     assert base < bf.RESPONSE_MAX_BYTES
     assert written_response(t)["decision"] == "allow"
     assert not any(r.get("type") == "response_replaced" for r in sandbox.audit_records())
+
+
+# -- 6. verifier gaps (59dfef5 review): ref_audit_id cap, write failure after a successful append ------------------------------
+
+def test_long_ref_audit_id_is_capped_at_512_in_the_record(sandbox):
+    """Documented limit: a non-Broker response with a >512-char audit_id is truncated in the record (every string <= 512),
+    while the replacement frame still echoes the response's own audit_id. A real Broker's ids are 32 hex characters."""
+    long_id = "a" * 600
+    value = {"call_id": "c", "audit_id": long_id, "decision": "allow", "x": object()}
+    t = FakeTransport(frame_of(list_request(sandbox)))
+    bf.handle_connection(t, WeirdBroker(sandbox.audit, value))
+    (rec,) = sandbox.audit_records()
+    assert rec["ref_audit_id"] == long_id[:512] and len(rec["ref_audit_id"]) == 512
+    assert all(len(s) <= 512 for s in all_strings(rec))
+    assert written_response(t)["audit_id"] == long_id
+
+
+class FailingWriteTransport(FakeTransport):
+    def write_all(self, data: bytes, timeout: float) -> None:
+        raise OSError("pipe broken")
+
+
+def test_write_failure_after_successful_append_keeps_both_records(sandbox):
+    t = FailingWriteTransport(frame_of(list_request(sandbox)))
+    out = bf.handle_connection(t, MutatingBroker(sandbox.broker, oversize))
+    assert out == {"stage": "handled", "responded": False, "reason_code": "E_INTERNAL_ERROR"}
+    recs = sandbox.audit_records()
+    assert len(recs) == 2 and recs[1]["type"] == "response_replaced" and recs[1]["ref_audit_id"] == recs[0]["audit_id"]
