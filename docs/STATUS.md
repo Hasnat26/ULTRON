@@ -36,8 +36,8 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 - No stage 2 fixtures left (FACT, checked 2026-12-09 02:38); the 3a.7 copies of runs 031219 and 032730 were DELETED (6 files + folder each, transcripts).
 - **Stage 3a: verified on this machine** (verify run 032730: 3a.9 "3a PASSED", 13/0); rules from apply 030939 in place, LogBlocked on; stage 3b not started.
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
-- G0 security tests (`tests/security/`): 41 failing / 7 skipped against the Broker stub (FACT from `docs/hours-log.md`,
-  2026-12-08; not re-run since, current count UNVERIFIED). No Broker implementation yet.
+- Broker (stdlib only, in-process, slices S1-S3.1, commits 399a844..2ddde5a): G0 **41 passed, 7 skipped**; full security suite
+  150 passed, 7 skipped (FACT, 2026-12-09 15:40). **G0 NOT passed**: S4, S5 and owner items open; see `docs/security/test-results/2026-12-09_2ddde5a_g0.md`.
 - Hours: `docs/hours-log.md` has entries without hours; the owner has not filled them in (FACT).
 
 ## Last verified results (transcripts in `logs\`, read with Read)
@@ -51,6 +51,7 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 | Stage 3a apply (-LogBlocked) | `stage3a-apply-20261209-030939` | both read-backs pass the guard; 512 -> 514 rules; other rules hash-identical; owner control TIMEOUT before and after |
 | Stage 3a verify (script 5489A0F4) | `stage3a-verify-20261209-031219` | "Summary: 11 passed, 5 failed."; 3a FAILED (3a.6 OSERROR both). BLOCKED:10013 for both accounts: 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 copy BLOCKED:10013; 3a.6 curl exit 7 after 0 ms (hasna control exit 28 after 3011 ms); 3a.2 UDP SENT but 2 DROP UDP SEND lines to 192.168.68.1:53; loopback 3a.4/3a.5b CONNECTED (INFO) |
 | Stage 3a verify (script A18F697A, -DeletePyCopy) | `stage3a-verify-20261209-032730` | "Summary: 13 passed, 0 failed."; "3a PASSED"; BLOCKED:10013 both accounts 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 BLOCKED:10013; 3a.6 BLOCKED-LOCAL both (curl exit 7 after 0 ms; control exit 28 after 3009 ms); 3a.2-log CORROBORATED (2 DROP UDP SEND); DROP table: 4 targets match, tcp 1.1.1.1:443 expected 2 found 0 MISMATCH (INFO, cause UNVERIFIED); copy cleanup 6 DELETED + folder. Run 032411 before it stopped at YES, nothing run. Owner control 07:28 (hasna, unelevated, same python-broker exe): CONNECTED 6/6 to 1.1.1.1:443 and 9.9.9.9:443; INFERENCE: 3a.8 BLOCKED is caused by the ULTRON-S3 rule; the missing 1.1.1.1 DROP lines stay an unexplained logging INFO |
+| G0 broker tests (in-process, `hasna`) | `.pytest_tmp\g0-close-20261209-154016.txt` (ignored); record in `docs/security/test-results/` | "41 passed, 7 skipped"; same suite 150/7 on `runtime\python-broker` |
 | Engine ACL check (hasna) | UNVERIFIED: reported by Claude Code in-session; no transcript on disk; re-run check-engine-acls.ps1 and save its output to confirm | CLEAN, 10200 items, 0 failures (UNVERIFIED) |
 
 ## Script hashes (SHA-256 of the LF working-tree files; review status in isolation doc 6.11)
@@ -76,7 +77,7 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
 1. **Next:** owner fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
 2. Stage 3b per `stage3-firewall-design.md` v2.1 (not started); open INFO: 3a DROP log had 0 of 2 lines for 1.1.1.1:443 (UNVERIFIED cause).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
-4. Broker implementation to turn the G0 tests green (`docs/architecture/broker-interface-v1.md`, `tests/security/`).
+4. Broker: owner decisions on plan contract items 7-10 (`broker-implementation-plan-v1.md` v1.3), then S4 (06-05b, 08-G0c), S5.
 Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run` launch-model test.
 
 ## Known limitation L1 and launch rules (isolation doc 6.12)
@@ -101,7 +102,7 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
 - UNVERIFIED: whether `git checkout`/`git pull` or editors that save via temp files trigger L1.
 - UNVERIFIED: icacls without `/t` shows no errors from propagation to children (stage 2 and 2b root denies both reported 0 failed).
 - UNVERIFIED: `icacls /restore` behaviour on the drive root (backups exist in `backups\`).
-- Pending owner decisions on G0 skips 10-03, 10-07b (isolation doc 6.9).
+- Pending owner decisions on G0 skips 10-03, 10-07b (6.9). Broker residual risks and UNVERIFIED list: G0 results file.
 - Charter budget: isolation estimated 11-16 h of the 19 h Phase 1 envelope (ESTIMATE, 6.10).
 
 ## Where things are

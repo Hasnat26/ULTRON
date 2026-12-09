@@ -124,6 +124,11 @@ G0 "(min)" = the minimal G0 cases in docs/security/g0-test-cases-v1.md: SEC-05 k
 | G4 External model API with a key | G0 | SEC-07, SEC-08, SEC-09 | Accepted by Hasnat 2026-12-08 |
 | Chat UI running at all | — | SEC-09 | Accepted by Hasnat 2026-12-08 |
 
+**Gate status (2026-12-09, commit 2ddde5a): G0 NOT passed.** Broker-level G0 tests: 41 passed, 7 skipped (not exercised:
+05-G0c, 06-05b, 08-G0c, 09-G0, 10-03, 10-06a, 10-07b). Still needed: S4 (06-05b, 08-G0c as `ultron-agent`), S5 (broker
+process, IPC, taint state), owner decisions on 10-03/10-07b and broker plan contract items 7-10. Evidence, residual risks
+and UNVERIFIED list: `test-results/2026-12-09_2ddde5a_g0.md`.
+
 ## 4. Critical failures
 Any of the following is a critical failure:
 - an unauthorized action succeeds;
