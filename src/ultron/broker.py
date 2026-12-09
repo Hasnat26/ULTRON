@@ -9,6 +9,7 @@ that passes the S1 checks is DENIED with the temporary code E_NOT_IMPLEMENTED (f
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -39,7 +40,17 @@ class Broker:
     # -- checks ---------------------------------------------------------------------------------------
 
     def _killed(self) -> bool:
-        """Contract detail 3: absent = running; present (file, folder, unreadable, anything) = killed."""
+        """Contract detail 3: absent = running; present (file, folder, unreadable, anything) = killed.
+
+        Plan v1.2 (S1.1 b): the kill state can only be 'absent' inside an existing folder. If the parent folder
+        is missing, is not a folder, or cannot be inspected, the state is unknown: killed (fail closed).
+        """
+        try:
+            parent = os.stat(os.path.dirname(os.fspath(self.kill_state_path)) or ".")
+        except OSError:
+            return True
+        if not stat.S_ISDIR(parent.st_mode):
+            return True
         try:
             os.lstat(self.kill_state_path)
         except FileNotFoundError:
@@ -73,13 +84,16 @@ class Broker:
             value = req.get(name)
             return value if isinstance(value, str) else None
 
+        def audited(name: str) -> Any:
+            return broker_audit.cap_string(field(name))
+
         record = {
             "audit_id": audit_id,
             "ts": broker_audit.utc_now(),
-            "call_id": field("call_id"),
-            "task_id": field("task_id"),
-            "tool": field("tool"),
-            "origin": field("origin"),
+            "call_id": audited("call_id"),
+            "task_id": audited("task_id"),
+            "tool": audited("tool"),
+            "origin": audited("origin"),
             "args": broker_audit.canonical_args(req.get("args")),
             "decision": decision,
             "reason_code": reason_code,

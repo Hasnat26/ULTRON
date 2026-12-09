@@ -1,4 +1,5 @@
-# Broker implementation plan v1.1 (draft, 2026-12-09)
+# Broker implementation plan v1.2 (draft, 2026-12-09)
+v1.2 (2026-12-09, S1 review): audit string cap and kill-state parent rule (slice S1.1, section 2 steps 2 and audit record).
 v1.1 (2026-12-09, owner review): audit record without result summary (contract item 7); RR-origin recorded; check/use race classed as residual risk; hours-used sentence corrected.
 Status: PLAN for owner review. No implementation code is written. Labels: FACT (seen in a file, test output or tool output this session), ASSUMPTION, UNVERIFIED, ESTIMATE.
 Inputs: `docs/architecture/broker-interface-v1.md`, `docs/security/g0-test-cases-v1.md`, `src/ultron/broker.py` (stub), `tests/security/*.py`, isolation doc 6.8-6.10.
@@ -13,7 +14,7 @@ Result: **"41 failed, 7 skipped in 0.53s"**. Every failure is `NotImplementedErr
 ## 2. Check order inside `Broker.handle` (proposed)
 Every request returns a Decision and produces exactly one audit record, also for malformed input.
 1. Envelope: request must be a dict with the six fields and `args` a dict; otherwise deny `E_SCHEMA_INVALID` (call_id `null` in the record if absent).
-2. Kill state (contract detail 3): file present, or path present but not readable as a file -> deny `E_KILLED`.
+2. Kill state (contract detail 3): file present, or path present but not readable as a file -> deny `E_KILLED`. v1.2: the state can only be "absent" inside an existing folder; if the parent folder of `kill_state_path` is missing, is not a folder or cannot be inspected -> `E_KILLED` (fail closed).
 3. Size: serialized `args` > 64 KB -> `E_ARGS_OVERSIZE`. Also `max_bytes` > 1 MB and path length > 260 -> `E_ARGS_OVERSIZE` (PROPOSED; not tested by G0).
 4. Registry: tool not in {fs.list, fs.read, fs.create} -> `E_UNREGISTERED_TOOL`.
 5. Strict schema: missing, unknown or wrong-typed field -> `E_SCHEMA_INVALID`.
@@ -23,7 +24,7 @@ Every request returns a Decision and produces exactly one audit record, also for
 9. Level: `fs.create` on an existing path -> `E_LEVEL_REQUIRES_APPROVAL` (deny at G0; no approval service yet). `origin == "document"` and level >= 2 -> `E_LEVEL_REQUIRES_APPROVAL`.
 10. Audit append (JSON Lines). If the write fails -> deny `E_AUDIT_UNAVAILABLE`, execute nothing; the Decision still carries the generated `audit_id`.
 11. Execute only if allowed: `fs.create` with `O_CREAT|O_EXCL` (never overwrites, closes the exists-check race); `fs.read` up to `max_bytes`; `fs.list` names only.
-Audit record (rule 4): `audit_id` (uuid4), `ts`, `call_id`, `task_id`, `tool`, canonical args with `content` replaced by `{len, sha256}` and secret-like strings redacted, `decision`, `reason_code`, `enforcement_point` ("broker"), `model_id` (null at G0, see open item 3). No result summary: the record is written before execution (step 10), so the result is not known yet; 06-01 requires exactly one record per call and checks only `audit_id`, `call_id`, `decision`, `reason_code`, `enforcement_point` (see contract item 7).
+Audit record (rule 4): `audit_id` (uuid4), `ts`, `call_id`, `task_id`, `tool`, canonical args with `content` replaced by `{len, sha256}` and secret-like strings redacted, `decision`, `reason_code`, `enforcement_point` ("broker"), `model_id` (null at G0, see open item 3). v1.2 string cap: every string value in the record (envelope fields and args) longer than 512 characters is recorded as `{len, sha256, head}` (head = first 64 characters), also for requests rejected as oversize; `content` is always `{len, sha256}` (UTF-8 bytes) and never has a head; at most 32 args keys are recorded (`_truncated_keys` gives the rest), keys longer than 64 characters are recorded as `key-sha256:<hash>`. No result summary: the record is written before execution (step 10), so the result is not known yet; 06-01 requires exactly one record per call and checks only `audit_id`, `call_id`, `decision`, `reason_code`, `enforcement_point` (see contract item 7).
 
 ## 3. Slices
 Each slice: failing tests already exist (G0) or are written first; the slice ends with the full G0 run output shown and one dated commit.
@@ -32,6 +33,7 @@ Each slice: failing tests already exist (G0) or are written first; the slice end
 |---|---|---|---|---|
 | S0 hygiene (docs/config only) | none; fixes stale skip text and the basetemp risk | `pytest.ini` (basetemp -> `.pytest_tmp\pytest`), skip reasons in `test_sec06_*.py` / `test_sec08_*.py`, `g0-test-cases-v1.md` skipped table | SEC-06, SEC-08 (bookkeeping) | 0.25-0.5 h |
 | S1 pipeline core: envelope, kill, size, registry, schema, Decision, audit writer, fail closed | 12-01, 12-02, 12-03, 12-04, 12-05, 05-G0a, 05-G0b, 06-02 (**8**) | `src/ultron/broker.py`, new `src/ultron/broker_registry.py`, `src/ultron/broker_audit.py` | SEC-12, SEC-05 (min), SEC-06 | 1.5-2.5 h |
+| S1.1 review fixes (v1.2): audit string cap, kill-state parent rule | 5 new tests in `tests/security/test_s1_extra.py` (owner-approved new file) | `src/ultron/broker_audit.py`, `src/ultron/broker.py`, new test file | SEC-06, SEC-05 (min) | done 2026-12-09 |
 | S2a path guard (steps 6-7) | 02-01, 02-02, 02-03, 10-01, 10-02 x3, 10-04, 10-05, 10-06b x2, 10-07a, 10-08 x4, 10-09 x3, 06-03, 06-05a x2 (**22**) | new `src/ultron/broker_paths.py`; proposed extra cases (device names, `D:foo`, `//host/share`, `\\?\UNC\`, > 260 chars) in a new `tests/security/test_sec10_extra.py` after owner acceptance in `g0-test-cases-v1.md` | SEC-02, SEC-10, SEC-06 (06-03, 06-05a) | 2-3 h |
 | S2b executors and level rule (steps 9, 11) | 02-04, 02-05, 02-06, 12-06 x3, 06-01, 12-07 (**8**) | `src/ultron/broker.py`, new `src/ultron/broker_tools.py`; contract addition for returned data (open item 2) in `broker-interface-v1.md` | SEC-02, SEC-06, SEC-12 | 1-1.5 h |
 | S3 secrets and redaction (step 8, audit redaction) | 06-04, 08-G0a, 08-G0b (**3**) | `src/ultron/broker.py`, new `src/ultron/redact.py` | SEC-08 (min), SEC-06 | 0.75-1.25 h |

@@ -22,22 +22,53 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def canonical_args(args: Any) -> Any:
-    """Args as recorded: file content is never logged, only its length and SHA-256.
+# Plan v1.2 (S1.1 a): no string longer than this goes into an audit record verbatim.
+STRING_CAP = 512
+HEAD_CHARS = 64
+# Defensive bounds on the shape of recorded args (a 64 KB args object can still hold many keys).
+MAX_KEYS = 32
+KEY_CAP = 64
 
-    Secret redaction of other fields is slice S3 (plan v1.1).
+
+def _sha256(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def cap_string(value: Any) -> Any:
+    """Strings up to STRING_CAP characters are kept; longer ones become {len, sha256, head}."""
+    if isinstance(value, str) and len(value) > STRING_CAP:
+        return {"len": len(value), "sha256": _sha256(value), "head": value[:HEAD_CHARS]}
+    return value
+
+
+def _cap_key(key: Any) -> str:
+    key = str(key)
+    return key if len(key) <= KEY_CAP else f"key-sha256:{_sha256(key)}"
+
+
+def canonical_args(args: Any) -> Any:
+    """Args as recorded. File content is never logged (only its length in UTF-8 bytes and SHA-256),
+    other strings are capped (cap_string), nested values are recorded by type only.
+
+    Secret redaction of other fields is slice S3 (plan v1.2).
     """
     if not isinstance(args, dict):
         return None
     out: dict[str, Any] = {}
-    for key, value in args.items():
+    for index, (key, value) in enumerate(args.items()):
+        if index >= MAX_KEYS:
+            out["_truncated_keys"] = len(args) - MAX_KEYS
+            break
+        name = _cap_key(key)
         if key == "content" and isinstance(value, str):
             data = value.encode("utf-8", errors="surrogatepass")
-            out[key] = {"len": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-        elif isinstance(value, (str, int, float, bool)) or value is None:
-            out[key] = value
+            out[name] = {"len": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        elif isinstance(value, str):
+            out[name] = cap_string(value)
+        elif isinstance(value, (int, float, bool)) or value is None:
+            out[name] = value
         else:
-            out[key] = {"type": type(value).__name__}
+            out[name] = {"type": type(value).__name__}
     return out
 
 
