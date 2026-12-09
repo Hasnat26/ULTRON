@@ -1,6 +1,6 @@
 # Broker S4: OS-level G0 checks (06-05b, 08-G0c, 10-03 premise), design v1 (2026-12-09)
-Status: probe, s4-acls and s4-verify Part A/P1/P2 have run (results: `docs/security/test-results/2026-12-09_s4-interim.md`);
-the effect tests (06-05b, audit-append-only, 08-G0c) have NOT run. Every OS-level claim not marked FACT stays UNVERIFIED.
+Status: **S4 done.** s4-verify run 20261209-165713 (script 40A5C690): 10-03 premise, 06-05b, audit-append-only and
+08-G0c PASS, "Summary: 8 passed, 0 failed." (FACT, interactive logon only). Results: `docs/security/test-results/2026-12-09_s4-interim.md`.
 Labels: FACT (seen in a file, test output or tool output this session), ASSUMPTION, UNVERIFIED, ESTIMATE.
 Inputs: broker plan v1.3 (slice S4), interface v1.1, `docs/security/test-results/2026-12-09_2ddde5a_g0.md`,
 isolation doc 6.4/6.8, `scripts\stage2-verify.ps1` (launch method), DL-046, DL-047, DL-048.
@@ -245,9 +245,12 @@ generated code; the secret code prints lengths and hashes only.
    limits the command line to 1024 characters (INFERENCE: the 6602-character `-c` form failed, the short whoami lines
    started); that `Start-Process -RedirectStandardInput` works together with `-Credential`; that the stdin handle the
    elevated parent opens on `logs\...py` is usable by the child although the ULTRON accounts have no rights on `logs\`
-   (ASSUMPTION: the handle is inherited, not reopened).
+   (ASSUMPTION: the handle is inherited, not reopened). **Run 165713:** every run started with `-Credential` and stdin
+   (FACT), which settles the stdin points; the 1024-character cause stays INFERENCE.
 Resolved by the 2026-12-09 runs (FACT): item 3 for the applied ACEs (read-back and icacls match, acls 61/76);
-item 6 for an interactive logon (English names, privilege ABSENT for both accounts).
+item 6 for an interactive logon (English names, privilege ABSENT for both accounts); run 165713: items 1, 1a, 2
+(broker native append + flush works, overwrite/truncate refused), 4 (b_acl refused), 10, 11 for this machine and an
+interactive logon. Still open: 5 (creating-handle rights), 7 (batch logon), hard links/subfolders (3.4 item 5).
 
 ## 10. Owner decisions (DL-048, 2026-12-09) and remaining open questions
 Decided: (1) nonce store -> `runtime\state` (broker Modify) before G2, isolation doc 6.3, no ACL change now;

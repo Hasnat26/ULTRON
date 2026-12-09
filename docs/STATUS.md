@@ -34,8 +34,8 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 - **Stage 3a: verified on this machine** (verify run 032730: 3a.9 "3a PASSED", 13/0); rules from apply 030939 in place, LogBlocked on; stage 3b not started.
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
 - Broker (stdlib only, in-process, S1-S3.1 and S4.1 native audit append b0e756d): G0 **41 passed, 7 skipped** (15:40); suite now 168 passed, 7 skipped on both interpreters (FACT 16:43). DL-046 (contract 7-10), DL-047/048 (skips, S4 decisions).
-- S4 (FACT, `docs/security/test-results/2026-12-09_s4-interim.md`): probe NATIVE-APPEND-ONLY; ACLs applied and read back (run 163236); 10-03 premise PASS (interactive logon); 06-05b, audit-append-only, 08-G0c NOT RUN (run 163331: every Python start failed); launch fixed in S4.0.2 (f151ad6, test19 424 OK / 0 FAIL), not run elevated yet.
-- **G0 NOT passed.** Still needed: (a) fixed `s4-verify -EffectTests -AppendMethod native` with 06-05b, audit-append-only, 08-G0c PASS; (b) S5: broker process as ultron-broker (scheduled task + launch-model test), IPC with caller authentication and a decision on who sets `origin`, SEC-02/06/12 re-run through IPC, production audit_path = runtime\audit with daily rotation, runtime\secrets in `secret_paths`, nonce store in runtime\state, broker-side taint before G1; (c) owner decisions 10-03/10-07b (6.9), contract items 7-10 (`2026-12-09_2ddde5a_g0.md`).
+- **S4 done** (FACT, `docs/security/test-results/2026-12-09_s4-interim.md`): probe NATIVE-APPEND-ONLY; ACLs applied (run 163236); s4-verify run 165713: 10-03 premise, 06-05b, audit-append-only, 08-G0c PASS, "Summary: 8 passed, 0 failed." (interactive logon only; batch UNVERIFIED). Broker cannot read its audit (b_read DENIED).
+- **G0 NOT passed.** Still needed: (a) S4 done; (b) S5: broker process as ultron-broker (scheduled task + launch-model test), IPC with caller authentication and a decision on who sets `origin`, SEC-02/06/12 re-run through IPC, production audit_path = runtime\audit with daily rotation, runtime\secrets in `secret_paths`, nonce store in runtime\state, broker-side taint before G1; (c) owner decisions 10-03/10-07b (6.9), contract items 7-10 (`2026-12-09_2ddde5a_g0.md`).
 - Hours: `docs/hours-log.md` has entries without hours; the owner has not filled them in (FACT).
 
 ## Last verified results (transcripts in `logs\`, read with Read)
@@ -53,7 +53,7 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 | S4 probe run 2 (script 013672BA, unelevated; test19 368/0 before) | `s4-probe-20261209-162635` (SHA-256 4CEEE61A...EA5D7C8C) | "PROBE VERDICT: NATIVE-APPEND-ONLY": py_append, py_append_fsync, overwrite, truncate, read DENIED:errno=13; native_generic_write, native_overwrite DENIED:winerror=5; native_append, native_append_flush OK; content LINE1\nA3\nA4\n; restore ok |
 | S4 audit-append probe (unelevated, hasna; test19 307/0 just before) | `s4-probe-20261209-161839` (SHA-256 7E22335C...926313) | "PROBE VERDICT: NORESULT": py_append, py_append_fsync, overwrite, truncate, read DENIED:winerror=None; native_append, native_append_flush OK; native_overwrite DENIED:winerror=5; content LINE1\nA3\nA4\n; restore ok. Cause: script defect (CRT refusals carry errno, not winerror), fixed in S4.0.1; not a machine result |
 | S4 ACLs (script DA67544C, elevated) | `s4-acls-20261209-163236` (SHA-256 D497ACA3...C6CC3687) | probe transcript check, OWNER IDENTITY, every icacls 1/0, read-backs audit + secrets pass, canary 72 bytes owner hasna, "runtime DACL unchanged"; rollback stamp 20261209-163236 |
-| S4 verify (script 69689BF7, -EffectTests native) | `s4-verify-20261209-163331` (SHA-256 311814F6...4163FF52A) | A1-A3 PASS; P-agent/P-broker PASS (symlink privilege ABSENT); every Python run "Start-Process threw: ... The parameter is incorrect" -> 06-05b, append-only, 08-G0c NOT RUN (its FAIL lines are launch failures); ended "The property 'Out' cannot be found" ($rs/$Rs clash); no Summary; runtime\audit still empty |
+| S4 verify (script 40A5C690, -EffectTests native) | `s4-verify-20261209-165713` (SHA-256 DF0CC7D7...6D82F62B) | "S4 RESULT 10-03-premise PASS", "06-05b PASS", "audit-append-only PASS", "08-G0c PASS"; "Summary: 8 passed, 0 failed."; .err files empty except B4 (expected "Access is denied"); fixture removed after the owner's YES; earlier run 163331 (script 69689BF7, SHA-256 311814F6...4163FF52A): A1-A3 and P PASS, every Python start failed (launch failure, not a machine result) |
 | Engine ACL check (hasna, read-only, after S4.1) | `check-engine-acls-20261209-164330.txt` (SHA-256 0615D2DA...13397AE) | "TOTAL: 10207 items checked, 0 failures"; src 11 items 0 failures; "RESULT: CLEAN (exit 0)" |
 
 ## Script hashes (SHA-256 of the LF working-tree files; review status in isolation doc 6.11)
@@ -74,7 +74,7 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 | scripts\s4-audit-append-probe.ps1 (unelevated) | 013672BA0C313D17EA537B04E7B41E8B5E06208B8A3625B35CD60C85D1EFF014 | yes (run 162635: NATIVE-APPEND-ONLY; old 0E32E846 ran 161839: NORESULT = script defect) |
 | scripts\s4-acls.ps1 | DA67544C7866B10D85FDA4A87BFAB4DBC81A39862927CF2327325775632161F8 | yes (run 163236; rollback -Stamp 20261209-163236) |
 | scripts\s4-rollback.ps1 | 5CAFA0C0C9BCF188CEF87DEA1374BE1F837DD388A91CAF5380C99EDB0CF99D1E | no |
-| scripts\s4-verify.ps1 | 40A5C69068EDBD0275B6930F5A777CE500B12D9D20E029A16065C7DDBA07FF88 | not this version (old 69689BF7 ran 163331: partial, Part B launch failed) |
+| scripts\s4-verify.ps1 | 40A5C69068EDBD0275B6930F5A777CE500B12D9D20E029A16065C7DDBA07FF88 | yes (run 165713: all PASS; old 69689BF7 ran 163331: partial, Part B launch failed) |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
 | scripts\checks\scan-c-user-writable.ps1 | 9668891E438B012AB8F7F47EE49ABDB45D5FB1574F63636B6245ADEB15D8E26D | yes (read-only) |
 Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stage2-rollback, stage1-rollback.
@@ -83,7 +83,7 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
 1. **Next (security):** step 4 below. Owner also fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
 2. Stage 3b per `stage3-firewall-design.md` v2.1 (not started); open INFO: 3a DROP log had 0 of 2 lines for 1.1.1.1:443 (UNVERIFIED cause).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
-4. Broker S4: owner re-runs the fixed `s4-verify.ps1 -EffectTests -AppendMethod native` (S4 design section 7 step 7); then S5.
+4. Broker S5: owner reviews `docs/architecture/broker-s5-design-v1.md` and answers its open decisions; then slice S5.1.
 Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run` launch-model test.
 
 ## Known limitation L1 and launch rules (isolation doc 6.12)
@@ -104,7 +104,7 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
   C: write exposure for both accounts (6.8 item 4).
 - UNVERIFIED: `scripts\checks\*.ps1` have no row in isolation doc 6.11 (hashes only here); whether `git checkout`/`git pull` or temp-file editors trigger L1;
   icacls without `/t` shows no child-propagation errors (stage 2/2b root denies reported 0 failed); `icacls /restore` on the drive root (backups in `backups\`).
-- S4 open (design 10): chain-head file; `runtime\state` ACL timing. UNVERIFIED: S4 design 9 item 12 (1024-char limit, stdin with -Credential), S4 interim file.
+- S4 residual (results file): batch logon, creating-handle rights, broker hard links/subfolders untested; chain state must live outside runtime\audit (`runtime\state`, ACL timing open).
 - Charter budget: isolation estimated 11-16 h of the 19 h Phase 1 envelope (ESTIMATE, 6.10).
 
 ## Where things are
