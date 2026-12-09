@@ -33,9 +33,8 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
   `D:\$RECYCLE.BIN`, `C:\ProgramData\Claude`, `...\Logs`): **verified on this machine, file-level isolation only**
   (NTFS ACLs on D: and the named C: folders). Not covered: see "Open decisions and UNVERIFIED items".
 - Known limitation L1 reproduced and repaired in the verify run (A16b-L1 INFO, then A16b PASS after `icacls /reset`).
-- No stage 2 fixtures left (FACT, checked 2026-12-09 02:38); the 3a.7 copy of run 031219 was DELETED (6 files + folder, transcript).
-- **Stage 3a:** rules applied in run `stage3a-apply-20261209-030939` (2 `ULTRON-S3-*` rules, LogBlocked on, rules still in place);
-  verify run 031219 formally FAILED on classification of 3a.6 and 3a.2; BLOCKED evidence below; gate not opened; re-verify pending.
+- No stage 2 fixtures left (FACT, checked 2026-12-09 02:38); the 3a.7 copies of runs 031219 and 032730 were DELETED (6 files + folder each, transcripts).
+- **Stage 3a: verified on this machine** (verify run 032730: 3a.9 "3a PASSED", 13/0); rules from apply 030939 in place, LogBlocked on; stage 3b not started.
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
 - G0 security tests (`tests/security/`): 41 failing / 7 skipped against the Broker stub (FACT from `docs/hours-log.md`,
   2026-12-08; not re-run since, current count UNVERIFIED). No Broker implementation yet.
@@ -51,6 +50,7 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 | Stage 2 + 2b verify (-EffectTests) | `stage2-verify-20261209-020733` | "Summary: 66 passed, 0 failed."; 1 INFO (A16b-L1 SEEN); cleanup 4 DELETED, 0 missing; git tree clean before the run |
 | Stage 3a apply (-LogBlocked) | `stage3a-apply-20261209-030939` | both read-backs pass the guard; 512 -> 514 rules; other rules hash-identical; owner control TIMEOUT before and after |
 | Stage 3a verify (script 5489A0F4) | `stage3a-verify-20261209-031219` | "Summary: 11 passed, 5 failed."; 3a FAILED (3a.6 OSERROR both). BLOCKED:10013 for both accounts: 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 copy BLOCKED:10013; 3a.6 curl exit 7 after 0 ms (hasna control exit 28 after 3011 ms); 3a.2 UDP SENT but 2 DROP UDP SEND lines to 192.168.68.1:53; loopback 3a.4/3a.5b CONNECTED (INFO) |
+| Stage 3a verify (script A18F697A, -DeletePyCopy) | `stage3a-verify-20261209-032730` | "Summary: 13 passed, 0 failed."; "3a PASSED"; BLOCKED:10013 both accounts 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 BLOCKED:10013; 3a.6 BLOCKED-LOCAL both (curl exit 7 after 0 ms; control exit 28 after 3009 ms); 3a.2-log CORROBORATED (2 DROP UDP SEND); DROP table: 4 targets match, tcp 1.1.1.1:443 expected 2 found 0 MISMATCH (INFO, cause UNVERIFIED); copy cleanup 6 DELETED + folder. Run 032411 before it stopped at YES, nothing run |
 | Engine ACL check (hasna) | UNVERIFIED: reported by Claude Code in-session; no transcript on disk; re-run check-engine-acls.ps1 and save its output to confirm | CLEAN, 10200 items, 0 failures (UNVERIFIED) |
 
 ## Script hashes (SHA-256 of the LF working-tree files; review status in isolation doc 6.11)
@@ -65,7 +65,7 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 | scripts\stage2b-rollback.ps1 | 5B931934F7CE41D20D2397CADBA5AC30137CD2117C671C7985EFBEB309905BED | no |
 | scripts\stage3a-firewall-apply.ps1 | F3BBD7B05A50E61D9499032B83EFFFADA2C6530CCDD671693531D61CE85B325C | yes (run 030939) |
 | scripts\stage3a-firewall-rollback.ps1 | 0781F896E48876786EB78DAF858701700C9133E61FBA6478AA665B18D08589D2 | no |
-| scripts\stage3a-firewall-verify.ps1 | A18F697A48AC334DC11C662D1D14CD7868152D41D6612113C108D24CD39B3E97 | no (previous 5489A0F4 ran 031219) |
+| scripts\stage3a-firewall-verify.ps1 | A18F697A48AC334DC11C662D1D14CD7868152D41D6612113C108D24CD39B3E97 | yes (run 032730; previous 5489A0F4 ran 031219) |
 | scripts\check-engine-acls.ps1 | B5ADA59F72CFB0D7B5467670F5F9C511D400AED3D816086179DD2F304FE23626 | yes (read-only) |
 | scripts\reset-engine-acls.ps1 | A51A897C393843149A0A2852ED6B31ABDDB3940188DF855D01B4CA2A52AA8F80 | yes |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
@@ -74,7 +74,7 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
 
 ## Next steps, in order (each needs the owner's go)
 1. **Next:** owner fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
-2. Stage 3a: owner re-runs the fixed verify script (offline test17 192/0, test18 63/0); 3a.9 decides; rollback optional on FAILED.
+2. Stage 3b per `stage3-firewall-design.md` v2.1 (not started); open INFO: 3a DROP log had 0 of 2 lines for 1.1.1.1:443 (UNVERIFIED cause).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
 4. Broker implementation to turn the G0 tests green (`docs/architecture/broker-interface-v1.md`, `tests/security/`).
 Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run` launch-model test.
@@ -95,7 +95,7 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
 - UNVERIFIED: behaviour under scheduled-task / batch logon. All effect tests ran via `Start-Process -Credential`;
   B11 `whoami /groups` for the broker showed `NT AUTHORITY\INTERACTIVE` (S-1-5-4) and `CONSOLE LOGON` (S-1-2-1) in
   run 020733, which a batch logon would not have; results may differ under the planned scheduled tasks.
-- UNVERIFIED (not tested by stages 2/2b): network egress (stage 3), process access/injection, registry access, and
+- UNVERIFIED (not tested by stages 2/2b): network egress beyond the stage 3a probes, process access/injection, registry access, and
   C: write exposure for both accounts (6.8 item 4).
 - UNVERIFIED: `scripts\checks\*.ps1` have no row in isolation doc 6.11 (hashes only in this file).
 - UNVERIFIED: whether `git checkout`/`git pull` or editors that save via temp files trigger L1.
