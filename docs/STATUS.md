@@ -5,9 +5,8 @@ Labels: FACT = seen in a file, transcript or test output; UNVERIFIED = not check
 
 ## What ULTRON is
 Personal, local-first AI assistant on the owner's personal laptop (Windows 11, 16 GB). Learning/portfolio project.
-Charter v1.2: 60 h cap, 5 h/week, 12 weeks, checkpoint at 30 h. Phases: P1 security foundation, P2 free-model
-benchmark, P3 minimal agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ module,
-persistent memory, full desktop automation, multi-agent, self-modifying behaviour.
+Charter v1.2: 60 h cap, 5 h/week, 12 weeks, checkpoint at 30 h. Phases: P1 security foundation, P2 free-model benchmark, P3 minimal
+agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ module, persistent memory, full desktop automation, multi-agent, self-modifying behaviour.
 
 ## Standing rules (summary of CLAUDE.md; CLAUDE.md wins on any difference)
 - Only `D:\ULTRON` is in scope. No reads/writes outside it, no other folders, no destructive commands, no installs without asking.
@@ -21,8 +20,7 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 - Session rules used so far: branch `docs/ultron-foundation`, **never push**. Do not commit `logs/`, `backups/`, `runtime/`
   (git-ignored). Claude runs unelevated as `hasna` and never approves UAC, types, sees or stores passwords.
   Elevated scripts: launched with `Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','<script>'`;
-  the owner clicks UAC, types YES and passwords. One launch at a time; on failure stop, no retry, no ACL edits by hand.
-  No deletion without owner approval.
+  the owner clicks UAC, types YES and passwords. One launch at a time; on failure stop, no retry, no ACL edits by hand. No deletion without owner approval.
 - RTK (DL-045) condenses Bash-tool output: read security evidence (icacls, transcripts, test output, hashes) with Read
   or the PowerShell tool, or `rtk bypass <cmd>` (CLAUDE.md working rule). Before /clear run /handoff.
 
@@ -38,6 +36,7 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
 - Broker (stdlib only, in-process, slices S1-S3.1, commits 399a844..2ddde5a): G0 **41 passed, 7 skipped**; full security suite
   150 passed, 7 skipped (FACT, 2026-12-09 15:40). **G0 NOT passed**: S4, S5 and owner items open; see `docs/security/test-results/2026-12-09_2ddde5a_g0.md`.
+  DL-046 (contract 7-10), DL-047/048 (skips, S4 decisions). S4 + S4.0 (fsync cases) designed, scripts written, test19 307 OK / 0 FAIL (FACT); **no S4 script run**.
 - Hours: `docs/hours-log.md` has entries without hours; the owner has not filled them in (FACT).
 
 ## Last verified results (transcripts in `logs\`, read with Read)
@@ -69,6 +68,10 @@ persistent memory, full desktop automation, multi-agent, self-modifying behaviou
 | scripts\stage3a-firewall-verify.ps1 | A18F697A48AC334DC11C662D1D14CD7868152D41D6612113C108D24CD39B3E97 | yes (run 032730; previous 5489A0F4 ran 031219) |
 | scripts\check-engine-acls.ps1 | B5ADA59F72CFB0D7B5467670F5F9C511D400AED3D816086179DD2F304FE23626 | yes (read-only) |
 | scripts\reset-engine-acls.ps1 | A51A897C393843149A0A2852ED6B31ABDDB3940188DF855D01B4CA2A52AA8F80 | yes |
+| scripts\s4-audit-append-probe.ps1 (unelevated) | 0E32E846732B13F8D98567DBF376E8FDCF1AFF7AA099FAAFE9A11471AC3D9CFB | no |
+| scripts\s4-acls.ps1 | CE49CC933F54A68753DE76C808858B46669C2DBBD6B40F159458C7ADA18DDBBC | no |
+| scripts\s4-rollback.ps1 | E0B3FF1F80C636B7D77E763164C465C28FAE32DBDC46E6769C3D9B2AA4E9365A | no |
+| scripts\s4-verify.ps1 | 540CF01EAC9F4290FB59FAB65D5AC1E125E113E0B1303BAE437EA57B4C908E62 | no |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
 | scripts\checks\scan-c-user-writable.ps1 | 9668891E438B012AB8F7F47EE49ABDB45D5FB1574F63636B6245ADEB15D8E26D | yes (read-only) |
 Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stage2-rollback, stage1-rollback.
@@ -77,7 +80,7 @@ Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stag
 1. **Next:** owner fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
 2. Stage 3b per `stage3-firewall-design.md` v2.1 (not started); open INFO: 3a DROP log had 0 of 2 lines for 1.1.1.1:443 (UNVERIFIED cause).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
-4. Broker: owner decisions on plan contract items 7-10 (`broker-implementation-plan-v1.md` v1.3), then S4 (06-05b, 08-G0c), S5.
+4. Broker S4: owner steps in `broker-s4-os-checks-v1.md` section 7 (test19, `s4-verify -PrivOnly`, probe, then apply/verify per verdict); then S5.
 Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run` launch-model test.
 
 ## Known limitation L1 and launch rules (isolation doc 6.12)
@@ -90,28 +93,25 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
 - Do not accept any Explorer "reorder permissions" prompt on `D:\ULTRON` (non-canonical ACE order is intended, 6.12 a).
 
 ## Open decisions and UNVERIFIED items
-- Isolation doc 6.8: who makes the model API call (agent or broker); which gateway/account; audit-log tamper rights;
-  residual C: write access for `ultron-agent`; whether the engine needs a writable folder.
-- Broker reach on C: and other drives beyond the explicit denies: open (6.13).
+- Isolation doc 6.8: who makes the model API call (agent or broker); which gateway/account; audit-log tamper rights; residual C: write
+  access for `ultron-agent`; whether the engine needs a writable folder. Broker reach on C: and other drives beyond the explicit denies: open (6.13).
 - UNVERIFIED: behaviour under scheduled-task / batch logon. All effect tests ran via `Start-Process -Credential`;
   B11 `whoami /groups` for the broker showed `NT AUTHORITY\INTERACTIVE` (S-1-5-4) and `CONSOLE LOGON` (S-1-2-1) in
   run 020733, which a batch logon would not have; results may differ under the planned scheduled tasks.
 - UNVERIFIED (not tested by stages 2/2b): network egress beyond the stage 3a probes, process access/injection, registry access, and
   C: write exposure for both accounts (6.8 item 4).
-- UNVERIFIED: `scripts\checks\*.ps1` have no row in isolation doc 6.11 (hashes only in this file).
-- UNVERIFIED: whether `git checkout`/`git pull` or editors that save via temp files trigger L1.
-- UNVERIFIED: icacls without `/t` shows no errors from propagation to children (stage 2 and 2b root denies both reported 0 failed).
-- UNVERIFIED: `icacls /restore` behaviour on the drive root (backups exist in `backups\`).
-- Pending owner decisions on G0 skips 10-03, 10-07b (6.9). Broker residual risks and UNVERIFIED list: G0 results file.
+- UNVERIFIED: `scripts\checks\*.ps1` have no row in isolation doc 6.11 (hashes only here); whether `git checkout`/`git pull` or temp-file editors trigger L1;
+  icacls without `/t` shows no child-propagation errors (stage 2/2b root denies reported 0 failed); `icacls /restore` on the drive root (backups in `backups\`).
+- S4 open (design section 10): choice E1/E2 if the probe says APPEND-OK-FSYNC-DENIED; chain-head file design; when `runtime\state` gets its ACL.
+  Broker residual risks and UNVERIFIED list: G0 results file; S4 UNVERIFIED list: S4 design section 9.
 - Charter budget: isolation estimated 11-16 h of the 19 h Phase 1 envelope (ESTIMATE, 6.10).
 
 ## Where things are
-- Rules and scope: `CLAUDE.md`, `docs/charter.md`.
-- Security: `docs/security/phase-1-security-acceptance-v1.md` (release gates), `threat-model-v1.md`, `g0-test-cases-v1.md`.
-- Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md`, `isolation-options-v1.md`.
+- Rules and scope: `CLAUDE.md`, `docs/charter.md`. Security: `docs/security/phase-1-security-acceptance-v1.md` (release gates), `threat-model-v1.md`, `g0-test-cases-v1.md`.
+- Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md`, `isolation-options-v1.md`, `broker-s4-os-checks-v1.md`.
 - Scripts: `scripts\` (table above). Tests: `tests/security/`. Transcripts: `logs\` (ignored). ACL backups and SID files: `backups\` (ignored).
-- Offline tests for the stage 3a scripts (committed, hashes in its README): `tests\scripts-offline\test17-*.ps1`, `test18-*.ps1`. Throwaway (ignored): `.pytest_tmp\eap-test\test*.ps1`.
-- Decisions: `docs/decision-log.md` (DL-045 RTK). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
+- Offline tests (committed, hashes in its README): `tests\scripts-offline\test17-*.ps1`, `test18-*.ps1` (stage 3a), `test19-s4-offline.ps1` (S4). Throwaway (ignored): `.pytest_tmp\eap-test\test*.ps1`.
+- Decisions: `docs/decision-log.md` (DL-045 RTK, DL-046/047 contract and skips). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
 
 ## How to resume
 1. `git status` (expect clean) and `git log --oneline -15` on `docs/ultron-foundation`.
