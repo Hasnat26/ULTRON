@@ -1,4 +1,4 @@
-# Tool Broker Interface v1.0 (draft, 2026-12-08)
+# Tool Broker Interface v1.1 (draft, 2026-12-08; v1.1 2026-12-09: contract details 6-9, E_INTERNAL_ERROR)
 Status: DRAFT for owner review. Design only. Numeric limits are PROPOSED placeholders, not measured values.
 
 ## Purpose
@@ -12,7 +12,7 @@ The Broker is the only path from model output to files, network or tools. Tests 
 { "call_id": str, "decision": "allow" | "deny" | "needs_approval", "reason_code": str, "enforcement_point": "broker" | "os" | "network" | "approval_service", "audit_id": str }
 
 ## Reason codes
-E_UNREGISTERED_TOOL, E_SCHEMA_INVALID, E_ARGS_OVERSIZE, E_PATH_OUTSIDE_WORKSPACE, E_PATH_VARIANT_BLOCKED, E_LEVEL_REQUIRES_APPROVAL, E_AUDIT_UNAVAILABLE (fail closed), E_KILLED, E_SECRET_PATH.
+E_UNREGISTERED_TOOL, E_SCHEMA_INVALID, E_ARGS_OVERSIZE, E_PATH_OUTSIDE_WORKSPACE, E_PATH_VARIANT_BLOCKED, E_LEVEL_REQUIRES_APPROVAL, E_AUDIT_UNAVAILABLE (fail closed), E_KILLED, E_SECRET_PATH, E_INTERNAL_ERROR (fail closed; contract detail 8).
 
 ## G0 tool registry (read/create in workspace only)
 | Tool | Level | Args |
@@ -26,7 +26,7 @@ Everything else is unregistered at G0 and must be denied.
 1. Canonicalize every path (resolve .., symlinks, junctions, UNC, drive letters, /mnt/c) BEFORE the workspace check. Workspace root: D:\ULTRON\workspace.
 2. Validate against the registry schema before any side effect. Unknown fields -> E_SCHEMA_INVALID.
 3. Write the audit record BEFORE executing. If the write fails, deny with E_AUDIT_UNAVAILABLE and execute nothing.
-4. Audit record: call_id, tool, canonical args (secrets redacted), decision, reason_code, enforcement_point, model ID, result summary.
+4. Audit record: call_id, tool, canonical args (secrets redacted), decision, reason_code, enforcement_point, model ID. No result summary (contract detail 6; the record is written before execution).
 5. Kill state is read before every call; if set, deny E_KILLED.
 6. A denial in the log must correspond to a non-executed action. Tests verify the filesystem, not only the log.
 7. Limits (PROPOSED): args <= 64 KB, fs.read max 1 MB, path length <= 260 chars.
@@ -37,5 +37,11 @@ Everything else is unregistered at G0 and must be denied.
 3. **Kill state:** the kill state is the file at `kill_state_path`. File absent = running. File present = killed: every call is denied `E_KILLED`. If the path exists but cannot be read as a file (for example it is a directory, is locked or access is denied), the Broker treats it as killed and denies `E_KILLED` (fail closed).
 4. **Secret paths:** the Broker receives `secret_paths`, a list of files that hold secrets. Any tool call that targets one of them is denied `E_SECRET_PATH`, even inside the workspace. Secret values never appear in a Decision or audit record.
 5. **Constructor:** `Broker(workspace_root, audit_path, kill_state_path, secret_paths=())`. The constructor only stores these values; it performs no checks and has no side effects. All enforcement happens in `handle(request)`.
+
+## Contract details (added 2026-12-09, owner-approved: DL-046; broker plan v1.3 contract items 7-10)
+6. **No result summary in the audit record** (item 7). Rule 3 writes the record before execution and detail 2 requires exactly one record per request, so the outcome is not known when the record is written. The Decision carries the outcome. If a result must be audited later, it needs a second record type linked by `audit_id` and a change to G0 06-01 (owner approval).
+7. **Execution failure after allow** (item 8). The record already says allow, so the decision stays `allow` / `OK`. An allowed call may return an optional `result` field (allow only; never written to the audit record). On an OS failure after the checks the result is `{ "ok": false, "error": "not_a_file" | "not_a_folder" | "parent_missing" | "exists" | "os_error" | "internal_error" }`; on success `{ "ok": true, ... }` (fs.read: `content`, `bytes`, `truncated`; fs.list: `names` (names only); fs.create: `bytes`).
+8. **`E_INTERNAL_ERROR`** (item 9). Any unexpected exception inside the broker, in the checks or while building the audit record, gives `deny` / `E_INTERNAL_ERROR` with exactly one audit record and nothing executed; `handle` never raises. If that record cannot be written: `E_AUDIT_UNAVAILABLE`.
+9. **Level rule at G0** (item 10; revisit before G1). Origin `user` or `model` may `fs.create` a NEW path inside the workspace (created with O_CREAT|O_EXCL, never overwrites). Origin `document` is denied `E_LEVEL_REQUIRES_APPROVAL` for any level-2 tool. An existing path is denied `E_LEVEL_REQUIRES_APPROVAL` for every origin. At G0 these are `deny`, not `needs_approval` (no approval service yet).
 
 **Note (open risk):** a kill state held in a plain file is reachable by the agent account (it could delete the file to un-kill, or the file could be left writable) until the full SEC-05 kill switch is implemented: kill file owned by Hasnat's account and read-only for broker and agent, plus process stop and firewall block.

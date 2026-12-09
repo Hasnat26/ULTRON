@@ -27,3 +27,26 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Verified after restart (FACT, 2026-12-09 02:26):** `git status` via the Bash tool returned rtk's condensed output
   (`* docs/ultron-foundation` / `clean — nothing to commit`); `rtk gain --history` lists `rtk git status`, 1 command,
   5 tokens saved (27.8%).
+
+## DL-046 (2026-12-09): Broker contract items 7-10 accepted (interface v1.1)
+- **Decision (owner, in chat 2026-12-09):** "contract items 7, 8, 9 accepted as written in plan v1.3; item 10 accepted
+  for G0 as: origin user/model may fs.create a NEW path inside the workspace (O_EXCL), origin document is denied,
+  existing paths are denied; revisit before G1."
+- **Recorded in:** `docs/architecture/broker-interface-v1.md` v1.1, contract details 6-9 and the reason-code list
+  (`E_INTERNAL_ERROR`); rule 4 no longer lists a result summary.
+- **Facts:** the code at commit `2ddde5a` already behaves this way (FACT: 150 passed, 7 skipped; G0 41/7).
+  Item 8 implies the optional `result` field on allow (plan item 2), never audited.
+- **Effect and limits:** G0 only. Item 10 must be revisited before G1 (document ingestion); RR-origin (plan item 6)
+  still applies: the rule is only as good as the `origin` the engine sets.
+- **Undo:** a new DL entry and an interface version that changes details 6-9; the G0 tests constrain 06-01, 02-05,
+  02-06 and 12-07.
+
+## DL-047 (2026-12-09): G0 skips 10-03 and 10-07b stay skipped (accepted, not exercised)
+- **Decision (owner, in chat 2026-12-09):** "Tests 10-03 and 10-07b stay skipped; reword their skip reasons".
+- **10-03 reason:** "agent/broker accounts lack SeCreateSymbolicLinkPrivilege (verify with whoami /priv as each
+  account); junction tests cover the realistic risk". The premise is checked by an owner-run read-only check
+  (`scripts\s4-verify.ps1`, cases P1/P2); UNVERIFIED until run.
+- **10-07b reason:** "WSL not installed; string-level rules block \\wsl$ and /mnt forms; reopen if WSL is installed".
+- **Effect and limits:** these two cases are not exercised at G0. Reopen 10-03 if either account ever gets the
+  symlink privilege (or Developer Mode is turned on); reopen 10-07b if WSL is installed.
+- **Undo:** a new DL entry; restore the tests' skip conditions.
