@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Repo = 'D:\ULTRON'
 $script:ok = 0; $script:bad = 0
+function Ids([string]$Code) { @([regex]::Matches($Code, "res\('([a-z_]+)'") | ForEach-Object { $_.Groups[1].Value }) }
 function Assert([bool]$Cond, [string]$Name) {
     if ($Cond) { $script:ok++; Write-Output "OK    $Name" } else { $script:bad++; Write-Output "FAIL  $Name" }
 }
@@ -15,8 +16,8 @@ function Assert([bool]$Cond, [string]$Name) {
 $shared = 'Get-SdSummary', 'Test-SameDacl', 'Test-AuditAclSddl', 'Test-SecretsAclSddl', 'Test-SecretFileSddl',
           'ConvertFrom-ResultLines', 'Test-DeniedResult', 'ConvertTo-PyStr', 'Get-PyPrelude'
 $only = @{
-    's4-audit-append-probe.ps1' = @('New-ProbeCode', 'Test-AppendContent', 'Get-AppendProbeVerdict', 'Test-IcaclsOk')
-    's4-acls.ps1'               = @('Test-IcaclsOk', 'Get-S4AclPlan', 'Test-S4Plan')
+    's4-audit-append-probe.ps1' = @('New-ProbeCode', 'Get-ProbeAppendCases', 'Test-AppendContent', 'Get-AppendProbeVerdict', 'Test-IcaclsOk')
+    's4-acls.ps1'               = @('Test-IcaclsOk', 'Get-NewestProbeLog', 'Test-ProbeTranscript', 'Get-S4AclPlan', 'Test-S4Plan')
     's4-rollback.ps1'           = @()
     's4-verify.ps1'             = @('Get-S4CaseList', 'Get-CaseOutcome', 'Get-CasesVerdict', 'Get-SymlinkPrivVerdict', 'Get-ExeDeniedVerdict',
                                     'Test-ExactText', 'Get-AuditVerdict', 'Test-CanaryLeak', 'Get-SecretVerdict', 'Test-S4FixtureDeletable',
@@ -37,7 +38,7 @@ foreach ($n in $shared) {
 }
 foreach ($n in $shared) { . ([scriptblock]::Create($texts['s4-audit-append-probe.ps1'][$n])) }
 foreach ($n in $only['s4-audit-append-probe.ps1']) { . ([scriptblock]::Create($texts['s4-audit-append-probe.ps1'][$n])) }
-foreach ($n in 'Get-S4AclPlan', 'Test-S4Plan') { . ([scriptblock]::Create($texts['s4-acls.ps1'][$n])) }
+foreach ($n in 'Get-NewestProbeLog', 'Test-ProbeTranscript', 'Get-S4AclPlan', 'Test-S4Plan') { . ([scriptblock]::Create($texts['s4-acls.ps1'][$n])) }
 foreach ($n in $only['s4-verify.ps1']) { . ([scriptblock]::Create($texts['s4-verify.ps1'][$n])) }
 Assert ([string]::Equals($texts['s4-acls.ps1']['Test-IcaclsOk'], $texts['s4-audit-append-probe.ps1']['Test-IcaclsOk'], [StringComparison]::Ordinal)) 'Test-IcaclsOk identical in probe and apply'
 
@@ -109,36 +110,66 @@ Assert ((ConvertTo-PyStr 'D:\ULTRON\x.jsonl') -eq "r'D:\ULTRON\x.jsonl'") 'pystr
 foreach ($badPath in "D:\a'b", 'D:\dir\', '', "D:\a`nb") { $t = $false; try { ConvertTo-PyStr $badPath | Out-Null } catch { $t = $true }; Assert $t "pystr: refuses '$($badPath.Replace("`n", '\n'))'" }
 
 # --- 4. probe verdict -------------------------------------------------------------------------------------------------
-function PR([string]$py, [string]$na, [string]$ow, [string]$no, [string]$tr, [string]$rd) {
+# PR: statuses in probe order py_append, py_append_fsync, native_append, native_append_flush, overwrite,
+# native_overwrite, truncate, read. O = OK, D = DENIED:winerror=5, E = ERROR, X = DENIED:winerror=32, '' = missing.
+function PR([string]$Spec) {
+    $ids = 'py_append', 'py_append_fsync', 'native_append', 'native_append_flush', 'overwrite', 'native_overwrite', 'truncate', 'read'
+    $v = $Spec -split ' '
+    if ($v.Count -ne 8) { throw "PR needs 8 values: $Spec" }
     $m = [ordered]@{}
-    foreach ($p in @(@('py_append', $py), @('native_append', $na), @('overwrite', $ow), @('native_overwrite', $no), @('truncate', $tr), @('read', $rd))) {
-        if ($p[1] -eq 'D') { $m[$p[0]] = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
-        elseif ($p[1] -eq 'O') { $m[$p[0]] = @{ Status = 'OK'; Detail = '' } }
-        elseif ($p[1] -eq 'E') { $m[$p[0]] = @{ Status = 'ERROR'; Detail = 'OSError:winerror=87' } }
-        elseif ($p[1] -eq 'X') { $m[$p[0]] = @{ Status = 'DENIED'; Detail = 'winerror=32' } }
+    for ($i = 0; $i -lt 8; $i++) {
+        switch ($v[$i]) {
+            'D' { $m[$ids[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
+            'O' { $m[$ids[$i]] = @{ Status = 'OK'; Detail = '' } }
+            'E' { $m[$ids[$i]] = @{ Status = 'ERROR'; Detail = 'OSError:winerror=87' } }
+            'X' { $m[$ids[$i]] = @{ Status = 'DENIED'; Detail = 'winerror=32' } }
+        }
     }
     return $m
 }
-Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'D' 'D') $true) -eq 'PYTHON-APPEND-OK') 'probe: python + native append, rest denied -> PYTHON-APPEND-OK'
-Assert ((Get-AppendProbeVerdict (PR 'D' 'O' 'D' 'D' 'D' 'D') $true) -eq 'NATIVE-APPEND-ONLY') 'probe: only native append -> NATIVE-APPEND-ONLY'
-Assert ((Get-AppendProbeVerdict (PR 'D' 'D' 'D' 'D' 'D' 'D') $true) -eq 'APPEND-DENIED') 'probe: no append -> APPEND-DENIED'
-Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'O' 'D' 'D' 'D') $true) -eq 'NOT-APPEND-ONLY') 'probe: python overwrite OK -> NOT-APPEND-ONLY'
-Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'O' 'D' 'D') $true) -eq 'NOT-APPEND-ONLY') 'probe: native overwrite OK -> NOT-APPEND-ONLY'
-Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'O' 'D') $true) -eq 'NOT-APPEND-ONLY') 'probe: truncate OK -> NOT-APPEND-ONLY'
-Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'D' 'D') $false) -eq 'NOT-APPEND-ONLY') 'probe: wrong content -> NOT-APPEND-ONLY'
-Assert ((Get-AppendProbeVerdict (PR 'O' 'O' 'D' 'D' 'D' 'O') $true) -eq 'PYTHON-APPEND-OK') 'probe: read OK is informational'
-Assert ((Get-AppendProbeVerdict (PR 'E' 'O' 'D' 'D' 'D' 'D') $true) -eq 'NORESULT') 'probe: ERROR -> NORESULT'
-Assert ((Get-AppendProbeVerdict (PR 'X' 'O' 'D' 'D' 'D' 'D') $true) -eq 'NORESULT') 'probe: DENIED with winerror 32 -> NORESULT'
-$miss = PR 'O' 'O' 'D' 'D' 'D' 'D'; $miss.Remove('truncate')
-Assert ((Get-AppendProbeVerdict $miss $true) -eq 'NORESULT') 'probe: missing id -> NORESULT'
+$pv = @(
+    @('O O O O D D D D', $true,  'PYTHON-APPEND-OK',       'all four appends OK, rest denied'),
+    @('O O D D D D D D', $true,  'PYTHON-APPEND-OK',       'python append + fsync OK, native denied'),
+    @('D D O O D D D D', $true,  'NATIVE-APPEND-ONLY',     'only native append + flush'),
+    @('O D O O D D D D', $true,  'NATIVE-APPEND-ONLY',     'python fsync denied, native flush OK'),
+    @('O D D D D D D D', $true,  'APPEND-OK-FSYNC-DENIED', 'python append OK, fsync denied, native denied'),
+    @('O D O D D D D D', $true,  'APPEND-OK-FSYNC-DENIED', 'both appends OK, both flushes denied'),
+    @('D D O D D D D D', $true,  'APPEND-OK-FSYNC-DENIED', 'native append OK, flush denied'),
+    @('D D D D D D D D', $true,  'APPEND-DENIED',          'no append'),
+    @('D O D D D D D D', $true,  'NORESULT',               'fsync OK but plain python append denied (inconsistent)'),
+    @('D D D O D D D D', $true,  'NORESULT',               'flush OK but plain native append denied (inconsistent)'),
+    @('O O O O O D D D', $true,  'NOT-APPEND-ONLY',        'python overwrite OK'),
+    @('O O O O D O D D', $true,  'NOT-APPEND-ONLY',        'native overwrite OK'),
+    @('O O O O D D O D', $true,  'NOT-APPEND-ONLY',        'truncate OK'),
+    @('O D O D D D O D', $true,  'NOT-APPEND-ONLY',        'truncate OK wins over fsync denied'),
+    @('O O O O D D D D', $false, 'NOT-APPEND-ONLY',        'wrong content'),
+    @('O O O O D D D O', $true,  'PYTHON-APPEND-OK',       'read OK is informational'),
+    @('E O O O D D D D', $true,  'NORESULT',               'ERROR on py_append'),
+    @('O E O O D D D D', $true,  'NORESULT',               'ERROR on py_append_fsync'),
+    @('O O O X D D D D', $true,  'NORESULT',               'flush DENIED with winerror 32'),
+    @('X O O O D D D D', $true,  'NORESULT',               'DENIED with winerror 32'))
+foreach ($c in $pv) { $got = Get-AppendProbeVerdict (PR $c[0]) $c[1]; Assert ($got -eq $c[2]) "probe: $($c[3]) -> $($c[2]) (got $got)" }
+foreach ($k in 'truncate', 'py_append_fsync', 'native_append_flush') {
+    $miss = PR 'O O O O D D D D'; $miss.Remove($k)
+    Assert ((Get-AppendProbeVerdict $miss $true) -eq 'NORESULT') "probe: missing id $k -> NORESULT"
+}
 Assert ((Get-AppendProbeVerdict $null $true) -eq 'NORESULT') 'probe: null -> NORESULT'
-Assert (Test-AppendContent "LINE1`nA1`nA2`n" $true $true) 'content: both appends'
-Assert (Test-AppendContent "LINE1`nA2`n" $false $true) 'content: native only'
-Assert (Test-AppendContent "LINE1`n" $false $false) 'content: none'
-Assert (-not (Test-AppendContent "XXNE1`nA1`nA2`n" $true $true)) 'content: overwritten head refused'
-Assert (-not (Test-AppendContent "LINE1`r`nA1`n" $true $false)) 'content: CRLF refused (ordinal)'
-Assert (-not (Test-AppendContent "" $true $true)) 'content: truncated refused'
-Assert (Test-IcaclsOk @('processed file: x', 'Successfully processed 1 files; Failed processing 0 files') 0) 'icacls ok: exit 0 + 1/0 line'
+Assert ((@(Get-ProbeAppendCases | ForEach-Object Id) -join ',') -eq (((Ids (New-ProbeCode 'D:\x.jsonl')) | Select-Object -First 4) -join ',')) 'probe: append case list = first four ids of the probe code'
+$all = PR 'O O O O D D D D'
+Assert (Test-AppendContent "LINE1`nA1`nA2`nA3`nA4`n" $all) 'content: all four appends'
+Assert (-not (Test-AppendContent "LINE1`nA1`nA3`nA4`n" $all)) 'content: OK fsync case without its line refused'
+$fd = PR 'O D O D D D D D'
+foreach ($txt in "LINE1`nA1`nA3`n", "LINE1`nA1`nA2`nA3`n", "LINE1`nA1`nA3`nA4`n", "LINE1`nA1`nA2`nA3`nA4`n") { Assert (Test-AppendContent $txt $fd) "content: fsync denied, line optional: $($txt.Replace("`n", '\n'))" }
+Assert (-not (Test-AppendContent "LINE1`nA3`n" $fd)) 'content: OK plain append without its line refused'
+Assert (-not (Test-AppendContent "LINE1`nA3`nA1`n" $fd)) 'content: wrong order refused'
+$nd = PR 'D D O O D D D D'
+Assert (Test-AppendContent "LINE1`nA3`nA4`n" $nd) 'content: native only'
+Assert (-not (Test-AppendContent "LINE1`nA1`nA3`nA4`n" $nd)) 'content: line of a DENIED plain append refused'
+Assert (Test-AppendContent "LINE1`n" (PR 'D D D D D D D D')) 'content: none'
+Assert (-not (Test-AppendContent "XXNE1`nA1`nA2`nA3`nA4`n" $all)) 'content: overwritten head refused'
+Assert (-not (Test-AppendContent "LINE1`r`nA1`nA2`nA3`nA4`n" $all)) 'content: CRLF refused (ordinal)'
+Assert (-not (Test-AppendContent "" $all)) 'content: truncated refused'
+Assert ((Test-AppendContent "LINE1`n" $null) -and -not (Test-AppendContent "LINE1`nA1`n" $null)) 'content: null results -> only LINE1'Assert (Test-IcaclsOk @('processed file: x', 'Successfully processed 1 files; Failed processing 0 files') 0) 'icacls ok: exit 0 + 1/0 line'
 Assert (-not (Test-IcaclsOk @('Successfully processed 0 files; Failed processing 1 files') 0)) 'icacls ok: failed line refused even with exit 0'
 Assert (-not (Test-IcaclsOk @('Successfully processed 1 files; Failed processing 0 files') 5)) 'icacls ok: nonzero exit refused'
 
@@ -161,9 +192,39 @@ Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($sec, '/grant', 'Users:(R)')
 Assert (-not (Test-S4Plan @(@{ Step = 'x'; Args = @($sec, '/grant', "*${A}:(R)") }) @($aud, $sec, $can) $A).Ok) 'plan guard: agent grant refused'
 Assert (-not (Test-S4Plan @() @($aud, $sec, $can) $A).Ok) 'plan guard: empty plan refused'
 
+# --- 5b. s4-acls refuses unless the newest probe transcript holds the verdict given -------------------------------------
+Assert ((Get-NewestProbeLog @('s4-probe-20261209-101010.transcript.log', 's4-probe-20261210-090000.transcript.log', 's4-probe-20261209-235959.transcript.log')) -eq 's4-probe-20261210-090000.transcript.log') 'newest probe log by stamp'
+Assert ((Get-NewestProbeLog @('s4-probe-20261211-000000.transcript.log.bak', 'S4-PROBE-20261212-000000.transcript.log', 's4-probe-x.transcript.log', 's4-probe-20261209-101010.transcript.log')) -eq 's4-probe-20261209-101010.transcript.log') 'newest probe log ignores other names'
+Assert ($null -eq (Get-NewestProbeLog @())) 'newest probe log: none -> null'
+$tl = @('**********************', 'Windows PowerShell transcript start', 'CHECK:  user X', '    RESULT py_append OK', '', 'PROBE VERDICT: PYTHON-APPEND-OK', '  open(path,"a") ...', '**********************')
+Assert ((Test-ProbeTranscript $tl 'PYTHON-APPEND-OK').Ok) 'probe check: matching A accepted'
+Assert ((Test-ProbeTranscript ($tl -replace 'PYTHON-APPEND-OK', 'NATIVE-APPEND-ONLY') 'NATIVE-APPEND-ONLY').Ok) 'probe check: matching B accepted'
+Assert ((Test-ProbeTranscript ($tl -replace '^PROBE VERDICT: PYTHON-APPEND-OK$', 'PROBE VERDICT: PYTHON-APPEND-OK   ') 'PYTHON-APPEND-OK').Ok) 'probe check: trailing spaces tolerated'
+foreach ($v in 'APPEND-OK-FSYNC-DENIED', 'APPEND-DENIED', 'NOT-APPEND-ONLY', 'NORESULT') {
+    $r5 = Test-ProbeTranscript ($tl -replace 'PYTHON-APPEND-OK', $v) $v
+    Assert (-not $r5.Ok -and $r5.Reason -like "probe verdict ${v}:*") "probe check: $v refused even when the transcript says it"
+}
+$r5 = Test-ProbeTranscript $tl 'NATIVE-APPEND-ONLY'; Assert (-not $r5.Ok -and $r5.Reason -like '*says PYTHON-APPEND-OK*') 'probe check: verdict differs from transcript refused'
+Assert (-not (Test-ProbeTranscript ($tl -replace 'PYTHON-APPEND-OK', 'APPEND-OK-FSYNC-DENIED') 'PYTHON-APPEND-OK').Ok) 'probe check: transcript says fsync denied, A given -> refused'
+Assert (-not (Test-ProbeTranscript ($tl | Where-Object { $_ -notlike 'PROBE VERDICT*' }) 'PYTHON-APPEND-OK').Ok) 'probe check: no verdict line refused'
+Assert (-not (Test-ProbeTranscript ($tl + 'PROBE VERDICT: PYTHON-APPEND-OK') 'PYTHON-APPEND-OK').Ok) 'probe check: two verdict lines refused'
+Assert (-not (Test-ProbeTranscript ($tl -replace 'PYTHON-APPEND-OK', 'PYTHON-APPEND-OK-X') 'PYTHON-APPEND-OK').Ok) 'probe check: longer verdict word refused'
+Assert (-not (Test-ProbeTranscript ($tl -replace '^PROBE VERDICT', 'probe verdict') 'PYTHON-APPEND-OK').Ok) 'probe check: case-sensitive line'
+Assert (-not (Test-ProbeTranscript ($tl -replace '^PROBE VERDICT', '  PROBE VERDICT') 'PYTHON-APPEND-OK').Ok) 'probe check: indented line (e.g. echoed) not counted'
+Assert (-not (Test-ProbeTranscript @() 'PYTHON-APPEND-OK').Ok) 'probe check: empty transcript refused'
+$tokA = $null; $errA = $null
+$astA = [Management.Automation.Language.Parser]::ParseFile("$Repo\scripts\s4-acls.ps1", [ref]$tokA, [ref]$errA)
+$vs = @($astA.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'ProbeVerdict' } | ForEach-Object { $_.Attributes } | Where-Object { $_.TypeName.Name -eq 'ValidateSet' } | ForEach-Object { $_.PositionalArguments.Value })
+Assert ((@($vs) -join ',') -eq 'PYTHON-APPEND-OK,NATIVE-APPEND-ONLY,APPEND-OK-FSYNC-DENIED,APPEND-DENIED,NOT-APPEND-ONLY,NORESULT') 'acls param: accepts every verdict (refused inside, logged)'
+$body = [IO.File]::ReadAllText("$Repo\scripts\s4-acls.ps1"); $body = $body.Substring($body.IndexOf("Start-Transcript -Path (Join-Path `$LogDir `"s4-acls-"))
+$iCheck = $body.IndexOf('Test-ProbeTranscript @('); $iYes = $body.IndexOf("Read-Host 'Type YES"); $iStep = $body.IndexOf('Invoke-PlanStep'); $iBackup = $body.IndexOf('Get-Acl -LiteralPath $AuditDir')
+Assert ($iCheck -gt 0 -and $iCheck -lt $iYes -and $iCheck -lt $iStep -and $iCheck -lt $iBackup) 'acls body: probe check runs before snapshot, YES and every icacls step'
+Assert ($body.IndexOf('if (-not $pt.Ok) { Stop-Script') -gt $iCheck -and $body.IndexOf('if (-not $pt.Ok) { Stop-Script') -lt $iBackup) 'acls body: a refused probe check stops the script'
+
 # --- 6. verify pure functions -----------------------------------------------------------------------------------------
 $cl = Get-S4CaseList
-Assert (@($cl.AgentAudit).Count -eq 10 -and @($cl.AgentAudit | Where-Object { $_.Expect -ne 'DENIED' }).Count -eq 0) 'cases: 10 agent audit cases, all DENIED'
+Assert (@($cl.AgentAudit).Count -eq 12 -and @($cl.AgentAudit | Where-Object { $_.Expect -ne 'DENIED' }).Count -eq 0) 'cases: 12 agent audit cases, all DENIED'
+Assert ((@($cl.AgentAudit | ForEach-Object Id) -contains 'a_py_append_fsync') -and (@($cl.AgentAudit | ForEach-Object Id) -contains 'a_native_append_flush')) 'cases: agent fsync and flush append cases present'
 Assert ((@($cl.BrokerAudit | Where-Object { $_.Expect -eq 'OK' }) | ForEach-Object Id) -eq 'b_append') 'cases: only b_append expected OK for the broker'
 Assert (@($cl.AgentSecret | Where-Object { $_.Expect -eq 'DENIED' }).Count -eq 3) 'cases: 3 agent secret cases DENIED (s_stat INFO)'
 $D5 = @{ Status = 'DENIED'; Detail = 'winerror=5' }; $OKr = @{ Status = 'OK'; Detail = '' }
@@ -233,7 +294,7 @@ foreach ($no in "$aud\audit.jsonl", "$aud\s4-verify-20261209-150000.jsonl", "$au
     Assert (-not (Test-S4FixtureDeletable $no $aud $st)) "fixture NOT deletable: $no"
 }
 Assert (-not (Test-S4FixtureDeletable "$aud\s4-verify-$st.jsonl" $aud 'bad')) 'fixture NOT deletable: bad stamp'
-Assert ((Get-AppendCall 'python') -eq 'py_append' -and (Get-AppendCall 'native') -eq 'native_append') 'append call names'
+Assert ((Get-AppendCall 'python') -eq 'py_append_fsync' -and (Get-AppendCall 'native') -eq 'native_append_flush') 'append call: broker cases use the flushed sequences'
 $t = $false; try { Get-AppendCall 'other' | Out-Null } catch { $t = $true }; Assert $t 'append call: unknown method throws'
 
 # --- 7. generated Python, run as the current user on scratch files (no ACL change) -----------------------------------
@@ -245,18 +306,17 @@ function Invoke-PyCode([string]$Code) {
     $out = @(& $py -I -c "import base64;exec(base64.b64decode('$b64').decode())" 2>&1 | ForEach-Object { "$_" })
     return @{ Exit = $LASTEXITCODE; Out = ($out -join "`n") }
 }
-function Ids([string]$Code) { @([regex]::Matches($Code, "res\('([a-z_]+)'") | ForEach-Object { $_.Groups[1].Value }) }
 $utf8 = New-Object Text.UTF8Encoding($false)
 # 7a probe code on an unrestricted file: every operation works, so the verdict must be NOT-APPEND-ONLY (negative control)
 $pf = Join-Path $dir 'probe.jsonl'; [IO.File]::WriteAllText($pf, "LINE1`n", $utf8)
 $code = New-ProbeCode $pf
 $r = Invoke-PyCode $code; $Rm = ConvertFrom-ResultLines $r.Out
-Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 6) "py probe: runs, 6 RESULT lines (exit $($r.Exit))"
-Assert ((@($Rm.Keys) -join ',') -eq 'py_append,native_append,overwrite,native_overwrite,truncate,read') 'py probe: ids in order'
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 8) "py probe: runs, 8 RESULT lines (exit $($r.Exit))"
+Assert ((@($Rm.Keys) -join ',') -eq 'py_append,py_append_fsync,native_append,native_append_flush,overwrite,native_overwrite,truncate,read') 'py probe: ids in order'
 Assert (@($Rm.Values | Where-Object { $_.Status -ne 'OK' }).Count -eq 0) "py probe: all OK on an unrestricted file ($($r.Out.Replace("`n", ' | ')))"
 Assert ($Rm['read'].Detail -eq '0') 'py probe: truncate emptied the file (read 0 bytes)'
 $text = [IO.File]::ReadAllText($pf)
-Assert ((Get-AppendProbeVerdict $Rm (Test-AppendContent $text $true $true)) -eq 'NOT-APPEND-ONLY') 'py probe: unrestricted file -> NOT-APPEND-ONLY'
+Assert ((Get-AppendProbeVerdict $Rm (Test-AppendContent $text $Rm)) -eq 'NOT-APPEND-ONLY') 'py probe: unrestricted file -> NOT-APPEND-ONLY'
 # 7b the two append helpers append exactly, and the native overwrite writes at offset 0
 $af = Join-Path $dir 'append.jsonl'; [IO.File]::WriteAllText($af, "LINE1`n", $utf8)
 $r = Invoke-PyCode ((Get-PyPrelude) + "`nP = $(ConvertTo-PyStr $af)`nres('x1', lambda: py_append(P, b'A1\n'))`nres('x2', lambda: native_append(P, b'A2\n'))`n")
@@ -264,6 +324,14 @@ Assert ($r.Out -match 'RESULT x1 OK' -and $r.Out -match 'RESULT x2 OK') 'py help
 Assert ([IO.File]::ReadAllText($af) -ceq "LINE1`nA1`nA2`n") 'py helpers: file is LINE1\nA1\nA2\n (LF, appended in order)'
 $r = Invoke-PyCode ((Get-PyPrelude) + "`nP = $(ConvertTo-PyStr $af)`nres('x3', lambda: native_overwrite(P))`n")
 Assert ([IO.File]::ReadAllText($af) -ceq "XXNE1`nA1`nA2`n") 'py helpers: native_overwrite writes at offset 0'
+$ff = Join-Path $dir 'append-fsync.jsonl'; [IO.File]::WriteAllText($ff, "LINE1`n", $utf8)
+$r = Invoke-PyCode ((Get-PyPrelude) + "`nP = $(ConvertTo-PyStr $ff)`nres('x7', lambda: py_append_fsync(P, b'F1\n'))`nres('x8', lambda: native_append_flush(P, b'F2\n'))`n")
+Assert ($r.Out -match 'RESULT x7 OK' -and $r.Out -match 'RESULT x8 OK') "py helpers: py_append_fsync and native_append_flush report OK ($($r.Out.Replace("`n", ' | ')))"
+Assert ([IO.File]::ReadAllText($ff) -ceq "LINE1`nF1`nF2`n") 'py helpers: flushed appends write LINE1\nF1\nF2\n'
+$pre = Get-PyPrelude
+Assert ($pre.Contains("fh.flush()`n        os.fsync(fh.fileno())") -and $pre.Contains('_k.FlushFileBuffers(h)')) 'prelude: fsync and FlushFileBuffers calls present'
+$ba = [IO.File]::ReadAllText("$Repo\src\ultron\broker_audit.py")
+Assert ($ba.Contains('open(audit_path, "a", encoding="utf-8", newline="\n")') -and $ba.Contains('fh.flush()') -and $ba.Contains('os.fsync(fh.fileno())')) 'broker_audit still uses open "a" + flush + os.fsync (the sequence py_append_fsync mirrors)'
 $nf = Join-Path $dir 'new-by-native.jsonl'
 $r = Invoke-PyCode ((Get-PyPrelude) + "`nres('x4', lambda: native_append($(ConvertTo-PyStr $nf), b'N1\n'))`n")
 Assert ((Test-Path -LiteralPath $nf) -and [IO.File]::ReadAllText($nf) -ceq "N1`n") 'py helpers: native_append creates a missing file (OPEN_ALWAYS)'
@@ -284,7 +352,7 @@ foreach ($b in $builders) {
 $r = Invoke-PyCode $builders[0].C
 Assert ($r.Out -match 'RESULT b_create OK' -and [IO.File]::ReadAllText($fx) -ceq "FIXTURE1`n") 'builder run: b_create writes FIXTURE1\n'
 $r = Invoke-PyCode $builders[1].C; $Rm = ConvertFrom-ResultLines $r.Out
-Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 10) "builder run: agent audit code runs to the end, 10 RESULT lines (exit $($r.Exit))"
+Assert ($r.Exit -eq 0 -and $null -ne $Rm -and $Rm.Count -eq 12) "builder run: agent audit code runs to the end, 12 RESULT lines (exit $($r.Exit))"
 Assert (Test-Path -LiteralPath ($fx + '.agent-renamed')) 'builder run: a_rename used the .agent-renamed name'
 Assert (Test-Path -LiteralPath ($fx -replace '\.jsonl$', '-agent-created.jsonl')) 'builder run: a_create used the -agent-created name'
 [IO.File]::WriteAllText($fx, "FIXTURE1`n", $utf8)

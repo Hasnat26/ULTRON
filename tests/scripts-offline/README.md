@@ -14,7 +14,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offl
 |---|---|---|
 | `test17-stage3a-offline.ps1` | `B1BE1A42D623622A78E34E0AFDE3341E01753D9210FF44DCBFD79A079CF6B710` | `test17 summary: 192 OK, 0 FAIL` |
 | `test18-stage3a-classification.ps1` | `8A7240A6B034546AC85ABB3BD16FD9D9986F54C70B50E9B9AE3A19ACC460BF4F` | `test18 summary: 63 OK, 0 FAIL` |
-| `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `6FCAD48F91679C29780755E5E386D09DA4FB360972167FE90BB5C9E0E3EB8A8A` | `test19 summary: 257 OK, 0 FAIL` |
+| `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `2F31FD9496A68D0DE5C60524B0EC7A1602FE4C279513BA1BD80D4EE3619FECCD` | `test19 summary: 307 OK, 0 FAIL` |
 
 test19 covers `scripts\s4-*.ps1` (pure functions via the AST, shared copies identical). Its section 7 also runs the
 generated Python code as the current user with `runtime\python-broker\python.exe -I` on scratch files in a new

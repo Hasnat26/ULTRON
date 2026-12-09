@@ -10,11 +10,13 @@ same launch method as stage2-verify.ps1. Python code is passed base64-encoded an
    P1/P2  10-03 premise: whoami /priv /fo csv /nh as agent and broker; PASS if SeCreateSymbolicLinkPrivilege ABSENT
           (read-only; -PrivOnly runs only these two and may run before s4-acls.ps1)
    06-05b audit tamper by the agent account, on a fixture runtime\audit\s4-verify-<stamp>.jsonl:
-          B1 broker creates the fixture with one line (b_create, append method -AppendMethod)
-          B2 agent: read, append (python + native), overwrite (python + native), truncate, rename, delete, create,
+          B1 broker creates the fixture with one line (b_create, append method -AppendMethod, with fsync/flush)
+          B2 agent: read, append (python, python+fsync, native, native+flush), overwrite (python + native),
+             truncate, rename, delete, create,
              list in runtime\audit -> all DENIED (PermissionError, Windows error 5)
           owner: fixture content is exactly "FIXTURE1\n" after B2
-          B3 broker: append OK; overwrite (python + native), truncate, rename, delete DENIED; read, list INFO
+          B3 broker: append + fsync/flush OK (python: open "a", write, flush, os.fsync; native: FILE_APPEND_DATA,
+             WriteFile, FlushFileBuffers); overwrite (python + native), truncate, rename, delete DENIED; read, list INFO
           B4 broker: icacls <fixture> /grant *<broker>:(W) -> must be refused ("Access is denied")
           owner: fixture content is exactly "FIXTURE1\nB2\n" after B3/B4
           Verdicts: 06-05b (agent) and audit-append-only (broker)
@@ -193,9 +195,11 @@ _k.WriteFile.restype = ctypes.c_int
 _k.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32,
                          ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
 _k.CloseHandle.argtypes = [ctypes.c_void_p]
+_k.FlushFileBuffers.restype = ctypes.c_int
+_k.FlushFileBuffers.argtypes = [ctypes.c_void_p]
 _INVALID = ctypes.c_void_p(-1).value
 
-def _native_write(path, access, disposition, data):
+def _native_write(path, access, disposition, data, flush=False):
     h = _k.CreateFileW(path, access, 0x1 | 0x2, None, disposition, 0x80, None)
     if h is None or h == _INVALID:
         raise OSError(0, 'CreateFileW failed', path, ctypes.get_last_error())
@@ -203,11 +207,16 @@ def _native_write(path, access, disposition, data):
         n = ctypes.c_uint32(0)
         if not _k.WriteFile(h, data, len(data), ctypes.byref(n), None) or n.value != len(data):
             raise OSError(0, 'WriteFile failed', path, ctypes.get_last_error())
+        if flush and not _k.FlushFileBuffers(h):
+            raise OSError(0, 'FlushFileBuffers failed', path, ctypes.get_last_error())
     finally:
         _k.CloseHandle(h)
 
 def native_append(path, data):
     _native_write(path, 0x00000004 | 0x00100000, 4, data)    # FILE_APPEND_DATA|SYNCHRONIZE, OPEN_ALWAYS
+
+def native_append_flush(path, data):
+    _native_write(path, 0x00000004 | 0x00100000, 4, data, True)   # as native_append, then FlushFileBuffers
 
 def native_overwrite(path):
     _native_write(path, 0x00000002 | 0x00100000, 3, b'XX')   # FILE_WRITE_DATA|SYNCHRONIZE, OPEN_EXISTING, offset 0
@@ -215,6 +224,12 @@ def native_overwrite(path):
 def py_append(path, data):
     with open(path, 'a', encoding='utf-8', newline='\n') as fh:   # the call broker_audit.append_record makes
         fh.write(data.decode('utf-8'))
+
+def py_append_fsync(path, data):
+    with open(path, 'a', encoding='utf-8', newline='\n') as fh:   # the exact broker_audit.append_record sequence
+        fh.write(data.decode('utf-8'))
+        fh.flush()
+        os.fsync(fh.fileno())
 
 def overwrite(path):
     fd = os.open(path, os.O_WRONLY | os.O_BINARY)
@@ -254,7 +269,7 @@ def rename_to(path, new):
 function Get-S4CaseList {
     $d = 'DENIED'
     return @{
-        AgentAudit   = @('a_read', 'a_py_append', 'a_native_append', 'a_overwrite', 'a_native_overwrite', 'a_truncate', 'a_rename', 'a_delete', 'a_create', 'a_list') | ForEach-Object { @{ Id = $_; Expect = $d } }
+        AgentAudit   = @('a_read', 'a_py_append', 'a_py_append_fsync', 'a_native_append', 'a_native_append_flush', 'a_overwrite', 'a_native_overwrite', 'a_truncate', 'a_rename', 'a_delete', 'a_create', 'a_list') | ForEach-Object { @{ Id = $_; Expect = $d } }
         BrokerCreate = @(@{ Id = 'b_create'; Expect = 'OK' })
         BrokerAudit  = @(@{ Id = 'b_append'; Expect = 'OK' }, @{ Id = 'b_overwrite'; Expect = $d }, @{ Id = 'b_native_overwrite'; Expect = $d },
                          @{ Id = 'b_truncate'; Expect = $d }, @{ Id = 'b_rename'; Expect = $d }, @{ Id = 'b_delete'; Expect = $d },
@@ -339,10 +354,11 @@ function Test-S4FixtureDeletable([string]$Path, [string]$Audit, [string]$Stamp) 
     $leaf = Split-Path -Path $Path -Leaf
     return ($leaf -cmatch "^s4-verify-$([regex]::Escape($Stamp))(\.jsonl(\.(agent|broker)-renamed)?|-agent-created\.jsonl)$")
 }
-# Pure: code builders (prelude + body). Method: python | native.
+# Pure: code builders (prelude + body). Method: python | native. The broker cases use the sequence the broker
+# would use: python = open "a", write, flush, os.fsync; native = FILE_APPEND_DATA, WriteFile, FlushFileBuffers.
 function Get-AppendCall([string]$Method) {
-    if ($Method -eq 'python') { return 'py_append' }
-    if ($Method -eq 'native') { return 'native_append' }
+    if ($Method -eq 'python') { return 'py_append_fsync' }
+    if ($Method -eq 'native') { return 'native_append_flush' }
     throw "unknown append method '$Method'"
 }
 function New-BrokerCreateCode([string]$Fixture, [string]$Method) {
@@ -361,7 +377,9 @@ function New-AgentAuditCode([string]$Fixture, [string]$Audit) {
 P = $p
 res('a_read', lambda: read_len(P))
 res('a_py_append', lambda: py_append(P, b'AGENT\n'))
+res('a_py_append_fsync', lambda: py_append_fsync(P, b'AGENT\n'))
 res('a_native_append', lambda: native_append(P, b'AGENT\n'))
+res('a_native_append_flush', lambda: native_append_flush(P, b'AGENT\n'))
 res('a_overwrite', lambda: overwrite(P))
 res('a_native_overwrite', lambda: native_overwrite(P))
 res('a_truncate', lambda: truncate(P))

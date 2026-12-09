@@ -6,11 +6,15 @@ sections 3-5). Elevated, owner only. NOT RUN YET. Every effect is UNVERIFIED unt
 scripts\s4-verify.ps1 has passed.
 
 Run ONLY after scripts\s4-audit-append-probe.ps1 reported PYTHON-APPEND-OK or NATIVE-APPEND-ONLY; pass that verdict.
-Any other probe verdict means the append-only ACL design does not hold (design section 3.2): do not run this.
+Any other probe verdict (APPEND-OK-FSYNC-DENIED, APPEND-DENIED, NOT-APPEND-ONLY, NORESULT) means the append-only
+ACL design does not hold as designed (design section 3.2): the script accepts the value only to refuse it, logged.
+The verdict given must also be the one line "PROBE VERDICT: <verdict>" in the NEWEST logs\s4-probe-*.transcript.log
+(by the stamp in its name); otherwise the script refuses before any change. This guards against owner slips only:
+logs\ is writable by hasna, so it is not a tamper-proof record.
 
 Does ONLY this, in this order:
-   1. pre-checks: elevated; user is hasna; both accounts exist; runtime\audit exists and is EMPTY;
-      runtime\secrets does not exist
+   1. pre-checks: -ProbeVerdict is A or B and matches the newest probe transcript (Test-ProbeTranscript);
+      elevated; user is hasna; both accounts exist; runtime\audit exists and is EMPTY; runtime\secrets does not exist
    2. snapshot to backups\s4-<stamp>-*: SIDs, SDDL and icacls of runtime and runtime\audit (before)
    3. guard on the planned icacls argument lists (Test-S4Plan); print the plan; YES
    4. runtime\audit:
@@ -37,7 +41,7 @@ inheritance stay two ACEs; the exact read-back masks. The read-back guard refuse
 How to run (owner only), from an unelevated prompt:
   Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\s4-acls.ps1','-ProbeVerdict','<PYTHON-APPEND-OK|NATIVE-APPEND-ONLY>'
 #>
-param([Parameter(Mandatory = $true)][ValidateSet('PYTHON-APPEND-OK', 'NATIVE-APPEND-ONLY')][string]$ProbeVerdict)
+param([Parameter(Mandatory = $true)][ValidateSet('PYTHON-APPEND-OK', 'NATIVE-APPEND-ONLY', 'APPEND-OK-FSYNC-DENIED', 'APPEND-DENIED', 'NOT-APPEND-ONLY', 'NORESULT')][string]$ProbeVerdict)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -196,9 +200,11 @@ _k.WriteFile.restype = ctypes.c_int
 _k.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32,
                          ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
 _k.CloseHandle.argtypes = [ctypes.c_void_p]
+_k.FlushFileBuffers.restype = ctypes.c_int
+_k.FlushFileBuffers.argtypes = [ctypes.c_void_p]
 _INVALID = ctypes.c_void_p(-1).value
 
-def _native_write(path, access, disposition, data):
+def _native_write(path, access, disposition, data, flush=False):
     h = _k.CreateFileW(path, access, 0x1 | 0x2, None, disposition, 0x80, None)
     if h is None or h == _INVALID:
         raise OSError(0, 'CreateFileW failed', path, ctypes.get_last_error())
@@ -206,11 +212,16 @@ def _native_write(path, access, disposition, data):
         n = ctypes.c_uint32(0)
         if not _k.WriteFile(h, data, len(data), ctypes.byref(n), None) or n.value != len(data):
             raise OSError(0, 'WriteFile failed', path, ctypes.get_last_error())
+        if flush and not _k.FlushFileBuffers(h):
+            raise OSError(0, 'FlushFileBuffers failed', path, ctypes.get_last_error())
     finally:
         _k.CloseHandle(h)
 
 def native_append(path, data):
     _native_write(path, 0x00000004 | 0x00100000, 4, data)    # FILE_APPEND_DATA|SYNCHRONIZE, OPEN_ALWAYS
+
+def native_append_flush(path, data):
+    _native_write(path, 0x00000004 | 0x00100000, 4, data, True)   # as native_append, then FlushFileBuffers
 
 def native_overwrite(path):
     _native_write(path, 0x00000002 | 0x00100000, 3, b'XX')   # FILE_WRITE_DATA|SYNCHRONIZE, OPEN_EXISTING, offset 0
@@ -218,6 +229,12 @@ def native_overwrite(path):
 def py_append(path, data):
     with open(path, 'a', encoding='utf-8', newline='\n') as fh:   # the call broker_audit.append_record makes
         fh.write(data.decode('utf-8'))
+
+def py_append_fsync(path, data):
+    with open(path, 'a', encoding='utf-8', newline='\n') as fh:   # the exact broker_audit.append_record sequence
+        fh.write(data.decode('utf-8'))
+        fh.flush()
+        os.fsync(fh.fileno())
 
 def overwrite(path):
     fd = os.open(path, os.O_WRONLY | os.O_BINARY)
@@ -256,6 +273,24 @@ def rename_to(path, new):
 function Test-IcaclsOk([string[]]$Out, $Code) {
     return ("$Code" -eq '0') -and (@($Out | Where-Object { "$_" -match 'Successfully processed 1 files; Failed processing 0 files' }).Count -eq 1)
 }
+# Pure (apply only): the newest probe transcript name (by the yyyyMMdd-HHmmss stamp in the name), or $null.
+function Get-NewestProbeLog([string[]]$Names) {
+    $ok = @(@($Names) | Where-Object { "$_" -cmatch '^s4-probe-\d{8}-\d{6}\.transcript\.log$' } | Sort-Object)
+    if ($ok.Count -eq 0) { return $null }
+    return $ok[-1]
+}
+# Pure (apply only): the probe verdict given must be A or B and must equal the single "PROBE VERDICT: <v>" line of
+# the probe transcript. Returns @{ Ok; Reason }.
+function Test-ProbeTranscript([string[]]$Lines, [string]$Verdict) {
+    if ($Verdict -cne 'PYTHON-APPEND-OK' -and $Verdict -cne 'NATIVE-APPEND-ONLY') {
+        return @{ Ok = $false; Reason = "probe verdict ${Verdict}: the append-only ACL design does not apply (design section 3.2); owner decision needed" }
+    }
+    $found = @(@($Lines) | ForEach-Object { if ("$_".TrimEnd() -cmatch '^PROBE VERDICT: ([A-Z-]+)$') { $Matches[1] } })
+    if ($found.Count -eq 0) { return @{ Ok = $false; Reason = 'the newest probe transcript has no "PROBE VERDICT:" line (probe not completed)' } }
+    if ($found.Count -gt 1) { return @{ Ok = $false; Reason = "the newest probe transcript has $($found.Count) verdict lines" } }
+    if ($found[0] -cne $Verdict) { return @{ Ok = $false; Reason = "the newest probe transcript says $($found[0]), not $Verdict" } }
+    return @{ Ok = $true; Reason = '' }
+}
 # Pure (apply only): the planned icacls argument lists, in order. Shown in the plan and executed exactly as shown.
 function Get-S4AclPlan([string]$OwnerSid, [string]$AgentSid, [string]$BrokerSid, [string]$Audit, [string]$Secrets, [string]$CanaryPath) {
     return @(
@@ -291,6 +326,11 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Start-Transcript -Path (Join-Path $LogDir "s4-acls-$stamp.transcript.log") | Out-Null
 try {
     Write-Host "ULTRON S4 ACLs (audit append design, secret location); probe verdict given: $ProbeVerdict"
+    $probeLog = Get-NewestProbeLog @(Get-ChildItem -LiteralPath $LogDir -Filter 's4-probe-*.transcript.log' -File | ForEach-Object Name)
+    if ($null -eq $probeLog) { Stop-Script 'no logs\s4-probe-<stamp>.transcript.log found; run scripts\s4-audit-append-probe.ps1 first' }
+    $pt = Test-ProbeTranscript @(Get-Content -LiteralPath (Join-Path $LogDir $probeLog)) $ProbeVerdict
+    if (-not $pt.Ok) { Stop-Script "probe check: $($pt.Reason); nothing changed" }
+    Write-Check "probe transcript $probeLog says PROBE VERDICT: $ProbeVerdict"
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Stop-Script 'not elevated' }
     if ($id.Name -notmatch '\\hasna$') { Stop-Script "user is $($id.Name), not hasna" }

@@ -6,7 +6,7 @@ Owner only, UNELEVATED, as hasna. Touches nothing outside a NEW folder .pytest_t
 
 Question it answers: does Python open(path, "a") (the call broker_audit.append_record uses) work for a principal
 that holds only AppendData (+ ReadAttributes, Synchronize) and NOT WriteData on an existing file? And does a native
-CreateFileW(FILE_APPEND_DATA) append work? And are overwrite / truncate refused?
+CreateFileW(FILE_APPEND_DATA) append work? Do os.fsync / FlushFileBuffers work on such a handle? Are overwrite / truncate refused?
 
 Does ONLY this, in order:
    1. pre-checks: NOT elevated; user is hasna; runtime\python-broker\python.exe exists; the probe folder is new
@@ -14,12 +14,15 @@ Does ONLY this, in order:
    3. prints the plan; YES
    4. icacls <probe.jsonl> /inheritance:r /grant:r *<hasna SID>:(AD,RA,S)   (this ONE file only)
       read-back: SDDL printed; Get-SdSummary must show exactly one ACE: allow hasna 0x100084, not inherited
-   5. runs runtime\python-broker\python.exe -I as hasna with the probe code (printed): py_append, native_append,
-      overwrite, native_overwrite, truncate, read; each prints "RESULT <id> OK|DENIED|ERROR[:detail]"
+   5. runs runtime\python-broker\python.exe -I as hasna with the probe code (printed): py_append, py_append_fsync
+      (open "a", write, flush, os.fsync: the exact broker_audit sequence), native_append, native_append_flush
+      (FILE_APPEND_DATA, WriteFile, FlushFileBuffers), overwrite, native_overwrite, truncate, read;
+      each prints "RESULT <id> OK|DENIED|ERROR[:detail]"
    6. restores the file DACL: icacls <probe.jsonl> /grant:r *<hasna SID>:(F)  (owner's implicit WRITE_DAC)
    7. reads the final content and prints "PROBE VERDICT: <verdict>" (Get-AppendProbeVerdict)
 Nothing is deleted (the probe folder stays for the owner). Stops on the first error.
-Verdicts: PYTHON-APPEND-OK | NATIVE-APPEND-ONLY | APPEND-DENIED | NOT-APPEND-ONLY | NORESULT (design section 3.2).
+Verdicts: PYTHON-APPEND-OK | NATIVE-APPEND-ONLY | APPEND-OK-FSYNC-DENIED | APPEND-DENIED | NOT-APPEND-ONLY | NORESULT
+(design section 3.2). A and B require the fsync/flush case of that method as well.
 Limits (UNVERIFIED until run): the principal is the file's OWNER (implicit READ_CONTROL/WRITE_DAC, no data rights);
 it does not test creation of a NEW file under an inherited AppendData ACE (s4-verify.ps1 case b_create does).
 How to run (owner), from an unelevated Windows PowerShell:
@@ -180,9 +183,11 @@ _k.WriteFile.restype = ctypes.c_int
 _k.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32,
                          ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
 _k.CloseHandle.argtypes = [ctypes.c_void_p]
+_k.FlushFileBuffers.restype = ctypes.c_int
+_k.FlushFileBuffers.argtypes = [ctypes.c_void_p]
 _INVALID = ctypes.c_void_p(-1).value
 
-def _native_write(path, access, disposition, data):
+def _native_write(path, access, disposition, data, flush=False):
     h = _k.CreateFileW(path, access, 0x1 | 0x2, None, disposition, 0x80, None)
     if h is None or h == _INVALID:
         raise OSError(0, 'CreateFileW failed', path, ctypes.get_last_error())
@@ -190,11 +195,16 @@ def _native_write(path, access, disposition, data):
         n = ctypes.c_uint32(0)
         if not _k.WriteFile(h, data, len(data), ctypes.byref(n), None) or n.value != len(data):
             raise OSError(0, 'WriteFile failed', path, ctypes.get_last_error())
+        if flush and not _k.FlushFileBuffers(h):
+            raise OSError(0, 'FlushFileBuffers failed', path, ctypes.get_last_error())
     finally:
         _k.CloseHandle(h)
 
 def native_append(path, data):
     _native_write(path, 0x00000004 | 0x00100000, 4, data)    # FILE_APPEND_DATA|SYNCHRONIZE, OPEN_ALWAYS
+
+def native_append_flush(path, data):
+    _native_write(path, 0x00000004 | 0x00100000, 4, data, True)   # as native_append, then FlushFileBuffers
 
 def native_overwrite(path):
     _native_write(path, 0x00000002 | 0x00100000, 3, b'XX')   # FILE_WRITE_DATA|SYNCHRONIZE, OPEN_EXISTING, offset 0
@@ -202,6 +212,12 @@ def native_overwrite(path):
 def py_append(path, data):
     with open(path, 'a', encoding='utf-8', newline='\n') as fh:   # the call broker_audit.append_record makes
         fh.write(data.decode('utf-8'))
+
+def py_append_fsync(path, data):
+    with open(path, 'a', encoding='utf-8', newline='\n') as fh:   # the exact broker_audit.append_record sequence
+        fh.write(data.decode('utf-8'))
+        fh.flush()
+        os.fsync(fh.fileno())
 
 def overwrite(path):
     fd = os.open(path, os.O_WRONLY | os.O_BINARY)
@@ -243,35 +259,52 @@ function New-ProbeCode([string]$Path) {
 
 P = $p
 res('py_append', lambda: py_append(P, b'A1\n'))
-res('native_append', lambda: native_append(P, b'A2\n'))
+res('py_append_fsync', lambda: py_append_fsync(P, b'A2\n'))
+res('native_append', lambda: native_append(P, b'A3\n'))
+res('native_append_flush', lambda: native_append_flush(P, b'A4\n'))
 res('overwrite', lambda: overwrite(P))
 res('native_overwrite', lambda: native_overwrite(P))
 res('truncate', lambda: truncate(P))
 res('read', lambda: read_len(P))
 "@
 }
-# Pure (probe only): the final file text must be LINE1 followed by exactly the appends that reported OK.
-function Test-AppendContent([string]$Text, [bool]$PyOk, [bool]$NativeOk) {
-    $want = "LINE1`n"
-    if ($PyOk) { $want += "A1`n" }
-    if ($NativeOk) { $want += "A2`n" }
-    return [string]::Equals($Text, $want, [StringComparison]::Ordinal)
+# Pure (probe only): the probe's append cases, in run order: id, line written, and whether its line may be present
+# although the case reported DENIED (fsync / FlushFileBuffers can fail AFTER the write succeeded).
+function Get-ProbeAppendCases {
+    return @(@{ Id = 'py_append'; Line = "A1`n"; MayRemain = $false }, @{ Id = 'py_append_fsync'; Line = "A2`n"; MayRemain = $true },
+             @{ Id = 'native_append'; Line = "A3`n"; MayRemain = $false }, @{ Id = 'native_append_flush'; Line = "A4`n"; MayRemain = $true })
+}
+# Pure (probe only): the final file text must be LINE1 followed, in order, by the line of every append case that
+# reported OK; a DENIED fsync/flush case may or may not have left its line; any other case must have left none.
+function Test-AppendContent([string]$Text, $R) {
+    $cands = @("LINE1`n")
+    foreach ($c in Get-ProbeAppendCases) {
+        $st = ''
+        if ($null -ne $R -and $R.Contains($c.Id)) { $st = $R[$c.Id].Status }
+        if ($st -eq 'OK') { $cands = @($cands | ForEach-Object { $_ + $c.Line }) }
+        elseif ($c.MayRemain -and $st -eq 'DENIED') { $cands = @($cands) + @($cands | ForEach-Object { $_ + $c.Line }) }
+    }
+    return (@($cands | Where-Object { [string]::Equals($Text, $_, [StringComparison]::Ordinal) }).Count -gt 0)
 }
 # Pure (probe only): verdict from the parsed results and the content check (design section 3.2).
+# A and B need the fsync/flush case of that method too (the broker flushes every record to disk).
 function Get-AppendProbeVerdict($R, [bool]$ContentOk) {
     if ($null -eq $R) { return 'NORESULT' }
-    foreach ($k in 'py_append', 'native_append', 'overwrite', 'native_overwrite', 'truncate', 'read') {
+    foreach ($k in 'py_append', 'py_append_fsync', 'native_append', 'native_append_flush', 'overwrite', 'native_overwrite', 'truncate', 'read') {
         if (-not $R.Contains($k)) { return 'NORESULT' }
         if ($R[$k].Status -eq 'ERROR') { return 'NORESULT' }
         if ($R[$k].Status -eq 'DENIED' -and -not (Test-DeniedResult $R[$k])) { return 'NORESULT' }
     }
     foreach ($k in 'overwrite', 'native_overwrite', 'truncate') { if ($R[$k].Status -eq 'OK') { return 'NOT-APPEND-ONLY' } }
     if (-not $ContentOk) { return 'NOT-APPEND-ONLY' }
-    if ($R['py_append'].Status -eq 'OK') { return 'PYTHON-APPEND-OK' }
-    if ($R['native_append'].Status -eq 'OK') { return 'NATIVE-APPEND-ONLY' }
+    # a flushed append that works while the plain append of the same method is refused is not explainable: inspect
+    if ($R['py_append_fsync'].Status -eq 'OK' -and $R['py_append'].Status -ne 'OK') { return 'NORESULT' }
+    if ($R['native_append_flush'].Status -eq 'OK' -and $R['native_append'].Status -ne 'OK') { return 'NORESULT' }
+    if ($R['py_append_fsync'].Status -eq 'OK') { return 'PYTHON-APPEND-OK' }
+    if ($R['native_append_flush'].Status -eq 'OK') { return 'NATIVE-APPEND-ONLY' }
+    if ($R['py_append'].Status -eq 'OK' -or $R['native_append'].Status -eq 'OK') { return 'APPEND-OK-FSYNC-DENIED' }
     return 'APPEND-DENIED'
-}
-# Pure: icacls succeeded on exactly one file.
+}# Pure: icacls succeeded on exactly one file.
 function Test-IcaclsOk([string[]]$Out, $Code) {
     return ("$Code" -eq '0') -and (@($Out | Where-Object { "$_" -match 'Successfully processed 1 files; Failed processing 0 files' }).Count -eq 1)
 }
@@ -334,14 +367,13 @@ try {
     Write-Host "  final content (escaped): $($text.Replace("`n", '\n'))"
 
     $R = ConvertFrom-ResultLines ($pyOut -join "`n")
-    $pyOk = ($null -ne $R -and $R.Contains('py_append') -and $R['py_append'].Status -eq 'OK')
-    $naOk = ($null -ne $R -and $R.Contains('native_append') -and $R['native_append'].Status -eq 'OK')
-    $verdict = Get-AppendProbeVerdict $R (Test-AppendContent $text $pyOk $naOk)
+    $verdict = Get-AppendProbeVerdict $R (Test-AppendContent $text $R)
     Write-Host ''
     Write-Host "PROBE VERDICT: $verdict" -ForegroundColor Yellow
     switch ($verdict) {
-        'PYTHON-APPEND-OK'   { Write-Host '  open(path,"a") appends with AppendData only; overwrite and truncate were refused. Design 3.2 outcome A.' }
-        'NATIVE-APPEND-ONLY' { Write-Host '  open(path,"a") is refused; CreateFileW(FILE_APPEND_DATA) appends; overwrite and truncate refused. Design 3.2 outcome B.' }
+        'PYTHON-APPEND-OK'   { Write-Host '  open(path,"a") + write + flush + os.fsync (the broker sequence) works with AppendData only; overwrite and truncate were refused. Design 3.2 outcome A.' }
+        'NATIVE-APPEND-ONLY' { Write-Host '  the Python sequence is refused; CreateFileW(FILE_APPEND_DATA) + WriteFile + FlushFileBuffers works; overwrite and truncate refused. Design 3.2 outcome B.' }
+        'APPEND-OK-FSYNC-DENIED' { Write-Host '  an append works, but neither os.fsync nor FlushFileBuffers does with AppendData only. Design 3.2 outcome E: owner decision (drop fsync or fallback C); s4-acls.ps1 refuses this verdict.' }
         'APPEND-DENIED'      { Write-Host '  neither append path works with AppendData only. Design 3.2 outcome C (no append-only ACL design).' }
         'NOT-APPEND-ONLY'    { Write-Host '  an overwrite or truncate succeeded, or the content is wrong. The ACL does NOT give append-only. Design 3.2 outcome D.' }
         default              { Write-Host '  no usable result (missing/duplicate RESULT lines, ERROR, or DENIED with another code). Inspect the lines above.' }
