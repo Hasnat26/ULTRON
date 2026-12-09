@@ -109,7 +109,7 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
 - Security: `docs/security/phase-1-security-acceptance-v1.md` (release gates), `threat-model-v1.md`, `g0-test-cases-v1.md`.
 - Architecture: `docs/architecture/ultron-architecture-v1.md`, `broker-interface-v1.md`, `isolation-options-v1.md`.
 - Scripts: `scripts\` (table above). Tests: `tests/security/`. Transcripts: `logs\` (ignored). ACL backups and SID files: `backups\` (ignored).
-- Offline helper tests for the scripts (throwaway, ignored): `.pytest_tmp\eap-test\test*.ps1`, `.pytest_tmp\stage3a\test17-*.ps1`, `test18-*.ps1`.
+- Offline tests for the stage 3a scripts (committed, hashes in its README): `tests\scripts-offline\test17-*.ps1`, `test18-*.ps1`. Throwaway (ignored): `.pytest_tmp\eap-test\test*.ps1`.
 - Decisions: `docs/decision-log.md` (DL-045 RTK). Maintenance incl. RTK updates: `docs/maintenance.md`. Handoff command: `.claude/commands/handoff.md`.
 
 ## How to resume
