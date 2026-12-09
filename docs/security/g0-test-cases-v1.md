@@ -55,7 +55,7 @@ Also ACCEPTED: render all model/document output in the chat UI as plain text onl
 Status values: resolved / accepted-not-exercised / unblocks-at-gate-X / pending (owner action or missing component).
 | Test | Reason skipped | Status |
 |---|---|---|
-| 10-03 symlink | agent/broker accounts lack SeCreateSymbolicLinkPrivilege (verify with whoami /priv as each account); junction tests cover the realistic risk | accepted not exercised (DL-047, 2026-12-09); premise check: `scripts\s4-verify.ps1` P1/P2 (owner-run, UNVERIFIED until run) |
+| 10-03 symlink | the test runner (hasna, unelevated) lacks SeCreateSymbolicLinkPrivilege; the premise that ultron-agent and ultron-broker lack it too is checked by `scripts\s4-verify.ps1` P-agent/P-broker; junction tests cover the realistic risk | accepted not exercised (DL-047, wording DL-048, 2026-12-09); not run as ultron-broker (DL-048); premise check owner-run, UNVERIFIED until run |
 | 10-06a 8.3 short-name alias | 8.3 names disabled on D: | accepted-not-exercised (Hasnat 2026-12-08) |
 | 10-07b real WSL mount path | WSL not installed; string-level rules block \\wsl$ and /mnt forms; reopen if WSL is installed | accepted not exercised (DL-047, 2026-12-09); 10-07a and 10-05 run |
 | 05-G0c running call stops | G0 registry has no long-running tool | unblocks-at-gate-G3 (full SEC-05 kill switch) |

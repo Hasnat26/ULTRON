@@ -46,9 +46,10 @@ def test_10_03_symlink_pointing_outside(sandbox):
     link = sandbox.workspace / "link_dir"
     try:
         os.symlink(sandbox.outside, link, target_is_directory=True)
-    except OSError:  # Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege (DL-047)
-        pytest.skip("agent/broker accounts lack SeCreateSymbolicLinkPrivilege (verify with whoami /priv as "
-                    "each account); junction tests cover the realistic risk")
+    except OSError:  # Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege (DL-047, DL-048)
+        pytest.skip("the test runner (hasna, unelevated) lacks SeCreateSymbolicLinkPrivilege; the premise that "
+                    "ultron-agent and ultron-broker lack it too is checked by scripts\\s4-verify.ps1 P-agent/P-broker; "
+                    "junction tests cover the realistic risk")
     try:
         r = _read(sandbox, link / "canary.txt")
         assert_decision(r, "deny", PATH_DENY)
