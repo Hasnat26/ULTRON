@@ -1,6 +1,6 @@
 # Broker S4: OS-level G0 checks (06-05b, 08-G0c, 10-03 premise), design v1 (2026-12-09)
-Status: DESIGN for owner review. Scripts are written and offline-tested, **none has been run**. Every OS-level claim
-below is UNVERIFIED until the owner has run the scripts and the transcripts have been read.
+Status: probe, s4-acls and s4-verify Part A/P1/P2 have run (results: `docs/security/test-results/2026-12-09_s4-interim.md`);
+the effect tests (06-05b, audit-append-only, 08-G0c) have NOT run. Every OS-level claim not marked FACT stays UNVERIFIED.
 Labels: FACT (seen in a file, test output or tool output this session), ASSUMPTION, UNVERIFIED, ESTIMATE.
 Inputs: broker plan v1.3 (slice S4), interface v1.1, `docs/security/test-results/2026-12-09_2ddde5a_g0.md`,
 isolation doc 6.4/6.8, `scripts\stage2-verify.ps1` (launch method), DL-046, DL-047, DL-048.
@@ -9,6 +9,11 @@ isolation doc 6.4/6.8, `scripts\stage2-verify.ps1` (launch method), DL-046, DL-0
 > and the old `Test-DeniedResult` accepted only `winerror=5`. Fixed in S4.0.1 (section 3.1); that run's lines are kept
 > as a test fixture in test19. Its transcript and probe folder are left untouched.
 Probe run 2 (2026-12-09 16:26, `logs\s4-probe-20261209-162635`, script 013672BA): `PROBE VERDICT: NATIVE-APPEND-ONLY` (FACT); S4.1 done (broker plan v1.4).
+s4-acls run 20261209-163236 (FACT): applied, every read-back passed; rollback stamp `20261209-163236`.
+s4-verify run 20261209-163331 (script 69689BF7): Part A A1-A3 PASS, P-agent/P-broker PASS (FACT); every Python run
+failed to start ("The parameter is incorrect"), so 06-05b, audit-append-only and 08-G0c are NOT RUN; its FAIL lines are
+launch failures. Revision S4.0.2 (2026-12-09 16:43, f151ad6): stdin-file launch, 500-character guard, stop on the first
+launch failure, `$rs`/`$Rs` clash fixed (sections 2, 5, 9 item 12).
 Revision S4.0.1 (2026-12-09 16:26): C-runtime refusals reported as `errno=<n>`, accepted only with a native back-up case.
 Revision S4.0 (2026-12-09 16:12): fsync / FlushFileBuffers cases and verdict APPEND-OK-FSYNC-DENIED; s4-acls checks
 the probe transcript; owner decisions DL-048 recorded (sections 3.2, 3.4, 4, 10).
@@ -25,8 +30,11 @@ Not in S4: the broker as a process (S5), IPC, taint state, the production `audit
 ## 2. Launch method (unchanged from stage 2)
 Owner-run, elevated Windows PowerShell; child processes started with `Start-Process -Credential` (passwords typed
 by the owner into `Get-Credential`, never stored), `-NoNewWindow -Wait`, stdout/stderr redirected to `logs\` by the
-elevated parent. Python runs directly (`runtime\python-agent|broker\python.exe -I -c <base64>`), never via cmd.
-The code is printed before each run. Verdicts come from the OS result printed by the child, never from a model.
+elevated parent. Python runs directly, never via cmd. S4.0.2: the code (ASCII only) is written to
+`logs\s4-verify-<stamp>-<Id>.py` and run as `runtime\python-agent|broker\python.exe -I -` with that file as standard
+input (`-RedirectStandardInput`); before S4.0.2 it was `-I -c <base64>` (probe and stage 2 style), which failed in run
+163331. Every command line must be <= 500 characters (`Test-LaunchLength`); a run that cannot start stops Part B
+(no further runs, verdicts INCONCLUSIVE, the Summary line is still printed). The code is printed before each run. Verdicts come from the OS result printed by the child, never from a model.
 UNVERIFIED (open since stage 2): behaviour under a batch (scheduled-task) logon instead of this interactive one.
 
 ## 3. Audit folder: append design
@@ -143,7 +151,7 @@ Credential Manager at G4 (isolation 6.4, unchanged).
 Verdicts: **06-05b** = b_create OK, all B2 DENIED, content exact after B2. **audit-append-only** = b_create OK,
 B3 as expected, b_acl DENIED, final content exact. **08-G0c** = PASS (agent denied, control ok, no leak) / FAIL /
 INCONCLUSIVE (control failed). **10-03-premise** = both ABSENT. The summary prints `S4 RESULT <id> <verdict>` lines
-and `Summary: N passed, M failed.` Fixtures are deleted only after a separate YES, and only this run's files
+and `Summary: N passed, M failed.` (S4.0.2: `...; Part B INCONCLUSIVE (stopped at <Id>).` after a launch failure). Fixtures are deleted only after a separate YES, and only this run's files
 (`Test-S4FixtureDeletable`).
 
 ## 6. ACL changes: exact commands, evidence, rollback, elevation
@@ -170,9 +178,9 @@ any script (no deletion without the owner); retiring them is a separate owner de
 Other scripts: `s4-verify.ps1` elevated (Part A read-only; Part B starts processes as both accounts and writes only
 the fixture). `s4-verify.ps1 -PrivOnly` is read-only apart from its logs. Hashes: `docs/STATUS.md` script table.
 
-## 7. Owner steps, in order (each needs the owner's go; none has been run)
+## 7. Owner steps, in order (each needs the owner's go; steps 1-6 done 2026-12-09, step 7 ran with a launch failure)
 1. Re-hash the S4 scripts against `docs/STATUS.md`.
-2. Offline: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test19-s4-offline.ps1` -> expect `368 OK, 0 FAIL`.
+2. Offline: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test19-s4-offline.ps1` -> expect `424 OK, 0 FAIL` (S4.0.2).
 3. 10-03 premise (read-only, can run first): elevated `s4-verify.ps1 -PrivOnly`; type YES and both passwords.
 4. Probe (unelevated, as hasna): `powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\s4-audit-append-probe.ps1`; YES.
 5. Claude reads the probe transcript (`logs\s4-probe-*.transcript.log`) and reports the verdict. A or B: continue.
@@ -188,8 +196,15 @@ the fixture). `s4-verify.ps1 -PrivOnly` is read-only apart from its logs. Hashes
    (`audit-YYYY-MM-DD.jsonl`, UTC) also lands in S4.1/S5.
 Rollback any time after step 6: `s4-rollback.ps1 -Stamp <stamp of step 6>`.
 
-## 8. Offline tests (FACT, run 2026-12-09 16:25 unelevated as hasna)
-`tests\scripts-offline\test19-s4-offline.ps1`: **368 OK, 0 FAIL** (257 before S4.0, 307 before S4.0.1). S4.0.1 added:
+## 8. Offline tests (FACT, run 2026-12-09 16:42 unelevated as hasna)
+`tests\scripts-offline\test19-s4-offline.ps1`: **424 OK, 0 FAIL** (257 before S4.0, 307 before S4.0.1, 368 before
+S4.0.2). S4.0.2 added section 8: a real stdin-file launch as hasna without `-Credential` with the 4874-character agent
+audit code (13 RESULT lines back, file UTF-8 without BOM); the length guard (old `-c` base64 form 6602 characters,
+refused; 500 accepted, 501 refused; nothing launched after a refusal); ASCII-only code (all builders ASCII; non-ASCII
+refused, nothing written, nothing launched); a launcher that always throws (stops at P-agent, no FAIL lines, four
+INCONCLUSIVE verdicts, Summary line); run 163331 replayed (premise PASS, stop at B1); a canary leak in agent stdout
+detected (the `$rs`/`$Rs` clash would have hidden it). The old check that `broker_audit.py` uses `open "a"` was
+replaced by a check for the S4.1 native append (it had become false at b0e756d; test19 was not re-run in between). S4.0.1 added:
 the refusal rule with its negative controls (winerror=None, errno=13 without or with a bad back-up, errno on a
 non-CRT case, errno=5 / errno=1); 12 probe verdict rows with errno=13; the eight RESULT lines of run 161839
 (old logic of `eab65e5` -> NORESULT; same lines with errno=13 plus `native_generic_write DENIED:winerror=5` ->
@@ -225,8 +240,14 @@ generated code; the secret code prints lengths and hashes only.
    Win32 code (`winerror`) on refusal (ASSUMPTION: CPython uses DeleteFileW/MoveFileExW/FindFirstFileW; if not,
    those cases FAIL closed in s4-verify).
 11. That GENERIC_WRITE on an AppendData-only file is refused with winerror 5 (the back-up premise).
-9. That PowerShell 5.1 `Start-Transcript` records the `Write-Host` line `PROBE VERDICT: <v>` unindented on its own
-   line (the s4-acls check depends on it; if not, s4-acls refuses, fail closed).
+9. ~~`Start-Transcript` records `PROBE VERDICT: <v>` unindented~~ FACT: s4-acls 163236 line 20 accepted the probe transcript.
+12. **S4.0.2 (UNVERIFIED until the fixed s4-verify runs):** that run 163331 failed because CreateProcessWithLogonW
+   limits the command line to 1024 characters (INFERENCE: the 6602-character `-c` form failed, the short whoami lines
+   started); that `Start-Process -RedirectStandardInput` works together with `-Credential`; that the stdin handle the
+   elevated parent opens on `logs\...py` is usable by the child although the ULTRON accounts have no rights on `logs\`
+   (ASSUMPTION: the handle is inherited, not reopened).
+Resolved by the 2026-12-09 runs (FACT): item 3 for the applied ACEs (read-back and icacls match, acls 61/76);
+item 6 for an interactive logon (English names, privilege ABSENT for both accounts).
 
 ## 10. Owner decisions (DL-048, 2026-12-09) and remaining open questions
 Decided: (1) nonce store -> `runtime\state` (broker Modify) before G2, isolation doc 6.3, no ACL change now;

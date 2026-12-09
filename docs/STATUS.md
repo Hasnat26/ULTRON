@@ -1,7 +1,6 @@
 # ULTRON status and handoff (2026-12-09)
 
-For a fresh session: read this file, then `CLAUDE.md`, `docs/charter.md` and the docs listed under "Where things are".
-Labels: FACT = seen in a file, transcript or test output; UNVERIFIED = not checked; ASSUMPTION = expected, not tested.
+For a fresh session: read this file, then `CLAUDE.md`, `docs/charter.md` and the docs listed under "Where things are". Labels: FACT = seen in a file, transcript or test output; UNVERIFIED = not checked; ASSUMPTION = expected, not tested.
 
 ## What ULTRON is
 Personal, local-first AI assistant on the owner's personal laptop (Windows 11, 16 GB). Learning/portfolio project.
@@ -34,9 +33,9 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 - No stage 2 fixtures left (FACT, checked 2026-12-09 02:38); the 3a.7 copies of runs 031219 and 032730 were DELETED (6 files + folder each, transcripts).
 - **Stage 3a: verified on this machine** (verify run 032730: 3a.9 "3a PASSED", 13/0); rules from apply 030939 in place, LogBlocked on; stage 3b not started.
 - Tools: RTK `rtk-oss` v1.3.0 installed as a Claude Code Bash hook (DL-045, `docs/decision-log.md`).
-- Broker (stdlib only, in-process, slices S1-S3.1, commits 399a844..2ddde5a): G0 **41 passed, 7 skipped**; full security suite
-  150 passed, 7 skipped (FACT, 2026-12-09 15:40). **G0 NOT passed**: S4, S5 and owner items open; see `docs/security/test-results/2026-12-09_2ddde5a_g0.md`.
-  DL-046 (contract 7-10), DL-047/048 (skips, S4 decisions). S4 + S4.0 (fsync cases) designed, scripts written, test19 368 OK / 0 FAIL after S4.0.1 (FACT); probe ran once (script defect, see results).
+- Broker (stdlib only, in-process, S1-S3.1 and S4.1 native audit append b0e756d): G0 **41 passed, 7 skipped** (15:40); suite now 168 passed, 7 skipped on both interpreters (FACT 16:43). DL-046 (contract 7-10), DL-047/048 (skips, S4 decisions).
+- S4 (FACT, `docs/security/test-results/2026-12-09_s4-interim.md`): probe NATIVE-APPEND-ONLY; ACLs applied and read back (run 163236); 10-03 premise PASS (interactive logon); 06-05b, audit-append-only, 08-G0c NOT RUN (run 163331: every Python start failed); launch fixed in S4.0.2 (f151ad6, test19 424 OK / 0 FAIL), not run elevated yet.
+- **G0 NOT passed.** Still needed: (a) fixed `s4-verify -EffectTests -AppendMethod native` with 06-05b, audit-append-only, 08-G0c PASS; (b) S5: broker process as ultron-broker (scheduled task + launch-model test), IPC with caller authentication and a decision on who sets `origin`, SEC-02/06/12 re-run through IPC, production audit_path = runtime\audit with daily rotation, runtime\secrets in `secret_paths`, nonce store in runtime\state, broker-side taint before G1; (c) owner decisions 10-03/10-07b (6.9), contract items 7-10 (`2026-12-09_2ddde5a_g0.md`).
 - Hours: `docs/hours-log.md` has entries without hours; the owner has not filled them in (FACT).
 
 ## Last verified results (transcripts in `logs\`, read with Read)
@@ -51,8 +50,11 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 | Stage 3a verify (script 5489A0F4) | `stage3a-verify-20261209-031219` | "Summary: 11 passed, 5 failed."; 3a FAILED (3a.6 OSERROR both). BLOCKED:10013 for both accounts: 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 copy BLOCKED:10013; 3a.6 curl exit 7 after 0 ms (hasna control exit 28 after 3011 ms); 3a.2 UDP SENT but 2 DROP UDP SEND lines to 192.168.68.1:53; loopback 3a.4/3a.5b CONNECTED (INFO) |
 | Stage 3a verify (script A18F697A, -DeletePyCopy) | `stage3a-verify-20261209-032730` | "Summary: 13 passed, 0 failed."; "3a PASSED"; BLOCKED:10013 both accounts 3a.1, 3a.3, 3a.5a, 3a.8; broker 3a.7 BLOCKED:10013; 3a.6 BLOCKED-LOCAL both (curl exit 7 after 0 ms; control exit 28 after 3009 ms); 3a.2-log CORROBORATED (2 DROP UDP SEND); DROP table: 4 targets match, tcp 1.1.1.1:443 expected 2 found 0 MISMATCH (INFO, cause UNVERIFIED); copy cleanup 6 DELETED + folder. Run 032411 before it stopped at YES, nothing run. Owner control 07:28 (hasna, unelevated, same python-broker exe): CONNECTED 6/6 to 1.1.1.1:443 and 9.9.9.9:443; INFERENCE: 3a.8 BLOCKED is caused by the ULTRON-S3 rule; the missing 1.1.1.1 DROP lines stay an unexplained logging INFO |
 | G0 broker tests (in-process, `hasna`) | `.pytest_tmp\g0-close-20261209-154016.txt` (ignored); record in `docs/security/test-results/` | "41 passed, 7 skipped"; same suite 150/7 on `runtime\python-broker` |
+| S4 probe run 2 (script 013672BA, unelevated; test19 368/0 before) | `s4-probe-20261209-162635` (SHA-256 4CEEE61A...EA5D7C8C) | "PROBE VERDICT: NATIVE-APPEND-ONLY": py_append, py_append_fsync, overwrite, truncate, read DENIED:errno=13; native_generic_write, native_overwrite DENIED:winerror=5; native_append, native_append_flush OK; content LINE1\nA3\nA4\n; restore ok |
 | S4 audit-append probe (unelevated, hasna; test19 307/0 just before) | `s4-probe-20261209-161839` (SHA-256 7E22335C...926313) | "PROBE VERDICT: NORESULT": py_append, py_append_fsync, overwrite, truncate, read DENIED:winerror=None; native_append, native_append_flush OK; native_overwrite DENIED:winerror=5; content LINE1\nA3\nA4\n; restore ok. Cause: script defect (CRT refusals carry errno, not winerror), fixed in S4.0.1; not a machine result |
-| Engine ACL check (hasna) | UNVERIFIED: reported by Claude Code in-session; no transcript on disk; re-run check-engine-acls.ps1 and save its output to confirm | CLEAN, 10200 items, 0 failures (UNVERIFIED) |
+| S4 ACLs (script DA67544C, elevated) | `s4-acls-20261209-163236` (SHA-256 D497ACA3...C6CC3687) | probe transcript check, OWNER IDENTITY, every icacls 1/0, read-backs audit + secrets pass, canary 72 bytes owner hasna, "runtime DACL unchanged"; rollback stamp 20261209-163236 |
+| S4 verify (script 69689BF7, -EffectTests native) | `s4-verify-20261209-163331` (SHA-256 311814F6...4163FF52A) | A1-A3 PASS; P-agent/P-broker PASS (symlink privilege ABSENT); every Python run "Start-Process threw: ... The parameter is incorrect" -> 06-05b, append-only, 08-G0c NOT RUN (its FAIL lines are launch failures); ended "The property 'Out' cannot be found" ($rs/$Rs clash); no Summary; runtime\audit still empty |
+| Engine ACL check (hasna, read-only, after S4.1) | `check-engine-acls-20261209-164330.txt` (SHA-256 0615D2DA...13397AE) | "TOTAL: 10207 items checked, 0 failures"; src 11 items 0 failures; "RESULT: CLEAN (exit 0)" |
 
 ## Script hashes (SHA-256 of the LF working-tree files; review status in isolation doc 6.11)
 | Script | SHA-256 | Run |
@@ -69,29 +71,28 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 | scripts\stage3a-firewall-verify.ps1 | A18F697A48AC334DC11C662D1D14CD7868152D41D6612113C108D24CD39B3E97 | yes (run 032730; previous 5489A0F4 ran 031219) |
 | scripts\check-engine-acls.ps1 | B5ADA59F72CFB0D7B5467670F5F9C511D400AED3D816086179DD2F304FE23626 | yes (read-only) |
 | scripts\reset-engine-acls.ps1 | A51A897C393843149A0A2852ED6B31ABDDB3940188DF855D01B4CA2A52AA8F80 | yes |
-| scripts\s4-audit-append-probe.ps1 (unelevated) | 013672BA0C313D17EA537B04E7B41E8B5E06208B8A3625B35CD60C85D1EFF014 | not this version (0E32E846 ran once, 161839: NORESULT = script defect) |
-| scripts\s4-acls.ps1 | DA67544C7866B10D85FDA4A87BFAB4DBC81A39862927CF2327325775632161F8 | no |
+| scripts\s4-audit-append-probe.ps1 (unelevated) | 013672BA0C313D17EA537B04E7B41E8B5E06208B8A3625B35CD60C85D1EFF014 | yes (run 162635: NATIVE-APPEND-ONLY; old 0E32E846 ran 161839: NORESULT = script defect) |
+| scripts\s4-acls.ps1 | DA67544C7866B10D85FDA4A87BFAB4DBC81A39862927CF2327325775632161F8 | yes (run 163236; rollback -Stamp 20261209-163236) |
 | scripts\s4-rollback.ps1 | 5CAFA0C0C9BCF188CEF87DEA1374BE1F837DD388A91CAF5380C99EDB0CF99D1E | no |
-| scripts\s4-verify.ps1 | 69689BF79D9838B9F8BA286010C9DFADD6897A8AFF0DBD9DCBC72163235FB220 | no |
+| scripts\s4-verify.ps1 | 40A5C69068EDBD0275B6930F5A777CE500B12D9D20E029A16065C7DDBA07FF88 | not this version (old 69689BF7 ran 163331: partial, Part B launch failed) |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
 | scripts\checks\scan-c-user-writable.ps1 | 9668891E438B012AB8F7F47EE49ABDB45D5FB1574F63636B6245ADEB15D8E26D | yes (read-only) |
 Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stage2-rollback, stage1-rollback.
 
 ## Next steps, in order (each needs the owner's go)
-1. **Next:** owner fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
+1. **Next (security):** step 4 below. Owner also fills in hours in `docs/hours-log.md` (needed for the 30 h checkpoint; charter).
 2. Stage 3b per `stage3-firewall-design.md` v2.1 (not started); open INFO: 3a DROP log had 0 of 2 lines for 1.1.1.1:443 (UNVERIFIED cause).
 3. Stage 4: kill switch (`scripts\kill.ps1`, `scripts\` ACL, `ULTRON\KillSwitch` task, tests 05-ACL-1..5).
-4. Broker S4: probe ran once (NORESULT, see results); owner decides next step. s4-acls refuses NORESULT. Then S5.
+4. Broker S4: owner re-runs the fixed `s4-verify.ps1 -EffectTests -AppendMethod native` (S4 design section 7 step 7); then S5.
 Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` and the `schtasks /run` launch-model test.
 
 ## Known limitation L1 and launch rules (isolation doc 6.12)
 - L1 (FACT): a file MOVED into `src` or `runtime\python-*` keeps its old ACL; the engine accounts cannot read it (fails closed).
   Rule: never `Move-Item`, `git mv`, drag-and-drop or rename a file INTO those folders; create or copy it there, or run
   `scripts\reset-engine-acls.ps1` afterwards. Detect with `scripts\check-engine-acls.ps1`.
-- Future engine launcher must run the same ACL check first and fail closed (6.12 e). Not implemented.
+- Future engine launcher must run the same ACL check first and fail closed (6.12 e). Not implemented. Never accept an Explorer "reorder permissions" prompt on `D:\ULTRON` (non-canonical ACE order is intended, 6.12 a).
 - Launch ULTRON components directly (CreateProcess / `subprocess` with an argument list). Never via `cmd.exe`, `shell=True`
   or `.bat/.cmd`: cmd probes parent folders and fails for the ULTRON accounts (FACT, diagnosis 2026-12-08).
-- Do not accept any Explorer "reorder permissions" prompt on `D:\ULTRON` (non-canonical ACE order is intended, 6.12 a).
 
 ## Open decisions and UNVERIFIED items
 - Isolation doc 6.8: who makes the model API call (agent or broker); which gateway/account; audit-log tamper rights; residual C: write
@@ -103,7 +104,7 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
   C: write exposure for both accounts (6.8 item 4).
 - UNVERIFIED: `scripts\checks\*.ps1` have no row in isolation doc 6.11 (hashes only here); whether `git checkout`/`git pull` or temp-file editors trigger L1;
   icacls without `/t` shows no child-propagation errors (stage 2/2b root denies reported 0 failed); `icacls /restore` on the drive root (backups in `backups\`).
-- S4 open (design 10): probe NORESULT handling; chain-head file; `runtime\state` ACL timing. UNVERIFIED lists: G0 results file, S4 design 9.
+- S4 open (design 10): chain-head file; `runtime\state` ACL timing. UNVERIFIED: S4 design 9 item 12 (1024-char limit, stdin with -Credential), S4 interim file.
 - Charter budget: isolation estimated 11-16 h of the 19 h Phase 1 envelope (ESTIMATE, 6.10).
 
 ## Where things are
@@ -116,5 +117,4 @@ Still open from stage 2 (6.7): scheduled tasks `ULTRON\Broker`/`ULTRON\Engine` a
 ## How to resume
 1. `git status` (expect clean) and `git log --oneline -15` on `docs/ultron-foundation`.
 2. Re-hash the scripts and compare with the table above and isolation doc 6.11 before running any of them.
-3. Read the newest transcripts in `logs\` for anything run after this file was written.
-4. Ask the owner which next step to take; do not start stage 3, the Broker or any install without an explicit go.
+3. Read the newest transcripts in `logs\` for anything run after this file was written. 4. Ask the owner which next step to take; do not start stage 3, the Broker or any install without an explicit go.
