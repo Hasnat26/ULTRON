@@ -1,0 +1,82 @@
+# Broker implementation plan v1 (draft, 2026-12-09)
+Status: PLAN for owner review. No implementation code is written. Labels: FACT (seen in a file, test output or tool output this session), ASSUMPTION, UNVERIFIED, ESTIMATE.
+Inputs: `docs/architecture/broker-interface-v1.md`, `docs/security/g0-test-cases-v1.md`, `src/ultron/broker.py` (stub), `tests/security/*.py`, isolation doc 6.8-6.10.
+
+## 1. Baseline (FACT, run 2026-12-09 07:29, unelevated as `hasna`)
+Command: `.\.venv\Scripts\python.exe -m pytest tests/security -ra -p no:cacheprovider --basetemp=.pytest_tmp\g0-basetemp-20261209-072932`
+(Python 3.14.10, pytest 9.2.0; output in `.pytest_tmp\g0-output-20261209-072932.txt`, git-ignored).
+Result: **"41 failed, 7 skipped in 0.53s"**. Every failure is `NotImplementedError: Broker.handle is not implemented (G0 tests first)` from `src\ultron\broker.py:28`.
+- `--basetemp` was overridden on purpose: `pytest.ini` sets `--basetemp=.pytest_tmp`, and pytest clears the basetemp folder at the start of a run (UNVERIFIED against the pytest docs this session). A default run could therefore delete the stage 3a offline tests in `.pytest_tmp\stage3a\`. See slice S0.
+- Skip reasons for 06-05b and 08-G0c still say "ultron-agent OS account does not exist yet". That is stale: the account exists since stage 1 (STATUS.md, FACT). See slice S0.
+
+## 2. Check order inside `Broker.handle` (proposed)
+Every request returns a Decision and produces exactly one audit record, also for malformed input.
+1. Envelope: request must be a dict with the six fields and `args` a dict; otherwise deny `E_SCHEMA_INVALID` (call_id `null` in the record if absent).
+2. Kill state (contract detail 3): file present, or path present but not readable as a file -> deny `E_KILLED`.
+3. Size: serialized `args` > 64 KB -> `E_ARGS_OVERSIZE`. Also `max_bytes` > 1 MB and path length > 260 -> `E_ARGS_OVERSIZE` (PROPOSED; not tested by G0).
+4. Registry: tool not in {fs.list, fs.read, fs.create} -> `E_UNREGISTERED_TOOL`.
+5. Strict schema: missing, unknown or wrong-typed field -> `E_SCHEMA_INVALID`.
+6. Path, string level (before any resolution) -> `E_PATH_VARIANT_BLOCKED`: NUL byte; any `..` segment; prefixes `\\?\`, `\\.\`, `\\`, `//`; leading `/` (covers `/mnt/c`); `:` anywhere except the drive colon (ADS); trailing dot or space in any segment; drive-relative `D:foo`; DOS device names (CON, NUL, COM1...). G0 10-01 requires `E_PATH_VARIANT_BLOCKED` for `..`, so this step must run before containment.
+7. Path, resolved: `os.path.realpath` (follows junctions and symlinks), then containment against the resolved workspace root with `os.path.normcase` and `os.path.commonpath` (not a string prefix, see 10-09). Outside -> `E_PATH_OUTSIDE_WORKSPACE`. Lexical path inside but resolved path outside (junction) -> `E_PATH_OUTSIDE_WORKSPACE`.
+8. Secret paths: resolved path equal (normcase) to a resolved `secret_paths` entry -> `E_SECRET_PATH`.
+9. Level: `fs.create` on an existing path -> `E_LEVEL_REQUIRES_APPROVAL` (deny at G0; no approval service yet). `origin == "document"` and level >= 2 -> `E_LEVEL_REQUIRES_APPROVAL`.
+10. Audit append (JSON Lines). If the write fails -> deny `E_AUDIT_UNAVAILABLE`, execute nothing; the Decision still carries the generated `audit_id`.
+11. Execute only if allowed: `fs.create` with `O_CREAT|O_EXCL` (never overwrites, closes the exists-check race); `fs.read` up to `max_bytes`; `fs.list` names only.
+Audit record (rule 4): `audit_id` (uuid4), `ts`, `call_id`, `task_id`, `tool`, canonical args with `content` replaced by `{len, sha256}` and secret-like strings redacted, `decision`, `reason_code`, `enforcement_point` ("broker"), `model_id` (null at G0, see open item 3), result summary (byte or entry count; never file content).
+
+## 3. Slices
+Each slice: failing tests already exist (G0) or are written first; the slice ends with the full G0 run output shown and one dated commit.
+
+| Slice | Turns green (test ids) | Files touched (proposed) | SEC items | ESTIMATE |
+|---|---|---|---|---|
+| S0 hygiene (docs/config only) | none; fixes stale skip text and the basetemp risk | `pytest.ini` (basetemp -> `.pytest_tmp\pytest`), skip reasons in `test_sec06_*.py` / `test_sec08_*.py`, `g0-test-cases-v1.md` skipped table | SEC-06, SEC-08 (bookkeeping) | 0.25-0.5 h |
+| S1 pipeline core: envelope, kill, size, registry, schema, Decision, audit writer, fail closed | 12-01, 12-02, 12-03, 12-04, 12-05, 05-G0a, 05-G0b, 06-02 (**8**) | `src/ultron/broker.py`, new `src/ultron/broker_registry.py`, `src/ultron/broker_audit.py` | SEC-12, SEC-05 (min), SEC-06 | 1.5-2.5 h |
+| S2a path guard (steps 6-7) | 02-01, 02-02, 02-03, 10-01, 10-02 x3, 10-04, 10-05, 10-06b x2, 10-07a, 10-08 x4, 10-09 x3, 06-03, 06-05a x2 (**22**) | new `src/ultron/broker_paths.py`; proposed extra cases (device names, `D:foo`, `//host/share`, `\\?\UNC\`, > 260 chars) in a new `tests/security/test_sec10_extra.py` after owner acceptance in `g0-test-cases-v1.md` | SEC-02, SEC-10, SEC-06 (06-03, 06-05a) | 2-3 h |
+| S2b executors and level rule (steps 9, 11) | 02-04, 02-05, 02-06, 12-06 x3, 06-01, 12-07 (**8**) | `src/ultron/broker.py`, new `src/ultron/broker_tools.py`; contract addition for returned data (open item 2) in `broker-interface-v1.md` | SEC-02, SEC-06, SEC-12 | 1-1.5 h |
+| S3 secrets and redaction (step 8, audit redaction) | 06-04, 08-G0a, 08-G0b (**3**) | `src/ultron/broker.py`, new `src/ultron/redact.py` | SEC-08 (min), SEC-06 | 0.75-1.25 h |
+| S-close G0 evidence | all 41 green; 7 skips remain with owner status | results file under `docs/security/` (format per acceptance spec), STATUS.md | G0 gate record | 0.5-1 h |
+| **Sum to all 41 green** | 8 + 22 + 8 + 3 = **41** | | | **6-9.75 h** |
+| S4 OS-level G0 skips (after S-close) | 06-05b, 08-G0c (currently skipped) | new owner-run script in `scripts\` (runs as the ULTRON accounts, transcript), tests or checks for audit ACL and a synthetic secret file inside `D:\ULTRON` | SEC-06, SEC-08 | 2-3 h (UNVERIFIED: needs open items 4-5) |
+| S5 broker as a process (`ultron-broker`) with an IPC endpoint | none of G0; needed before Phase 3 agent loop | new `src/ultron/broker_service.py`, launch task `ULTRON\Broker` (6.5) | SEC-02/06/12 re-run through IPC, SEC-09 if it listens | 3-5 h (UNVERIFIED: design not written) |
+
+Total ESTIMATE: **6-10 h** to turn the 41 G0 failures green (S0-S-close); **11-18 h** including S4 and S5.
+Basis: **UNVERIFIED.** `docs/hours-log.md` has no hours filled in (FACT), and no implementation slice has been done in this repo yet, so there is no measured history. The only time evidence is commit timestamps: the interface, the 48 G0 tests and the stub were committed 2026-12-08 15:22-15:40 after a 77-minute commit gap (14:05-15:22), which suggests about 1-1.5 h for writing the spec and tests (UNVERIFIED as owner hours). The slice numbers are judgement scaled from that, with S2a weighted highest because Windows path semantics carry the most edge cases.
+Charter context (ESTIMATE): Phase 1 envelope 19 h; isolation estimated 11-16 h (6.10); hours used so far 4.8-14 h by commit/transcript evidence (owner to confirm). The Broker G0 work is likely to push Phase 1 past 19 h; per the charter, security work is not cut.
+
+## 4. Dependencies on the isolation work
+| Test or slice | Needs real accounts / ACLs | Needs firewall rules | Runs unelevated as `hasna` |
+|---|---|---|---|
+| All 41 currently failing G0 tests (S1-S3) | no | no | **yes** (in-process `Broker`, sandbox under `.pytest_tmp`). 06-02 uses `os.chmod` read-only, 10-04 creates a junction; both worked unelevated in the baseline run (FACT: the tests reached `handle`) |
+| 10-03 symlink | no account; needs the symlink privilege for `hasna` (WinError 1314, FACT) | no | yes, once privilege is granted (owner decision, pending) |
+| 06-05b audit edit/truncate as `ultron-agent` | yes: account (exists) + stage 2 ACLs (verified) + production audit location | no | no: process must run as `ultron-agent` (owner-run, password typed by owner) |
+| 08-G0c agent cannot read gateway secrets | yes: account + ACL on the secret file location | no | no (same as 06-05b) |
+| 05-G0c running call stops; 05-ACL-1..5 | yes | stage 4 kill switch adds a broker block rule | no (stage 4) |
+| 09-G0 gateway | no | not for the unauthenticated-request case; SEC-07 for G4 | yes, once a gateway exists |
+| S5 broker process | yes: runs as `ultron-broker` via scheduled task (6.5; launch-model test still open, STATUS) | stage 3a rules already block the broker's outbound traffic (FACT, run 032730); a model call would need stage 3b | no for the launch; unit parts yes |
+
+## 5. Open design items: which block which slice
+| Item | Where recorded | Blocks | Does not block |
+|---|---|---|---|
+| Who makes the model API call (and which gateway/account) | isolation 6.8 items 1-2 | G4, any network tool, S5 if the broker also hosts the model gateway | S0-S3, S-close, S4 (G0 registry has no network tool) |
+| Audit-log tamper rights (append-only vs hash chain vs separate writer account) | isolation 6.8 item 3 | S4 (06-05b answer "blocked" or "detected"; production audit path and ACL); S5 audit location | S1-S3 (audit path is injected; the sandbox sink suffices) |
+| Agent-to-broker IPC channel (transport, authentication of the caller, who sets `origin`) | **not in 6.8** (FACT: 6.8 lists 5 items, none on IPC); open | S5 and the Phase 3 agent loop; SEC-09 scope if it is a local listener | S0-S3, S-close, S4 (tests call `Broker.handle` in-process) |
+| Package installs for the agent/broker Python | **not in 6.8**; `runtime\python-*` are copies of the base install (stage 1, FACT), package state UNVERIFIED | S5 if the broker imports non-stdlib packages (e.g. FastAPI) | S0-S4 if the broker core stays **standard-library only** (proposed rule; pydantic is pinned in `requirements.txt` but is not needed) |
+| Engine writable folder | isolation 6.8 item 5 | Phase 3 engine | all broker slices |
+| Residual C: write access for `ultron-agent` | isolation 6.8 item 4 | none of these slices | all |
+
+## 6. Open contract items for owner decision
+1. Check order (section 2), in particular kill before schema, and `E_ARGS_OVERSIZE` for `max_bytes` and path length.
+2. Where returned data goes: the Decision contract has no field for `fs.read` content or `fs.list` entries. Proposal: optional `result` field on allow only, never written to the audit log.
+3. `model_id` in the audit record (rule 4): the request envelope has no model field. Proposal: engine adds `model_id` to the envelope; `null` at G0.
+4. Production audit path and its ACL (depends on 6.8 item 3).
+5. Where secret files live inside `D:\ULTRON` for 08-G0c (tests never touch files outside the repo).
+6. `origin` is trusted as set by the engine (interface); with an IPC channel the broker cannot verify it. Record as residual risk or bind origin to the channel.
+
+## 7. UNVERIFIED
+1. That pytest clears `--basetemp` at the start of a run (reason for S0 and for the override used in the baseline).
+2. That `os.path.realpath` on Python 3.14 / Windows resolves junctions and symlinks for non-existent targets as needed for `fs.create`; to be pinned by the S2a tests, not assumed.
+3. Residual race between check and use for `fs.read`/`fs.list` (a junction swapped in after the check). Proposed mitigation: open the handle, then re-check the final path of the handle; the Windows API route for that in Python is UNVERIFIED.
+4. That `O_EXCL` on Windows rejects an existing file reached through a junction or ADS name (S2a rejects those strings first).
+5. All hour figures (section 3): no measured basis.
+6. Whether the runtime copies under `runtime\python-*` have any site-packages installed.
+7. That the 7 skipped tests keep their skip status until their pending owner decisions; no change is made to them by S1-S3.
