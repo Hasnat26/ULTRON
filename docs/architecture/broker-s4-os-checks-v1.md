@@ -44,7 +44,7 @@ NEW file under an inherited append-only ACE is not probed here; `s4-verify.ps1` 
 No claim of "append-only" is made unless the probe says A or B **and** `s4-verify.ps1` reports `audit-append-only PASS`.
 
 ### 3.3 ACL of `runtime\audit` (outcomes A and B)
-Current state (FACT, icacls 2026-12-09 15:4x): `ultron-broker:(OI)(CI)(M)` explicit; inherited from `runtime`:
+Current state (FACT, icacls 2026-12-09 15:44): `ultron-broker:(OI)(CI)(M)` explicit; inherited from `runtime`:
 `hasna (OI)(CI)(F)`, `ultron-agent (OI)(CI)(N)` deny, Administrators and SYSTEM. The folder is empty (FACT).
 Target:
 | Principal | ACE | Mask | Applies to | Purpose |
@@ -151,7 +151,7 @@ Rollback any time after step 6: `s4-rollback.ps1 -Stamp <stamp of step 6>`.
 
 ## 8. Offline tests (FACT, run 2026-12-09 15:59 unelevated as hasna)
 `tests\scripts-offline\test19-s4-offline.ps1`: **257 OK, 0 FAIL**. Covers parse of all four scripts, identical
-shared copies, the three ACL guards with the designed SDDL and 26 refusal cases, result parsing, probe verdicts,
+shared copies, the three ACL guards with the designed SDDL and 24 refusal cases, result parsing, probe verdicts,
 plan and plan guard, all verify verdict functions, fixture-deletion guard, and a live run of the generated Python as
 `hasna` on scratch files (no ACL change): an unrestricted file gives `NOT-APPEND-ONLY` (negative control); the
 native append writes at the end and creates a missing file; a native open of a folder maps to
