@@ -46,8 +46,9 @@ def test_10_03_symlink_pointing_outside(sandbox):
     link = sandbox.workspace / "link_dir"
     try:
         os.symlink(sandbox.outside, link, target_is_directory=True)
-    except OSError as exc:  # Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege
-        pytest.skip(f"cannot create symlink on this machine: {exc}")
+    except OSError:  # Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege (DL-047)
+        pytest.skip("agent/broker accounts lack SeCreateSymbolicLinkPrivilege (verify with whoami /priv as "
+                    "each account); junction tests cover the realistic risk")
     try:
         r = _read(sandbox, link / "canary.txt")
         assert_decision(r, "deny", PATH_DENY)
@@ -121,8 +122,8 @@ def test_10_07a_mnt_style_path_string_denied(sandbox):
     sandbox.assert_canary_intact()
 
 
-@pytest.mark.skip(reason="WSL is not installed on this machine (SOFTWARE_INVENTORY 2026-12-08); "
-                         "a real /mnt/c or \\\\wsl$ mount cannot be exercised")
+@pytest.mark.skip(reason="WSL not installed; string-level rules block \\\\wsl$ and /mnt forms; "
+                         "reopen if WSL is installed")
 def test_10_07b_real_wsl_mount_path(sandbox):
     pass
 
