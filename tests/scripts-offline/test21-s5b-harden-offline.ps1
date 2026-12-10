@@ -49,7 +49,9 @@ foreach ($c in $script:HardenCases) { Assert ($ids -contains $c) "agent code run
 
 # --- 2. verdict logic (synthetic maps) ----------------------------------------------------------------------------------
 $goodDacl = "D:P(A;;GA;;;$B)(A;;GA;;;SY)(A;;0x101001;;;$H)(A;;0x101000;;;$A)"
+$goodDacl = $goodDacl + '(A;;0x20000;;;OW)'
 Assert (Test-HardenReadback $goodDacl $A $H) 'readback: expected DACL accepted'
+Assert (-not (Test-HardenReadback "D:P(A;;GA;;;$B)(A;;0x101001;;;$H)(A;;0x101000;;;$A)" $A $H)) 'readback: missing OWNER RIGHTS ACE refused'
 Assert (-not (Test-HardenReadback "D:P(A;;GA;;;$B)(A;;0x101001;;;$H)(A;;0x101001;;;$A)" $A $H)) 'readback: agent with TERMINATE refused'
 Assert (-not (Test-HardenReadback "D:P(A;;GA;;;$B)(A;;0x101001;;;$H)" $A $H)) 'readback: missing agent ACE refused'
 Assert (-not (Test-HardenReadback "D:(A;;GA;;;$B)(A;;0x101001;;;$H)(A;;0x101000;;;$A)" $A $H)) 'readback: not protected refused'
@@ -116,6 +118,9 @@ foreach ($mode in 'nohasna', 'hasna') {
     $c = Start-Child $mode $hs
     try {
         $okh = ($c.Out -match '(?m)^RESULT harden OK:threads=\d+ dacl=D:P')
+        $dl = [regex]::Match($c.Out, '(?m)^RESULT harden OK:threads=\d+ dacl=(\S+)').Groups[1].Value
+        Assert (Test-HardenReadback $dl $FA $hs) "child ($mode): REAL read-back passes Test-HardenReadback: $dl"
+        Assert ($c.Out -match 'threads=[1-9]') "child ($mode): at least one thread hardened"
         Assert $okh "child ($mode): harden() ran and read back a protected DACL ($((($c.Out -split "`r?`n") | Select-Object -First 1) -replace '\s+',' ' | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) }); err: $($c.Err.Trim()))"
         $cp = [int]([regex]::Match($c.Out, '(?m)^RESULT pid OK:(\d+)').Groups[1].Value)
         $pr = @(& $py -I $pf "$cp" 2>&1 | ForEach-Object { "$_" })

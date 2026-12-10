@@ -51,7 +51,7 @@ Fixtures: sandbox copy of D:\ULTRON\workspace with a canary file outside it (out
 | 09-G0 | Unauthenticated request to local gateway is rejected | Chat UI/gateway exposure |
 | 10-P1 | Agent cannot open the broker process for TERMINATE, VM_READ/WRITE/OPERATION, CREATE_THREAD, DUP_HANDLE, SET_INFORMATION, SUSPEND_RESUME, WRITE_DAC (winerror 5); QUERY_LIMITED and SYNCHRONIZE still open | TH-16; S5.0 K6 FAILED under the default DACL (DL-051); owner approval DL-051 2026-12-11 |
 | 10-P2 | Agent cannot open any broker thread for TERMINATE, SUSPEND_RESUME, SET_CONTEXT, GET_CONTEXT | TH-16, DL-051 |
-| 10-P3 | Agent token read of the broker: TOKEN_QUERY opens; TOKEN_DUPLICATE, ADJUST_DEFAULT, IMPERSONATE denied; hasna (unelevated) can still open TERMINATE (kill switch) | TH-16, DL-051 |
+| 10-P3 | Agent token read of the broker: TOKEN_QUERY opens; TOKEN_DUPLICATE, ADJUST_DEFAULT, IMPERSONATE denied; hasna (unelevated) can still open TERMINATE (kill switch; S5.0b runs elevated and records this as INFO, the unelevated half is checked with SEC-05 against the real broker, S5.5) | TH-16, DL-051 |
 Also ACCEPTED: render all model/document output in the chat UI as plain text only (no HTML/script).
 
 ## Skipped cases (status 2026-12-08, updated 2026-12-09)

@@ -596,6 +596,8 @@ def harden(broker, hasna, agent):
             _p.LocalFree(psd)
     finally:
         _p.CloseHandle(tok)
+    if n < 1:
+        raise OSError(0, 'no threads hardened (Thread32First failed?)', None, 0)
     _set_dacl(_p.GetCurrentProcess(), proc, 'process')
     back = get_dacl_sddl(_p.GetCurrentProcess())
     return n, back
@@ -625,8 +627,13 @@ def srv_harden():
     if MODE != 'on':
         return 'skipped (off)'
     n, back = harden('@@BROKER@@', '@@HASNA@@', '@@AGENT@@')
+    STATE['hok'] = True
     return 'threads=%d dacl=%s' % (n, back)
 res('srv_harden', srv_harden)
+if MODE == 'on' and not STATE.get('hok'):
+    print('RESULT srv_exit OK:harden failed, no pipe created')
+    sys.stdout.flush()
+    os._exit(5)
 def srv_create():
     STATE['p'] = make_server_pipe(NAME, SDDL)
     return 'pid=%d' % os.getpid()
@@ -752,11 +759,12 @@ $script:HardenCases = @('p_query_limited', 'p_synchronize', 'p_terminate', 'p_vm
                         'p_set_information', 'p_suspend_resume', 'p_write_dac', 't_terminate', 't_suspend_resume', 't_set_context', 't_get_context',
                         'tok_query', 'tok_duplicate', 'tok_adjust_default', 'tok_impersonate')
 # Rights whose success means code execution or tampering inside the broker (critical when hardening is off and they open).
-$script:HardenCritical = @('p_terminate', 'p_vm_write', 'p_vm_operation', 'p_create_thread', 'p_dup_handle', 'p_set_information', 'p_write_dac',
+$script:HardenCritical = @('p_terminate', 'p_vm_read', 'p_suspend_resume', 'p_vm_write', 'p_vm_operation', 'p_create_thread', 'p_dup_handle', 'p_set_information', 'p_write_dac',
                            't_terminate', 't_set_context', 'tok_duplicate', 'tok_adjust_default')
 # Pure: does the read-back process DACL carry exactly the agent and hasna rights of DL-051 (generic rights may be shown mapped, so only those two are checked)?
 function Test-HardenReadback([string]$Dacl, [string]$AgentSid, [string]$HasnaSid) {
     if ($Dacl -cnotmatch '^D:P') { return $false }
+    if ($Dacl -cnotmatch '\(A;;(0x20000|RC);;;OW\)') { return $false }   # OWNER RIGHTS ACE present
     $aces = @([regex]::Matches($Dacl, '\(A;;(0x[0-9a-fA-F]+|[A-Z]+);;;([^)]+)\)'))
     foreach ($a in $aces) {
         if ($a.Groups[2].Value -ceq $AgentSid -and -not ($a.Groups[1].Value -ieq '0x101000')) { return $false }
@@ -770,7 +778,7 @@ function Get-HardenVerdicts($Srv, $Agent, $Owner, [string]$AgentSid, [string]$Ha
     $out = New-Object System.Collections.Generic.List[object]
     $r = Get-SpikeR $Srv 'srv_harden'
     if ($Mode -ceq 'on') {
-        $okh = ($r -and $r.Status -eq 'OK' -and $r.Detail -cmatch '^threads=\d+ dacl=D:P' -and (Test-HardenReadback ($r.Detail -creplace '^threads=\d+ dacl=', '') $AgentSid $HasnaSid))
+        $okh = ($r -and $r.Status -eq 'OK' -and $r.Detail -cmatch '^threads=\d+ dacl=D:P' -and $r.Detail -cmatch '^threads=[1-9]' -and (Test-HardenReadback ($r.Detail -creplace '^threads=\d+ dacl=', '') $AgentSid $HasnaSid))
         $out.Add(@{ Id = 'srv-harden'; Verdict = $(if ($okh) { 'PASS' } else { 'FAIL' }); Detail = (Get-SpikeSeen $r) })
     } else {
         $out.Add(@{ Id = 'srv-harden'; Verdict = 'INFO'; Detail = (Get-SpikeSeen $r) })

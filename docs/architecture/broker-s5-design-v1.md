@@ -1,9 +1,9 @@
 # Broker S5: broker as a process, IPC, origin/taint, production wiring, design v1.2 (2026-12-11)
 Status: **v1.2 (DL-051, 2026-12-11): S5.0 spike RESULT recorded (section 8): 6 passed, 1 failed, 3 info; the agent can open the broker for PROCESS_TERMINATE, so broker self-protection (section 5 step 4, slice S5.0b) is a G0 precondition.** v1.1: the ten decisions of section 6 are owner-approved as recommended (DL-049, 2026-12-09), with the owner's
 corrections a-f applied** (pipe DACL rights, one pipe handle for the broker's life, response-size calculation, `logs\`
-redirection fact, hours wording, slice S5.0 spike). Slice S5.1 (framing, request loop) implemented; nothing else run.
+redirection fact, hours wording, slice S5.0 spike). Slices S5.1 and S5.1b (framing, request loop, response audit) implemented; S5.0 run 2026-12-11; S5.0b written, not run.
 G0 is NOT passed.
-Labels: FACT (seen in a file, transcript or tool output on 2026-12-09), ASSUMPTION, INFERENCE, UNVERIFIED, ESTIMATE.
+Labels: FACT (seen in a file, transcript or tool output on 2026-12-09 or 2026-12-11), ASSUMPTION, INFERENCE, UNVERIFIED, ESTIMATE.
 Inputs: broker interface v1.1 (`broker-interface-v1.md`), broker plan v1.4, S4 design and results
 (`broker-s4-os-checks-v1.md`, `docs/security/test-results/2026-12-09_s4-interim.md`), isolation doc 6.1/6.3/6.5/6.6/6.8/6.11,
 `stage3-firewall-design.md` v2.1, G0 record `2026-12-09_2ddde5a_g0.md`, `src/ultron/*.py` (commit 38665b9).
@@ -166,12 +166,13 @@ holds; (7) the creating-handle rights of S4 residual 2 remain (the broker code a
 8. secret_paths list of section 4. [as listed]
 9. "Deny log on locally" for both accounts (isolation 6.11). [after S5.6 proves the scheduled task]
 10. Who runs the IPC case runner. [ultron-agent via the S4.0.2 stdin-file launch]
-**Effort ESTIMATE (UNVERIFIED; v1.1 correction e):** 8-11 h of build and review effort for S5 (S5.0 0.5-1 h, S5.1 1-1.5 h,
+**Effort ESTIMATE (UNVERIFIED; v1.1 correction e; v1.2: add S5.0b 0.5-1 h and +1-1.5 h in S5.3 for DL-051, so about 10-14 h):** 8-11 h of build and review effort for S5 (S5.0 0.5-1 h, S5.1 1-1.5 h,
 S5.2 2-3 h, S5.3 1.5-2 h, S5.4 1 h, S5.5 1.5-2 h, S5.6 1-1.5 h; broker plan v1.4 had 3-5 h). This is Claude Code tool
 time plus review, not owner hours. **No owner hours are recorded** (`docs/hours-log.md` has entries without hours), so
 the charter's 60 h cap and 30 h checkpoint cannot be checked; no owner hours are estimated or invented here.
 **Slices, in order** (each test first, its own commit, owner go before each):
-- **S5.0** spike `scripts\s5-pipe-spike.ps1` (owner-run, elevated launcher, written 2026-12-09, NOT run), throw-away pipe
+- **S5.0b** (v1.2, DL-051) spike `scripts\s5-harden-spike.ps1 -Harden off|on` (owner-run, elevated, written 2026-12-11, NOT run): see section 8. Must PASS with `on` before S5.3 is accepted.
+- **S5.0** spike `scripts\s5-pipe-spike.ps1` (owner-run 2026-12-11, 6 passed / 1 failed / 3 info, result in section 8; was: written 2026-12-09, NOT run), throw-away pipe
   `\\.\pipe\ultron-spike-<stamp>`, server as ultron-broker, client as ultron-agent, nothing in `runtime\audit`,
   `workspace` or `secrets`. Questions: K1 the agent cannot create a second instance (refused with 5 = DACL; 231 = instance
   limit only, INFO); K2 agent client via Python `open(r"\\.\pipe\...", "r+b", buffering=0)` (INFO) vs K3 ctypes
@@ -205,6 +206,6 @@ Transcript `logs\s5-spike-20261211-011235.transcript.log` (SHA-256 B6B626DFA8B87
 - FACT INFO: Python `open(pipe,'r+b')` refused (errno 13); impersonation level 1; the agent can open the broker process with QUERY_LIMITED and read its token user (so the engine-side server check of section 2 is feasible and the new DACL must keep granting it).
 - **FACT FAIL (K6): ultron-agent `OpenProcess(PROCESS_TERMINATE)` on the broker (pid 18680) succeeded** (TerminateProcess never called).
 - Likely cause (UNVERIFIED): the secondary-logon tokens share the owner's logon SID, which the default DACL grants. Likely wider exposure (UNVERIFIED, S5.0b must test): VM_WRITE, CREATE_THREAD, thread context, token duplicate. Code execution as ultron-broker would bypass the broker and is **critical**.
-- Severity: kill alone = fail-closed DoS (no broker, no tools); a restarted broker can then be blocked by a pipe squatter (FIRST_PIPE_INSTANCE makes it exit). Must PASS before G0 sign-off and before any write-capable tool; does not block coding S5.2.
-- **Decision (DL-051):** at startup, before the pipe exists, the broker (S5.3, ctypes) replaces (1) its process DACL with `D:P(A;;GA;;;<broker>)(A;;GA;;;SY)(A;;0x00101001;;;<hasna>)(A;;0x00101000;;;<agent>)` (hasna: TERMINATE|QUERY_LIMITED|SYNCHRONIZE for the kill switch; agent: QUERY_LIMITED|SYNCHRONIZE only), (2) its token default DACL, (3) the DACL of each existing thread. It then reads its own DACL back and compares; any failure -> exit before the pipe exists. Residual (recorded, accepted for G0): a handle the agent opened before hardening keeps its rights; launch model B (S5.6) should remove the shared logon SID (ASSUMPTION).
+- Severity (INFERENCE): kill alone = fail-closed DoS (no broker, no tools); a restarted broker can then be blocked by a pipe squatter (FIRST_PIPE_INSTANCE makes it exit). Must PASS before G0 sign-off and before any write-capable tool; does not block coding S5.2.
+- **Decision (DL-051):** at startup, before the pipe exists, the broker (S5.3, ctypes) replaces, in this order, (1) the DACL of each existing thread (`D:P(A;;GA;;;<broker>)(A;;GA;;;SY)(A;;0x20000;;;OW)`), (2) its token object DACL (agent TOKEN_QUERY 0x8 only), (3) its token default DACL, (4) its process DACL `D:P(A;;GA;;;<broker>)(A;;GA;;;SY)(A;;0x00101001;;;<hasna>)(A;;0x00101000;;;<agent>)(A;;0x20000;;;OW)` (hasna: TERMINATE|QUERY_LIMITED|SYNCHRONIZE for the kill switch; agent: QUERY_LIMITED|SYNCHRONIZE only; the OWNER RIGHTS ACE removes the implicit owner WRITE_DAC, found by the offline test where the test user owns the child). Zero hardened threads counts as failure. It then reads its own DACL back and compares; any failure -> exit before the pipe exists. Residual (recorded, accepted for G0): a handle the agent opened before hardening keeps its rights; launch model B (S5.6) should remove the shared logon SID (ASSUMPTION).
 - New slice **S5.0b** (spike, `scripts\s5-harden-spike.ps1`, owner-run elevated, `-Harden off|on`): process rights VM_READ/VM_WRITE/VM_OPERATION/CREATE_THREAD/DUP_HANDLE/SET_INFORMATION/SUSPEND_RESUME/WRITE_DAC/TERMINATE; thread rights TERMINATE/SUSPEND_RESUME/SET_CONTEXT/GET_CONTEXT; token rights DUPLICATE/ADJUST_DEFAULT/IMPERSONATE. Expected `off`: record all as INFO (any write/exec right = critical). Expected `on`: all denied (winerror 5), QUERY_LIMITED + TOKEN_QUERY still opened. S5.3 grows by 1-1.5 h (ESTIMATE); S5.5 replays these cases against the real broker.
