@@ -109,3 +109,14 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Recorded in:** `docs/architecture/broker-interface-v1.md` v1.3; `docs/architecture/broker-s5-design-v1.md` (response row).
 - **Effect and limits:** docs only. No code, test, ACL, account or system change. S5.1b (tests first, then code) is not started.
 - **Undo:** a new DL entry.
+
+## DL-051 (2026-12-11): broker self-protection of its own process objects; S5.0b spike (design v1.2)
+- **Decision (owner, in chat 2026-12-11: "Approve, go ahead"):** S5.0 FAILED case K6 (ultron-agent can open the broker for
+  PROCESS_TERMINATE). The broker will harden its own process, token default and thread DACLs at startup before creating the
+  pipe (design v1.2 section 8), and a new spike S5.0b measures the wider process/thread/token rights with hardening off and on.
+- **Why:** an agent that can write the broker's memory or create threads in it bypasses the broker; a kill alone is a fail-closed DoS.
+  Evidence: `logs\s5-spike-20261211-011235.transcript.log`, SHA-256 B6B626DFA8B878D0CF6363D2435619EE530FBF1B312CEF700B0798D30BB026DC.
+- **Accepted residual (G0):** a handle opened by the agent before hardening keeps its rights; launch model B (S5.6) to remove it.
+- **Effect and limits:** docs and a new spike script only; no ACL, account or system change. S5.0b not run. Threat-model,
+  acceptance-spec and G0-case rows are added in the same slice (see those files). S5.3 +1-1.5 h ESTIMATE.
+- **Undo:** a new DL entry.

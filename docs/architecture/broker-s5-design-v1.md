@@ -1,5 +1,5 @@
-# Broker S5: broker as a process, IPC, origin/taint, production wiring, design v1.1 (2026-12-09)
-Status: **v1.1: the ten decisions of section 6 are owner-approved as recommended (DL-049, 2026-12-09), with the owner's
+# Broker S5: broker as a process, IPC, origin/taint, production wiring, design v1.2 (2026-12-11)
+Status: **v1.2 (DL-051, 2026-12-11): S5.0 spike RESULT recorded (section 8): 6 passed, 1 failed, 3 info; the agent can open the broker for PROCESS_TERMINATE, so broker self-protection (section 5 step 4, slice S5.0b) is a G0 precondition.** v1.1: the ten decisions of section 6 are owner-approved as recommended (DL-049, 2026-12-09), with the owner's
 corrections a-f applied** (pipe DACL rights, one pipe handle for the broker's life, response-size calculation, `logs\`
 redirection fact, hours wording, slice S5.0 spike). Slice S5.1 (framing, request loop) implemented; nothing else run.
 G0 is NOT passed.
@@ -41,8 +41,8 @@ needs no system change; B is required later anyway and gets its own evidence.
 INFO, icacls b_acl from the launcher) plus `whoami /priv` and `whoami /groups` printed to its log; the launcher compares with
 the S4 verdict functions (reused from `s4-verify.ps1`, same shared block). Pass = the same verdicts as run 165713. For B,
 the same script with `-Launch task`; it also records the logon type from `whoami /groups` (INTERACTIVE absent, BATCH present).
-Also: ultron-agent tries `Stop-Process`/`OpenProcess(PROCESS_TERMINATE)` on the broker PID -> must be denied (ASSUMPTION
-today: default process DACL grants only the process user, SYSTEM and Administrators).
+Also: ultron-agent tries `Stop-Process`/`OpenProcess(PROCESS_TERMINATE)` on the broker PID -> must be denied. **REFUTED (FACT, S5.0
+run 20261211-011235): with the default process DACL the agent OPENED the broker for PROCESS_TERMINATE** (DL-051; fix: section 8).
 
 ## 2. Agent-to-broker IPC channel
 | Option | Caller identity | Fit with current ACLs | stdlib | Verdict |
@@ -196,5 +196,15 @@ G0 can be signed off after S5.5 PASS plus the owner decisions on 10-03/10-07b an
 3. That `Start-Process -Credential` uses an interactive logon type and would be blocked by "Deny log on locally".
 4. That the broker process ends with the owner's session under model A.
 5. Batch logon right, task security descriptor, behaviour of every S4 result under batch logon.
-6. That ultron-agent cannot terminate a process of ultron-broker (default process DACL).
-7. Python `open()` on a `\\.\pipe\` path with the minimal DACL (spike K2; expected refused).
+6. RESOLVED (FACT, S5.0): the agent CAN open the broker for PROCESS_TERMINATE under the default DACL (section 8).
+7. RESOLVED (FACT, S5.0 K2): Python `open()` on the pipe is refused (errno 13); only ctypes `CreateFileW(0x00100083)` works.
+
+## 8. S5.0 result and broker self-protection (v1.2, DL-051, 2026-12-11)
+Transcript `logs\s5-spike-20261211-011235.transcript.log` (SHA-256 B6B626DFA8B878D0CF6363D2435619EE530FBF1B312CEF700B0798D30BB026DC), owner-run elevated; both accounts started with `Start-Process -Credential` from the owner session. **Summary: 6 passed, 1 failed, 3 info.**
+- FACT PASS: broker creates the pipe (FIRST_PIPE_INSTANCE, 1 instance); agent cannot create a second instance (winerror 5); agent ctypes client with exactly 0x00100083 connects; server reads caller SID = ultron-agent via ImpersonateNamedPipeClient (level 1, identification); owner (hasna) refused (winerror 5); server stops on `stop`.
+- FACT INFO: Python `open(pipe,'r+b')` refused (errno 13); impersonation level 1; the agent can open the broker process with QUERY_LIMITED and read its token user (so the engine-side server check of section 2 is feasible and the new DACL must keep granting it).
+- **FACT FAIL (K6): ultron-agent `OpenProcess(PROCESS_TERMINATE)` on the broker (pid 18680) succeeded** (TerminateProcess never called).
+- Likely cause (UNVERIFIED): the secondary-logon tokens share the owner's logon SID, which the default DACL grants. Likely wider exposure (UNVERIFIED, S5.0b must test): VM_WRITE, CREATE_THREAD, thread context, token duplicate. Code execution as ultron-broker would bypass the broker and is **critical**.
+- Severity: kill alone = fail-closed DoS (no broker, no tools); a restarted broker can then be blocked by a pipe squatter (FIRST_PIPE_INSTANCE makes it exit). Must PASS before G0 sign-off and before any write-capable tool; does not block coding S5.2.
+- **Decision (DL-051):** at startup, before the pipe exists, the broker (S5.3, ctypes) replaces (1) its process DACL with `D:P(A;;GA;;;<broker>)(A;;GA;;;SY)(A;;0x00101001;;;<hasna>)(A;;0x00101000;;;<agent>)` (hasna: TERMINATE|QUERY_LIMITED|SYNCHRONIZE for the kill switch; agent: QUERY_LIMITED|SYNCHRONIZE only), (2) its token default DACL, (3) the DACL of each existing thread. It then reads its own DACL back and compares; any failure -> exit before the pipe exists. Residual (recorded, accepted for G0): a handle the agent opened before hardening keeps its rights; launch model B (S5.6) should remove the shared logon SID (ASSUMPTION).
+- New slice **S5.0b** (spike, `scripts\s5-harden-spike.ps1`, owner-run elevated, `-Harden off|on`): process rights VM_READ/VM_WRITE/VM_OPERATION/CREATE_THREAD/DUP_HANDLE/SET_INFORMATION/SUSPEND_RESUME/WRITE_DAC/TERMINATE; thread rights TERMINATE/SUSPEND_RESUME/SET_CONTEXT/GET_CONTEXT; token rights DUPLICATE/ADJUST_DEFAULT/IMPERSONATE. Expected `off`: record all as INFO (any write/exec right = critical). Expected `on`: all denied (winerror 5), QUERY_LIMITED + TOKEN_QUERY still opened. S5.3 grows by 1-1.5 h (ESTIMATE); S5.5 replays these cases against the real broker.

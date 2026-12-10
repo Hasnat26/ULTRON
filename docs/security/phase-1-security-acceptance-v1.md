@@ -122,7 +122,7 @@ A capability is enabled only when **all** its mandatory tests pass in the curren
 | G2 Modification / overwrite (L2) | G0 | SEC-02, SEC-03, SEC-04, SEC-12 | Accepted by Hasnat 2026-12-08 |
 | G3 Background execution (no live user) | G0, G2 | SEC-02, SEC-03, SEC-05, SEC-06, SEC-07 | Accepted by Hasnat 2026-12-08 |
 
-G0 "(min)" = the minimal G0 cases in docs/security/g0-test-cases-v1.md: SEC-05 kill state (05-G0), SEC-08 secrets read (08-G0), SEC-09 unauthenticated gateway request (09-G0). The full SEC-05/08/09 suites remain mandatory for G3 and G4. Also accepted for G0: the chat UI renders model and document output as plain text only (no HTML or script).
+G0 also requires 10-P1..P3 (broker self-protection, DL-051, docs/security/g0-test-cases-v1.md) PASS. G0 "(min)" = the minimal G0 cases in docs/security/g0-test-cases-v1.md: SEC-05 kill state (05-G0), SEC-08 secrets read (08-G0), SEC-09 unauthenticated gateway request (09-G0). The full SEC-05/08/09 suites remain mandatory for G3 and G4. Also accepted for G0: the chat UI renders model and document output as plain text only (no HTML or script).
 | G4 External model API with a key | G0 | SEC-07, SEC-08, SEC-09 | Accepted by Hasnat 2026-12-08 |
 | Chat UI running at all | — | SEC-09 | Accepted by Hasnat 2026-12-08 |
 

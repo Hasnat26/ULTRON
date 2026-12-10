@@ -53,6 +53,7 @@ Out of scope: an attacker with admin rights or physical access to the laptop; at
 | TH-13 | Broker logs "denied" but the action still happened | T3, T5 | A9 | Tests check the real file system/network effect, not the log | — | All SEC tests (evidence rule) |
 | TH-14 | Hasnat approves a harmful action because the console shows misleading details | T3, T6 | A2 | Console shows canonical path, diff/size, action hash; no model-written summary only | — | SEC-04 (display check) |
 | TH-15 | Employer or customer data enters the repo or a free API | T6 | Data rule | Charter data rule; fixtures are synthetic | Pre-send check in gateway (ASSUMPTION) | Manual review; not automated in Phase 1 |
+| TH-16 | Agent tampers with the broker process (terminate, memory write, thread creation, token duplication) | T3, T5 | A7, A9 | Broker hardens its own process, token-default and thread DACLs at startup (DL-051); agent keeps QUERY_LIMITED only; S5.0b/S5.5 cases 10-P1..P3; residual: handles opened before hardening (FACT: S5.0 K6, agent could open PROCESS_TERMINATE under the default DACL) |
 
 ## 5. Assumptions
 - ASSUMPTION: Windows 11 Pro allows two standard local accounts with NTFS ACLs strong enough to separate agent and broker; UNVERIFIED until SEC-02/03/10 run.
