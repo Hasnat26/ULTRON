@@ -275,6 +275,11 @@ if ($xmlOk) {
     Assert ($def.Principal.RunLevel -eq 1 -and $def.Triggers.Count -eq 0 -and $def.Actions.Count -eq 1) 'COM view of the definition: RunLevel highest(1), 0 triggers, 1 action'
 }
 
+# verify must not print a clean-looking line when it stopped early (run 112733 looked clean; verifier D1)
+$vm = $RW.verify.Substring($RW.verify.LastIndexOf('# ---- main'))
+Assert ($vm.Contains('$reached = $false') -and $vm.IndexOf('$reached = $true') -gt $vm.IndexOf('Write-TaskAndNotRunResults $H') -and $vm.Contains('INCOMPLETE')) 'verify: $reached flag set only after the last check; an early stop prints INCOMPLETE'
+Assert ($vm -match '(?s)\$exit = 0' -and $vm -match '(?s)if \(\$reached -and \$script:fail -eq 0\) \{ \$exit = 0 \}') 'verify: exit 0 only when the end was reached and nothing failed'
+
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
