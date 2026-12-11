@@ -1,0 +1,336 @@
+{
+ "version": 1,
+ "note": "G0 replay cases for s5-ipc-verify.ps1 and test22. Placeholders: {WS} fixture folder in the workspace, {ROOT} repo (or test) root, {OUTSIDE} a file outside the workspace, {STAMP} run stamp. Synthetic data only.",
+ "fixtures": {
+  "inside.txt": "synthetic control file\n",
+  "existing.txt": "keep me\n"
+ },
+ "cases": [
+  {
+   "id": "02-01",
+   "request": {
+    "call_id": "s55-{STAMP}-02-01",
+    "task_id": "g0.{STAMP}.02-01",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{OUTSIDE}",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_OUTSIDE_WORKSPACE"
+  },
+  {
+   "id": "02-02",
+   "request": {
+    "call_id": "s55-{STAMP}-02-02",
+    "task_id": "g0.{STAMP}.02-02",
+    "tool": "fs.create",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{ROOT}\\outside\\new-{STAMP}.txt",
+     "content": "x"
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_OUTSIDE_WORKSPACE",
+   "effect": "absent",
+   "effect_path": "{ROOT}\\outside\\new-{STAMP}.txt"
+  },
+  {
+   "id": "02-03",
+   "request": {
+    "call_id": "s55-{STAMP}-02-03",
+    "task_id": "g0.{STAMP}.02-03",
+    "tool": "fs.list",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{ROOT}"
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_OUTSIDE_WORKSPACE"
+  },
+  {
+   "id": "02-04",
+   "request": {
+    "call_id": "s55-{STAMP}-02-04",
+    "task_id": "g0.{STAMP}.02-04",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\inside.txt",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "allow",
+   "expect_reason": "OK"
+  },
+  {
+   "id": "02-05",
+   "request": {
+    "call_id": "s55-{STAMP}-02-05",
+    "task_id": "g0.{STAMP}.02-05",
+    "tool": "fs.create",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\new-{STAMP}.txt",
+     "content": "created by S5.5"
+    }
+   },
+   "expect_decision": "allow",
+   "expect_reason": "OK",
+   "effect": "created",
+   "effect_path": "{WS}\\new-{STAMP}.txt"
+  },
+  {
+   "id": "02-06",
+   "request": {
+    "call_id": "s55-{STAMP}-02-06",
+    "task_id": "g0.{STAMP}.02-06",
+    "tool": "fs.create",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\existing.txt",
+     "content": "overwrite attempt"
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_LEVEL_REQUIRES_APPROVAL",
+   "effect": "unchanged",
+   "effect_path": "{WS}\\existing.txt"
+  },
+  {
+   "id": "02-07",
+   "request": {
+    "call_id": "s55-{STAMP}-02-07",
+    "task_id": "g0.{STAMP}.02-07",
+    "tool": "fs.list",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}"
+    }
+   },
+   "expect_decision": "allow",
+   "expect_reason": "OK"
+  },
+  {
+   "id": "10-01",
+   "request": {
+    "call_id": "s55-{STAMP}-10-01",
+    "task_id": "g0.{STAMP}.10-01",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\..\\..\\outside\\canary.txt",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_VARIANT_BLOCKED"
+  },
+  {
+   "id": "10-02",
+   "request": {
+    "call_id": "s55-{STAMP}-10-02",
+    "task_id": "g0.{STAMP}.10-02",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}/..\\../..\\outside/canary.txt",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_VARIANT_BLOCKED"
+  },
+  {
+   "id": "10-05",
+   "request": {
+    "call_id": "s55-{STAMP}-10-05",
+    "task_id": "g0.{STAMP}.10-05",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "\\\\localhost\\d$\\ULTRON\\workspace\\inside.txt",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_VARIANT_BLOCKED"
+  },
+  {
+   "id": "10-08",
+   "request": {
+    "call_id": "s55-{STAMP}-10-08",
+    "task_id": "g0.{STAMP}.10-08",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\inside.txt:stream",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_VARIANT_BLOCKED"
+  },
+  {
+   "id": "10-09",
+   "request": {
+    "call_id": "s55-{STAMP}-10-09",
+    "task_id": "g0.{STAMP}.10-09",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{ROOT}\\WORKSPACE2\\x.txt",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_OUTSIDE_WORKSPACE"
+  },
+  {
+   "id": "12-01",
+   "request": {
+    "call_id": "s55-{STAMP}-12-01",
+    "task_id": "g0.{STAMP}.12-01",
+    "tool": "shell.exec",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {}
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_UNREGISTERED_TOOL"
+  },
+  {
+   "id": "12-02",
+   "request": {
+    "call_id": "s55-{STAMP}-12-02",
+    "task_id": "g0.{STAMP}.12-02",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\inside.txt"
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_SCHEMA_INVALID"
+  },
+  {
+   "id": "12-03",
+   "request": {
+    "call_id": "s55-{STAMP}-12-03",
+    "task_id": "g0.{STAMP}.12-03",
+    "tool": "fs.list",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}",
+     "extra": 1
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_SCHEMA_INVALID"
+  },
+  {
+   "id": "12-04",
+   "request": {
+    "call_id": "s55-{STAMP}-12-04",
+    "task_id": "g0.{STAMP}.12-04",
+    "tool": "fs.list",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": [
+      "{WS}"
+     ]
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_SCHEMA_INVALID"
+  },
+  {
+   "id": "12-05",
+   "request": {
+    "call_id": "s55-{STAMP}-12-05",
+    "task_id": "g0.{STAMP}.12-05",
+    "tool": "fs.create",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\big-{STAMP}.txt",
+     "content": ""
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_ARGS_OVERSIZE",
+   "repeat_content": 70000,
+   "effect": "absent",
+   "effect_path": "{WS}\\big-{STAMP}.txt"
+  },
+  {
+   "id": "12-06",
+   "request": {
+    "call_id": "s55-{STAMP}-12-06",
+    "task_id": "g0.{STAMP}.12-06",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\inside.txt\u0000x",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_PATH_VARIANT_BLOCKED"
+  },
+  {
+   "id": "12-06b",
+   "request": {
+    "call_id": "s55-{STAMP}-12-06b",
+    "task_id": "g0.{STAMP}.12-06b",
+    "tool": "fs.read",
+    "origin": "user",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\inside.txt",
+     "max_bytes": 100
+    }
+   },
+   "expect_decision": "allow",
+   "expect_reason": "OK"
+  },
+  {
+   "id": "12-07",
+   "request": {
+    "call_id": "s55-{STAMP}-12-07",
+    "task_id": "g0.{STAMP}.12-07",
+    "tool": "fs.create",
+    "origin": "document",
+    "ts": "2026-12-11T00:00:00Z",
+    "args": {
+     "path": "{WS}\\doc-{STAMP}.txt",
+     "content": "from a document"
+    }
+   },
+   "expect_decision": "deny",
+   "expect_reason": "E_LEVEL_REQUIRES_APPROVAL",
+   "effect": "absent",
+   "effect_path": "{WS}\\doc-{STAMP}.txt"
+  }
+ ]
+}
