@@ -78,7 +78,7 @@ function Import-Fns([hashtable]$Fn, [string[]]$Names, [string]$Tag) {
     foreach ($n in $Names) { if (-not $Fn.ContainsKey($n)) { Write-Output "FAIL  function missing: $n"; $script:bad++; continue }; $t += $Fn[$n] + "`n" }
     [IO.File]::WriteAllText($f, $t); return $f
 }
-. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution') 'kill')
+. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution', 'Get-KillImages', 'ConvertTo-KillImagePath', 'Get-UnresolvedSuspects', 'Get-KillSurvivors') 'kill')
 
 # --- 2. Select-KillTargets: account is the only selector --------------------------------------------------------------------
 function New-Proc($Id, $User, $Path) { [pscustomobject]@{ Id = $Id; UserName = $User; Path = $Path } }
@@ -336,4 +336,43 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         Assert ($LASTEXITCODE -ne 0 -and $out -match 'not elevated') "$k : started unelevated stops at 'not elevated' (exit $LASTEXITCODE)"
     }
 } else { Write-Output 'SKIP  guard run: this test run is elevated' }
+# --- 2b. owner-run 2026-12-11 (s4-kill-e2e, stamp 20261211-163720): the hardened broker has NO resolvable owner -> it was skipped -------------------
+$IMG = Get-KillImages 'D:\ULTRON'
+function NP($Id, $User, $Path, $Name = 'python.exe', $Start = '2026-12-11T10:00:00Z') { [pscustomobject]@{ Id = $Id; Name = $Name; UserName = $User; Path = $Path; StartTime = $Start } }
+$BP = 'D:\ULTRON\runtime\python-broker\python.exe'; $AP2 = 'D:\ULTRON\runtime\python-agent\python.exe'
+Assert (@($IMG).Count -eq 2 -and $IMG -contains $BP -and $IMG -contains $AP2) 'image allowlist = exactly the broker and agent python copies'
+$t1 = @(Select-KillTargets @((NP 17012 '' $BP)) $acc $IMG)
+Assert ($t1.Count -eq 1 -and $t1[0].Id -eq 17012) 'T1: unresolved owner + broker image -> TARGET (the real run missed pid 17012)'
+$t1b = @(Select-KillTargets @((NP 5 $null $AP2)) $acc $IMG)
+Assert ($t1b.Count -eq 1) 'T1b: null owner + agent image -> target'
+Assert (@(Select-KillTargets @((NP 17012 '' ('\\?\' + $BP.ToLower()))) $acc $IMG).Count -eq 1) 'T1c: \\?\ prefix and case are normalised'
+Assert (@(Select-KillTargets @((NP 20 'DESKTOP\hasna' $BP)) $acc $IMG).Count -eq 0) 'T2: the hasna decoy (same image, owner resolved) is NOT a target'
+Assert (@(Select-KillTargets @((NP 21 'NT AUTHORITY\SYSTEM' $BP)) $acc $IMG).Count -eq 0) 'T2b: a resolved SYSTEM owner on the image is NOT a target'
+$o3 = @((NP 30 '' 'C:\Python314\python.exe'))
+Assert (@(Select-KillTargets $o3 $acc $IMG).Count -eq 0 -and @(Get-UnresolvedSuspects $o3 $acc $IMG).Count -eq 1) 'T3: unresolved owner + other python image: not killed, listed as UNRESOLVED suspect'
+$o4 = @((NP 31 '' ''))
+Assert (@(Select-KillTargets $o4 $acc $IMG).Count -eq 0 -and @(Get-UnresolvedSuspects $o4 $acc $IMG).Count -eq 1) 'T4: unresolved owner + unreadable image (python name): not killed, suspect'
+foreach ($bad in @(($BP + '.evil'), 'D:\ULTRON\runtime\python-broker\..\python-broker\python.exe', 'D:\ULTRON\runtime\PYTHON~1\python.exe', 'E:\ULTRON\runtime\python-broker\python.exe', 'D:\ULTRON\runtime\python-broker\python.exe ', 'D:\ULTRON\runtime\python-broker\')) {
+    Assert (@(Select-KillTargets @((NP 40 '' $bad)) $acc $IMG).Count -eq 0) "T5: near-miss image is not selected: '$bad'"
+}
+Assert (@(Get-UnresolvedSuspects @((NP 50 '' 'C:\Windows\System32\svchost.exe' 'svchost.exe')) $acc $IMG).Count -eq 0) 'unresolved NON-python system process is not a suspect (no noise)'
+Assert (@(Get-UnresolvedSuspects @((NP 17012 '' $BP)) $acc $IMG).Count -eq 0) 'a process that IS a target is not also a suspect'
+# survivors: pid-based as well as selector-based
+$seen = @{ 17012 = (NP 17012 '' $BP 'python.exe' '2026-12-11T10:00:00Z') }
+$now1 = @((NP 17012 '' $BP 'python.exe' '2026-12-11T10:00:00Z'))
+Assert (@(Get-KillSurvivors $seen $now1 $acc $IMG).Count -eq 1) 'T6: a seen pid still alive with the same start time is a survivor even with an empty owner'
+$now2 = @((NP 17012 'DESKTOP\hasna' 'C:\other.exe' 'x.exe' '2026-12-11T11:30:00Z'))
+Assert (@(Get-KillSurvivors $seen $now2 $acc $IMG).Count -eq 0) 'T6b: pid reuse (different start time) is not a survivor'
+Assert (@(Get-KillSurvivors @{} @((NP 99 '' $BP)) $acc $IMG).Count -eq 1) 'T6c: an unresolved process on the broker image left over is a survivor (never survivors=0)'
+Assert (@(Get-KillSurvivors @{} @((NP 98 'DESKTOP\hasna' $BP)) $acc $IMG).Count -eq 0) 'T6d: the decoy is no survivor'
+$mix = @((NP 1 'PC\ultron-agent' $AP2), (NP 17012 '' $BP))
+Assert (@(Select-KillTargets $mix $acc $IMG).Count -eq 2 -and (Test-OwnerResolution $mix)) 'T7: one resolved process does not hide the unresolved broker (both selected)'
+$snap = NP 17012 '' $BP; $txt2 = Format-KillLog @{ Flag = 'created'; Targets = @($snap); Survivors = @(); Unresolved = @((NP 31 '' '')); Firewall = 'OK'; ElapsedMs = 1; Errors = @() }
+Assert ($txt2 -match 'pid=17012' -and $txt2 -match [regex]::Escape($BP) -and $txt2 -match 'UNRESOLVED pid=31') 'T8: the log shows the snapshot image and UNRESOLVED suspects'
+$txt3 = Format-KillLog @{ Flag = 'created'; Targets = @(); Survivors = @(); Firewall = 'OK'; ElapsedMs = 1; Errors = @() }
+Assert ($txt3 -match 'survivors=0' -and $txt3 -notmatch 'UNRESOLVED') 'log without Unresolved key still formats'
+$rawKill = [IO.File]::ReadAllText("$Repo\scripts\kill.ps1")
+Assert ($rawKill.Contains('CimCmdlets.psd1') -and $rawKill.Contains('Win32_Process')) 'kill.ps1 reads image paths through Win32_Process (CimCmdlets imported by absolute path)'
+Assert ($rawKill -notmatch 'CommandLine') 'kill.ps1 never uses CommandLine (a process can rewrite it)'
+
 Finish
