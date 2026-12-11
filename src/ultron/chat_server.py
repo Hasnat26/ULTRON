@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,6 +50,12 @@ def _clean_reply(r) -> dict:
         a = s.get("args")
         steps[-1]["detail"] = str(a.get("path", "") if isinstance(a, dict) else "")[:200]
     return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed"))}
+
+
+class _Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:   # no reverse-DNS lookup (getfqdn): the agent account has no network
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
 
 
 class ChatServer:
@@ -185,7 +192,7 @@ class ChatServer:
 
             do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _handle
 
-        self._httpd = ThreadingHTTPServer((self.bound_host, 0), H)
+        self._httpd = _Server((self.bound_host, 0), H)
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
