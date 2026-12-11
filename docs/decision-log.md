@@ -120,3 +120,11 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Effect and limits:** docs and a new spike script only; no ACL, account or system change. S5.0b not run. Threat-model,
   acceptance-spec and G0-case rows are added in the same slice (see those files). S5.3 +1-1.5 h ESTIMATE.
 - **Undo:** a new DL entry.
+
+## DL-052 (2026-12-11): S5.4 record-only taint table, task_id grammar (interface v1.4 detail 12) - PROPOSED, owner approval pending
+- Decision (design v1.2 section 3): `src/ultron/broker_taint.py` keeps an in-memory `task_id -> {tainted, first_seen, calls}` table (MAX_TASKS 4096 PROPOSED; evicts least-recently-seen untainted first). A task is tainted after a SUCCESSFUL (`ok: true`) fs.read or fs.list.
+- Every handle audit record gains `task_tainted: true|false|null` = taint state at decision time (audit is written before execution, so the tainting call itself logs the state before it). `null` = invalid/unknown task_id or `taint_error: true`. Frame and `response_replaced` records are unchanged.
+- Taint never changes a decision; a taint failure is recorded (`taint_error`), never an `E_INTERNAL_ERROR`.
+- One intended decision change: `task_id` must match `[A-Za-z0-9._-]{1,128}`, else `E_SCHEMA_INVALID`. `tests/security/test_s1_extra.py::test_s1_extra_long_envelope_strings_capped` now expects `E_SCHEMA_INVALID` for a 10 000-char task_id (it expected `E_UNREGISTERED_TOOL`).
+- Not enforcement: an engine can dodge taint by inventing a task_id; eviction can forget taint; restart loses it. RR-origin stays open until the G1 condition in design section 3 (broker-minted ids, persistence, enforcement).
+- Verifier notes (2026-12-11): taint bookkeeping (`observe`) runs before the audit write, so a call whose audit write fails still counts in `calls` and may create or evict an entry, with no audit record and no taint; accepted because nothing is enforced. The internal-error fallback record keeps `task_tainted: null` and creates no entry.
