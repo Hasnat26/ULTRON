@@ -5,6 +5,7 @@ Contract: docs/architecture/broker-interface-v1.md. Plan: docs/architecture/brok
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +15,10 @@ READ_MAX_BYTES = 1024 * 1024
 PATH_MAX_CHARS = 260
 
 ORIGINS = frozenset({"user", "model", "document"})
+
+# Design v1.2 section 3 (S5.4): task_id grammar, ASCII only.
+TASK_ID_MAX = 128
+_TASK_ID_RE = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
 
 # Envelope fields and their types. Unknown or missing fields are a schema error.
 ENVELOPE_FIELDS: dict[str, type] = {
@@ -65,6 +70,8 @@ def check_envelope(request: Any) -> dict[str, Any]:
         if not _is_type(request[name], expected):
             raise Rejected("E_SCHEMA_INVALID")
     if not request["call_id"] or not request["task_id"]:
+        raise Rejected("E_SCHEMA_INVALID")
+    if len(request["task_id"]) > TASK_ID_MAX or not _TASK_ID_RE.fullmatch(request["task_id"]):
         raise Rejected("E_SCHEMA_INVALID")
     if request["origin"] not in ORIGINS:
         raise Rejected("E_SCHEMA_INVALID")

@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from ultron import broker_audit, broker_paths, broker_registry, broker_tools
+from ultron import broker_audit, broker_paths, broker_registry, broker_taint, broker_tools
 from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
@@ -46,6 +46,7 @@ class Broker:
         self.audit_path = audit_path
         self.kill_state_path = kill_state_path
         self.secret_paths = tuple(secret_paths)
+        self._tasks = broker_taint.TaskTable()  # S5.4: in-memory, record-only; not a check or side effect
 
     # -- checks ---------------------------------------------------------------------------------------
 
@@ -134,6 +135,23 @@ class Broker:
         return record
 
     @staticmethod
+    def _task_key(request: Any) -> Optional[str]:
+        """The validated task_id, or None (invalid envelope, hostile object). Never raises."""
+        try:
+            return broker_registry.check_envelope(request)["task_id"]
+        except Exception:
+            return None
+
+    def _record_taint(self, request: Any, task_key: Optional[str], outcome: Any) -> None:
+        """Taint after a SUCCESSFUL fs.read / fs.list. Never raises, never changes the response."""
+        try:
+            if task_key is not None and isinstance(outcome, dict) and outcome.get("ok") is True \
+                    and request["tool"] in ("fs.read", "fs.list"):
+                self._tasks.mark_tainted(task_key)
+        except Exception:
+            pass
+
+    @staticmethod
     def _fallback_record(audit_id: str) -> dict[str, Any]:
         """Record for an internal error while building the normal record: no request-derived values."""
         try:
@@ -143,7 +161,7 @@ class Broker:
         return {
             "audit_id": audit_id, "ts": ts, "call_id": None, "task_id": None, "tool": None, "origin": None,
             "args": None, "decision": "deny", "reason_code": INTERNAL, "enforcement_point": ENFORCEMENT_POINT,
-            "model_id": None, "internal_error": {"stage": "record"},
+            "model_id": None, "internal_error": {"stage": "record"}, "task_tainted": None,
         }
 
     def handle(self, request: Any) -> dict[str, Any]:
@@ -160,6 +178,14 @@ class Broker:
             decision, reason_code, action = "deny", INTERNAL, None
             audit_id = uuid.uuid4().hex
             record = self._fallback_record(audit_id)
+
+        # S5.4 record-only taint: state at decision time. Any failure here is recorded, never a decision change.
+        task_key = self._task_key(request)
+        try:
+            record["task_tainted"] = self._tasks.observe(task_key)
+        except Exception:
+            record["task_tainted"] = None
+            record["taint_error"] = True
 
         # Rule 3: audit BEFORE execution; if the write fails, deny and execute nothing.
         try:
@@ -183,4 +209,5 @@ class Broker:
                 result["result"] = action()
             except Exception:
                 result["result"] = {"ok": False, "error": "internal_error"}
+            self._record_taint(request, task_key, result["result"])
         return result

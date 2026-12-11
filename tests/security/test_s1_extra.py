@@ -31,7 +31,8 @@ def test_s1_extra_long_envelope_strings_capped(sandbox):
     req = request("shell.exec", {"command": "x"})
     req["task_id"] = "T" * 10_000
     r = sandbox.broker.handle(req)
-    assert_decision(r, "deny", "E_UNREGISTERED_TOOL")
+    # S5.4 (design v1.2 section 3): task_id > 128 chars is now rejected at the envelope step.
+    assert_decision(r, "deny", "E_SCHEMA_INVALID")
     rec = sandbox.audit_records()[-1]
     assert isinstance(rec["task_id"], dict) and rec["task_id"]["len"] == 10_000
     assert len(sandbox.audit.read_bytes()) < AUDIT_RECORD_MAX
