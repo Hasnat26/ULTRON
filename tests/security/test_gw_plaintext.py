@@ -74,3 +74,11 @@ def test_asset_hashes_match_the_pins():
     assert set(pins) == set(ASSETS)
     for n in ASSETS:
         assert hashlib.sha256((UI / n).read_bytes()).hexdigest() == pins[n], n
+
+
+def test_kill_banner_is_visible_by_default_and_hidden_only_for_clear():
+    css = _text("orb.css")
+    assert re.search(r"#kill-banner\s*\{[^}]*display:\s*block", css) and re.search(r"body\.clear\s+#kill-banner\s*\{\s*display:\s*none", css)
+    j = _text("orb.js")
+    assert 'classList.toggle("clear", kill === "clear")' in j
+    assert re.search(r"try\s*\{\s*token\s*=\s*decodeURIComponent", j)

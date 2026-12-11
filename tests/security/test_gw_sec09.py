@@ -221,3 +221,71 @@ def test_audit_failure_makes_the_server_refuse_everything():
             assert st in (500, 503) and b"idle" not in body
     finally:
         b.gw.stop()
+
+
+# --- verifier gaps 2026-12-11: header variants, duplicates, pins, websocket ----------------------------------------------------------
+def _raw(box, lines):
+    sk = socket.create_connection(("127.0.0.1", box.port), timeout=5)
+    try:
+        sk.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
+        data = b""
+        while b"\r\n\r\n" not in data:
+            c = sk.recv(4096)
+            if not c:
+                break
+            data += c
+        return int(data.split(b" ", 2)[1]) if data else 0
+    finally:
+        sk.close()
+
+
+@pytest.mark.parametrize("host", ["LOCALHOST:{p}", "localhost.:{p}", "[::1]:{p}", "127.0.0.1.:{p}", "127.0.0.1", "0.0.0.0:{p}"])
+def test_host_variants_refused(box, host):
+    st, _, _ = box.req(host=host.format(p=box.port))
+    assert st in (403, 421)
+
+
+@pytest.mark.parametrize("origin", ["null", "http://localhost", "http://127.0.0.1", "https://127.0.0.1:{p}"])
+def test_origin_variants_refused(box, origin):
+    st, _, _ = box.req(headers={"Origin": origin.format(p=box.port)})
+    assert st == 403
+
+
+def test_same_site_fetch_metadata_refused(box):
+    st, _, _ = box.req(headers={"Sec-Fetch-Site": "same-site"})
+    assert st == 403
+
+
+def test_duplicate_host_header_refused(box):
+    st = _raw(box, ["GET /state HTTP/1.1", "Host: evil.test", f"Host: 127.0.0.1:{box.port}", f"X-Ultron-Token: {box.gw.token}"])
+    assert st in (400, 403, 421)
+
+
+def test_duplicate_token_header_refused(box):
+    st = _raw(box, ["GET /state HTTP/1.1", f"Host: 127.0.0.1:{box.port}", f"X-Ultron-Token: {box.gw.token}", "X-Ultron-Token: wrong"])
+    assert st in (400, 401, 403)
+
+
+def test_all_six_security_headers_on_every_status(box):
+    for kw in ({}, {"token": False}, {"path": "/nope"}, {"method": "POST"}):
+        _, h, _ = box.req(**kw)
+        for k in ("cross-origin-opener-policy", "cross-origin-resource-policy", "x-content-type-options", "referrer-policy", "cache-control", "content-security-policy"):
+            assert h.get(k), (kw, k)
+        assert h["cross-origin-opener-policy"] == "same-origin" and h["cross-origin-resource-policy"] == "same-origin"
+
+
+def test_refuses_to_start_on_pin_mismatch(tmp_path, monkeypatch):
+    import ultron.gateway as g
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    for n in ("orb.html", "orb.js", "orb.css", "asset-pins.json"):
+        (ui / n).write_bytes((g.UI_DIR / n).read_bytes())
+    (ui / "orb.js").write_bytes(b"alert(1)")
+    monkeypatch.setattr(g, "UI_DIR", ui)
+    with pytest.raises(RuntimeError):
+        g.Gateway(state_source=lambda: {}, audit=lambda r: None).start()
+
+
+def test_websocket_upgrade_is_refused(box):
+    st = _raw(box, ["GET /state HTTP/1.1", f"Host: 127.0.0.1:{box.port}", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13", f"X-Ultron-Token: {box.gw.token}"])
+    assert st != 101

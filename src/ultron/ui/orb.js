@@ -1,7 +1,8 @@
 (function () {
   "use strict";
   var LABELS = { idle: "IDLE", listening: "LISTENING", thinking: "THINKING", speaking: "SPEAKING", killed: "KILLED", unknown: "UNKNOWN" };
-  var token = decodeURIComponent((location.hash || "").replace(/^#/, ""));
+  var token = "";
+  try { token = decodeURIComponent((location.hash || "").replace(/^#/, "")); } catch (e) { token = ""; }
   history.replaceState(null, "", location.pathname);
   var canvas = document.getElementById("orb");
   var ctx = canvas.getContext("2d");
@@ -16,7 +17,7 @@
     state = LABELS[s] ? s : "unknown";
     kill = (k === "active" || k === "clear") ? k : "unknown";
     statusEl.textContent = LABELS[state];
-    document.body.classList.toggle("kill", kill !== "clear");
+    document.body.classList.toggle("clear", kill === "clear");
   }
 
   function poll() {

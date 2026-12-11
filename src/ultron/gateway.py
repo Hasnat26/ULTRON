@@ -114,6 +114,9 @@ class Gateway:
 
     def _decide(self, scope) -> tuple[int, str, bytes]:
         """Returns (status, reason, body-kind): the decision is made before anything is served."""
+        names = [k.decode("latin-1").lower() for k, _ in scope["headers"]]
+        if any(names.count(n) > 1 for n in ("host", "origin", "sec-fetch-site", "x-ultron-token")):
+            return 400, "duplicate security header", b""
         hdr = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         ok_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         if hdr.get("host") not in ok_hosts:
@@ -138,6 +141,12 @@ class Gateway:
 
     async def _app(self, scope, receive, send):
         if scope["type"] != "http":
+            if scope["type"] == "websocket":
+                try:
+                    self.audit({"ts": datetime.now(timezone.utc).isoformat(), "origin": "gateway", "tool": "gateway.ws", "decision": "deny", "reason": "websocket refused", "status": 403})
+                except Exception:
+                    pass
+                await send({"type": "websocket.close", "code": 1008})
             return
         status, reason, what = self._decide(scope)
         rec = {"ts": datetime.now(timezone.utc).isoformat(), "origin": "gateway", "tool": "gateway.http", "method": scope["method"],
