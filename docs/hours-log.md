@@ -2,3 +2,12 @@
 - 2026-12-08: architecture, threat model and Phase 1 test spec drafted (design only). Hours: to be entered by owner.
 - 2026-12-08: G0 tests written first (Broker stub only, 41 failing / 7 skipped). Hours: 
 - 2026-12-08: PDF decision recorded, read-only machine checks, isolation options drafted. Hours: 
+
+## Owner estimate, entered 2026-12-11 (owner's own rough numbers, by chat; ESTIMATE, not measured)
+Counting rule used by the owner: one working session = about 5 h of the owner's time.
+- 2026-12-08: 1 session = about 5 h
+- 2026-12-09: 2 sessions = about 10 h
+- 2026-12-10: about 10-12 h
+- 2026-12-11 (until now): 3 sessions = about 15 h
+- **Total so far: about 40-42 h** (charter cap 60 h, checkpoint 30 h, weekly cap 5 h/week).
+- Caveat (Claude): a "session" may be a 5-hour usage window rather than 5 h of the owner's attention, so this may overstate the owner's time. The owner decides which reading applies at the 30 h checkpoint.
