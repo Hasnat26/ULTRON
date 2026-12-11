@@ -25,17 +25,17 @@ function Get-Parsed([string]$Path) {
     $fn = @{}; foreach ($d in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $fn[$d.Name] = $d.Extent.Text }
     return @{ Errors = $err.Count; Fn = $fn; Ast = $ast }
 }
-$P = @{}; $R = @{}
+$PA = @{}; $RW = @{}
 foreach ($k in $paths.Keys) {
-    $P[$k] = Get-Parsed $paths[$k]; $R[$k] = [IO.File]::ReadAllText($paths[$k])
-    Assert ($P[$k].Errors -eq 0) "parse $k : $($P[$k].Errors) errors"
-    Assert ($R[$k] -cmatch '^[\x00-\x7F]*$' -and $R[$k] -notmatch "`r") "$k : ASCII only, LF line endings"
-    $bad = @($P[$k].Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(cmd|cmd\.exe|Invoke-Expression|iex|Add-Type|ConvertFrom-SecureString|Invoke-Command|Remove-NetFirewallRule|Remove-Item|python|python\.exe)$' })
-    Assert ($bad.Count -eq 0) "$k : no cmd, iex, Add-Type, ConvertFrom-SecureString, Remove-Item, Remove-NetFirewallRule, python"
-    Assert ($R[$k] -notmatch '(?i)-AsPlainText|shell\s*=\s*True|\.bat\b|\.cmd\b|GetNetworkCredential|\.Password\b|\\\\\.\\pipe') "$k : no -AsPlainText, shell=True, .bat/.cmd, password handling, pipe"
+    $PA[$k] = Get-Parsed $paths[$k]; $RW[$k] = [IO.File]::ReadAllText($paths[$k])
+    Assert ($PA[$k].Errors -eq 0) "parse $k : $($PA[$k].Errors) errors"
+    Assert ($RW[$k] -cmatch '^[\x00-\x7F]*$' -and $RW[$k] -notmatch "`r") "$k : ASCII only, LF line endings"
+    $badc = @($PA[$k].Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(cmd|cmd\.exe|Invoke-Expression|iex|Add-Type|ConvertFrom-SecureString|Invoke-Command|Remove-NetFirewallRule|Remove-Item|python|python\.exe)$' })
+    Assert ($badc.Count -eq 0) "$k : no cmd, iex, Add-Type, ConvertFrom-SecureString, Remove-Item, Remove-NetFirewallRule, python"
+    Assert ($RW[$k] -notmatch '(?i)-AsPlainText|shell\s*=\s*True|\.bat\b|\.cmd\b|GetNetworkCredential|\.Password\b|\\\\\.\\pipe') "$k : no -AsPlainText, shell=True, .bat/.cmd, password handling, pipe"
 }
 # kill.ps1 specifics
-$kraw = $R.kill; $kp = $P.kill
+$kraw = $RW.kill; $kp = $PA.kill
 Assert ($kp.Ast.ParamBlock -eq $null) 'kill.ps1: no param() block (nothing can redirect paths)'
 $noPrompt = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(Read-Host|Get-Credential|Start-Process|Start-Transcript|Out-GridView|Set-ExecutionPolicy)$' })
 Assert ($noPrompt.Count -eq 0) 'kill.ps1: no Read-Host, Get-Credential, Start-Process, Start-Transcript (non-interactive, no child launcher)'
@@ -47,13 +47,13 @@ Assert ($kraw -match 'Import-Module\s+.*C:\\Windows\\System32\\WindowsPowerShell
 Assert ($kraw.Contains('D:\ULTRON\runtime\kill\KILL') -and $kraw.Contains('C:\Windows\System32\schtasks.exe') -and $kraw.Contains('D:\ULTRON\logs\kill-')) 'kill.ps1: absolute paths for KILL flag, schtasks.exe, log'
 $stops = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Stop-Process' }, $true))
 $inLoop = $true
-foreach ($s in $stops) { $p = $s.Parent; $f = $false; while ($p) { if ($p -is [Management.Automation.Language.ForEachStatementAst] -or $p -is [Management.Automation.Language.CommandAst] -and $false) { $f = $true; break }; $p = $p.Parent }; if (-not $f) { $inLoop = $false } }
+foreach ($s in $stops) { $par = $s.Parent; $f = $false; while ($par) { if ($par -is [Management.Automation.Language.ForEachStatementAst] -or $false) { $f = $true; break }; $par = $par.Parent }; if (-not $f) { $inLoop = $false } }
 Assert ($stops.Count -ge 1 -and $inLoop) "kill.ps1: Stop-Process only inside a foreach over selected targets ($($stops.Count) call)"
 Assert ($kraw -notmatch '(?i)Get-Process\s+(-Name|python)|Stop-Process\s+-Name|taskkill') 'kill.ps1: never selects by process name (account is the only selector)'
 Assert ($kraw -match 'IncludeUserName') 'kill.ps1: enumerates with -IncludeUserName'
 # owner scripts: guard before YES before anything else
 foreach ($k in 'apply', 'task', 'verify', 'rb') {
-    $r = $R[$k]
+    $r = $RW[$k]
     Assert ($r.Contains('#Requires -Version 5.1') -and $r.Contains('Set-StrictMode -Version Latest') -and $r.Contains("`$ErrorActionPreference = 'Stop'") -and $r.Contains('Start-Transcript')) "$k : house style (Requires, StrictMode, EAP Stop, transcript)"
     $main = $r.Substring($r.LastIndexOf('# ---- main'))
     $iG = $main.IndexOf('IsInRole'); $iY = $main.IndexOf("-cne 'YES'")
@@ -67,9 +67,9 @@ $Tmp = "$Repo\.pytest_tmp\s4kill-$stamp"; New-Item -ItemType Directory -Path $Tm
 function Import-Fns([hashtable]$Fn, [string[]]$Names, [string]$Tag) {
     $f = "$Tmp\fns-$Tag.ps1"; $t = ''
     foreach ($n in $Names) { if (-not $Fn.ContainsKey($n)) { Write-Output "FAIL  function missing: $n"; $script:bad++; continue }; $t += $Fn[$n] + "`n" }
-    [IO.File]::WriteAllText($f, $t); . $f
+    [IO.File]::WriteAllText($f, $t); return $f
 }
-Import-Fns $P.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog') 'kill'
+. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog') 'kill')
 
 # --- 2. Select-KillTargets: account is the only selector --------------------------------------------------------------------
 function New-Proc($Id, $User, $Path) { [pscustomobject]@{ Id = $Id; UserName = $User; Path = $Path } }
@@ -124,8 +124,8 @@ $txt = Format-KillLog @{ Flag = 'created'; Targets = @($list[0]); Survivors = @(
 Assert ($txt -match 'flag=created' -and $txt -match 'survivors=0' -and $txt -match '1234' -and $txt -match 'ultron-agent') 'log text names flag, survivors, elapsed ms and target owner'
 
 # --- 6. SDDL builder/checker (apply, copy in verify) ------------------------------------------------------------------------
-Import-Fns $P.apply.Fn @('New-KillAclSddl', 'Test-KillAclSddl') 'apply'
-foreach ($n in 'New-KillAclSddl', 'Test-KillAclSddl') { Assert ($P.verify.Fn.ContainsKey($n) -and [string]::Equals($P.verify.Fn[$n], $P.apply.Fn[$n], [StringComparison]::Ordinal)) "verify: $n identical copy of apply" }
+. (Import-Fns $PA.apply.Fn @('New-KillAclSddl', 'Test-KillAclSddl') 'apply')
+foreach ($n in 'New-KillAclSddl', 'Test-KillAclSddl') { Assert ($PA.verify.Fn.ContainsKey($n) -and [string]::Equals($PA.verify.Fn[$n], $PA.apply.Fn[$n], [StringComparison]::Ordinal)) "verify: $n identical copy of apply" }
 $H = 'S-1-5-21-111-222-333-1001'; $A = 'S-1-5-21-111-222-333-1002'; $B = 'S-1-5-21-111-222-333-1003'
 $good = New-KillAclSddl $H
 Assert ($good -eq "D:PAI(A;OICI;FA;;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)") 'scripts\ SDDL builder: exact string (hasna, BA, SY full; protected)'
@@ -142,7 +142,7 @@ Assert (-not (Test-KillAclSddl "D:PAI(D;OICI;FA;;;$A)(A;OICI;FA;;;$H)(A;OICI;FA;
 Assert (-not (Test-KillAclSddl '' $H).Ok -and -not (Test-KillAclSddl 'garbage' $H).Ok) 'checker fails closed on empty/garbage'
 
 # --- 7. Task XML ------------------------------------------------------------------------------------------------------------
-Import-Fns $P.task.Fn @('New-KillTaskXml', 'Test-KillTaskXml') 'task'
+. (Import-Fns $PA.task.Fn @('New-KillTaskXml', 'Test-KillTaskXml') 'task')
 $x = New-KillTaskXml $H
 Assert ((Test-KillTaskXml $x $H).Ok) 'task XML builder output passes its own checker'
 Assert ($x -notmatch '<Triggers>' -and $x -match 'HighestAvailable' -and $x -match 'InteractiveToken' -and $x -match "<UserId>$H</UserId>") 'task XML: no trigger, HighestAvailable, InteractiveToken, UserId = SID'
