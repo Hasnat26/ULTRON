@@ -48,7 +48,7 @@ Assert ($T.Contains('LimitBlankPasswordUse') -and $T.Contains('SeBatchLogonRight
 
 # --- 2. load the pure functions -------------------------------------------------------------------------------------------------------
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'; $Tmp = "$Repo\.pytest_tmp\s56diag-$stamp"; New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
-$t = ''; foreach ($n in 'ConvertFrom-SeceditRights', 'Test-RightHolds', 'Test-LockoutHeadroom', 'Get-LogonVerdict') { if (-not $fn.ContainsKey($n)) { Assert $false "function $n exists" } else { $t += $fn[$n] + "`n" } }
+$t = ''; foreach ($n in 'ConvertFrom-SeceditRights', 'Get-RightSidSet', 'Test-RightHolds', 'Test-LockoutHeadroom', 'Get-LogonVerdict') { if (-not $fn.ContainsKey($n)) { Assert $false "function $n exists" } else { $t += $fn[$n] + "`n" } }
 if ($script:bad -gt 0) { Finish }
 [IO.File]::WriteAllText("$Tmp\fns.ps1", $t); . "$Tmp\fns.ps1"
 $B = 'S-1-5-21-111-222-333-1003'
@@ -70,12 +70,13 @@ Assert (-not (Test-RightHolds $null @($B) 'ultron-broker') -and -not (Test-Right
 # --- 4. lockout headroom ---------------------------------------------------------------------------------------------------------------
 Assert ((Test-LockoutHeadroom 10 2).Ok) 'headroom: threshold 10, 2 used -> ok'
 Assert (-not (Test-LockoutHeadroom 10 8).Ok -and -not (Test-LockoutHeadroom 10 7).Ok) 'headroom: fewer than 3 attempts left -> refused'
-Assert ((Test-LockoutHeadroom 10 3).Ok -eq $true -and (Test-LockoutHeadroom 0 99).Ok) 'headroom: exactly 3 or 7 left ok; threshold 0 (no lockout) ok'
+Assert ((Test-LockoutHeadroom 10 3).Ok -eq $true -and (Test-LockoutHeadroom 0 99).Ok) 'headroom: 3 used ok; threshold 0 (no lockout) ok'
+Assert ((Test-LockoutHeadroom 10 6).Ok -and -not (Test-LockoutHeadroom 10 7).Ok) 'headroom: 4 left ok, 3 left refused (the run needs up to 3 and keeps one spare)'
 Assert (-not (Test-LockoutHeadroom 10 $null).Ok -and -not (Test-LockoutHeadroom $null 2).Ok) 'headroom: an unreadable count or threshold fails closed'
 
 # --- 5. verdicts -----------------------------------------------------------------------------------------------------------------------
 function Fx([hashtable]$o) {
-    $f = @{ Locked = $false; Threshold = 10; BadCount = 2; LimitBlank = 0; Interactive = 0; Batch = 0; Network = 0; HoldsBatch = $true; DenyBatch = $false; HoldsInteractive = $true; DenyInteractive = $false; DenyNetwork = $false; Tried = $true }
+    $f = @{ Locked = $false; Threshold = 10; BadCount = 2; LimitBlank = 0; Interactive = 0; Batch = 0; Network = 0; HoldsBatch = $true; DenyBatch = $false; HoldsInteractive = $true; DenyInteractive = $false; DenyNetwork = $false; Tried = $true; PwBlank = $true }
     foreach ($k in $o.Keys) { $f[$k] = $o[$k] }; return $f
 }
 function V([hashtable]$o) { return (Get-LogonVerdict (Fx $o)) }
@@ -103,7 +104,21 @@ foreach ($o in @(@{}, @{ Interactive = 1326; Batch = $null; Network = $null }, @
 Assert ((V @{ Interactive = 1326; Batch = $null; Network = $null }).Action -match '(?i)password') 'PASSWORD_WRONG action is about the password'
 Assert ((V @{ Interactive = 1327; LimitBlank = 1; Batch = $null; Network = $null }).Action -match '(?i)real password|set a password') 'BLANK_PASSWORD action: set a real password'
 Assert ((V @{ Batch = 1385; HoldsBatch = $false }).Action -match 'SeBatchLogonRight' -and (V @{ Batch = 1385; HoldsBatch = $false }).Action -match '(?i)ultron-broker only') 'BATCH_RIGHT_MISSING action: grant the batch right to ultron-broker only'
-$sentinel = 'S3ntinel-Pa55'; $o = (Get-LogonVerdict (Fx @{})) | ConvertTo-Json -Compress
+# QC fixes (verifier 2026-12-11): well-known token SIDs, 1385 on interactive, blank-typed-password, $pw handling, unknown lock state
+$T = [IO.File]::ReadAllText($SD)   # $t (functions source) shadowed $T above: variable names are case-insensitive
+$ss = @(Get-RightSidSet 'SeDenyBatchLogonRight' @($B, 'S-1-5-113'))
+Assert ($ss -contains 'S-1-5-3' -and $ss -contains $B -and (Get-RightSidSet 'SeDenyNetworkLogonRight' @($B)) -contains 'S-1-5-2' -and (Get-RightSidSet 'SeDenyInteractiveLogonRight' @($B)) -contains 'S-1-5-4' -and (Get-RightSidSet 'SeDenyInteractiveLogonRight' @($B)) -contains 'S-1-2-0') 'token SID sets: batch adds S-1-5-3, network S-1-5-2, interactive S-1-5-4 and S-1-2-0'
+$hardened = ConvertFrom-SeceditRights "[Privilege Rights]`nSeDenyBatchLogonRight = *S-1-5-113`nSeDenyNetworkLogonRight = *S-1-5-3`n"
+Assert (Test-RightHolds $hardened['SeDenyBatchLogonRight'] (Get-RightSidSet 'SeDenyBatchLogonRight' @($B, 'S-1-5-113')) 'ultron-broker') 'a hardened deny for Local account (S-1-5-113) covers the broker'
+Assert (-not (Test-RightHolds $hardened['SeDenyNetworkLogonRight'] (Get-RightSidSet 'SeDenyNetworkLogonRight' @($B, 'S-1-5-113')) 'ultron-broker')) 'a deny for the BATCH SID does not cover a network logon'
+Assert ((V @{ Batch = 1385; HoldsBatch = $false; DenyBatch = $true }).Code -ceq 'DENY_BATCH') 'verdict: deny wins over a missing allow'
+Assert ((V @{ Interactive = 1385; Batch = 0 }).Code -ceq 'CREDENTIALS_OK' -and (V @{ Interactive = 1385; Batch = 1385; HoldsBatch = $false }).Code -ceq 'BATCH_RIGHT_MISSING' -and (V @{ Interactive = 1385; Batch = $null }).Code -ceq 'INTERACTIVE_RIGHT') 'verdict: interactive 1385 does not hide the batch result'
+Assert ((V @{ Interactive = 1327; LimitBlank = 1; PwBlank = $false; Batch = $null; Network = $null }).Code -ceq 'ACCOUNT_RESTRICTED') 'verdict: 1327 with a NON-blank typed password is never called a blank password'
+Assert ((V @{ Batch = 1327; LimitBlank = 1; PwBlank = $false }).Code -ceq 'UNKNOWN') 'verdict: batch 1327 with a non-blank typed password -> UNKNOWN'
+Assert ($T.Contains('$locked -eq $false') -and $T.Contains('$locked = $null') -and $T.Contains('$pw.Length')) 'unknown lock state fails closed; blank typed password is detected by length only'
+$pwl = @($T -split "`n" | Where-Object { $_ -match '\$pw\b' -and $_ -notmatch '^\s*#' })
+Assert (@($pwl | Where-Object { $_ -notmatch 'S56Logon\]::Try|ExpandProperty Password|\$pw = \$null|\$pw\.Length|\$pw = \$null' }).Count -eq 0) 'the SecureString $pw is used only to read it from the credential, to call Try, to test its length and to drop it'
+$sentinel ='S3ntinel-Pa55'; $o = (Get-LogonVerdict (Fx @{})) | ConvertTo-Json -Compress
 Assert ($o -notmatch [regex]::Escape($sentinel)) 'verdict output holds only codes and text'
 Write-Output "scratch folder left in place: $Tmp"
 Finish
