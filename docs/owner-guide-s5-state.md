@@ -12,7 +12,7 @@ Expect: no output.
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test26-s5-state-offline.ps1 | Select-Object -Last 1
 ```
-Expect: `test26: 281 OK, 0 FAIL` (the count may differ by a few if Claude added tests later; 0 FAIL is what matters).
+Expect: `test26: 282 OK, 0 FAIL` (the count may differ by a few if Claude added tests later; 0 FAIL is what matters).
 
 ## Step S2: create runtime\state and set its ACL (admin window, no password)
 ```powershell

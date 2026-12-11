@@ -92,9 +92,9 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 | scripts\stage4-kill-rollback.ps1 (elevated, owner) | B09212D2BC919BAA83FAF824D22F11BD99AF4BC6DDD2D489783D43B76D2AAB29 | no |
 | scripts\s4-acl-probe-verify.ps1 (elevated, owner; prompts for both passwords; 05-ACL-1..4) | 247278867B3F291B6991847712F1DAA7769F39FE993F9FA4DD615492443F2EBA | **no** (test24 124/0 incl. a real run of the probe code against a fixture) |
 | scripts\s4-kill-e2e.ps1 (elevated, owner; passwords; 05-ACL-5 + 05-G0c) | C3B93102575D2427A85D64FC8F2553E478A4F1EBE3E351ED2424D1C8E4ACCA44 | **no** (test25 103/0 incl. the real runner in broker test mode) |
-| scripts\s5-state-apply.ps1 (elevated, owner; creates runtime\state + ACL; DL-063) | A214E39EEFDD5BD09BBF8432EC0E9030F3BB78D144FE0D7204F802807C4FAB09 | **no** (test26 281/0) |
+| scripts\s5-state-apply.ps1 (elevated, owner; creates runtime\state + ACL; DL-063) | A214E39EEFDD5BD09BBF8432EC0E9030F3BB78D144FE0D7204F802807C4FAB09 | **no** (test26 282/0) |
 | scripts\s5-state-rollback.ps1 (elevated, owner; removes runtime\state only while empty) | 6DAF858D030569AACD2786675E32D3E5E36807C0F1C9811C8A1B9CBAE4B0E55B | no |
-| scripts\s5-state-verify.ps1 (elevated, owner; passwords; ACL checks, real chain-on broker start, probes, verifier) | 324FD8615F94CAFA22EBC9E0269B86DCD5F62A5C741F8017CEAAB275E8B3E290 | **no** (test26 281/0 incl. a real phase B in broker test mode) |
+| scripts\s5-state-verify.ps1 (elevated, owner; passwords; ACL checks, real chain-on broker start, probes, verifier) | 71280EC97D8586B75D8B41160D399B68FE09FC274E9337DE8298608F185E071A | **no** (test26 282/0 incl. a real phase B in broker test mode) |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
 | scripts\checks\scan-c-user-writable.ps1 | 9668891E438B012AB8F7F47EE49ABDB45D5FB1574F63636B6245ADEB15D8E26D | yes (read-only) |
 Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stage2-rollback, stage1-rollback.

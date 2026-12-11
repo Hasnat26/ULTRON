@@ -270,6 +270,10 @@ foreach ($i in 'S5-C-broker-b5-grant-own-file', 'S5-C-broker-state-write-dac') {
     Assert (Has @(Get-StateAccountVerdicts 'broker' $SBr (Mk 'broker' @{ $i = @{ Status = 'OK'; Detail = '' } })) $i 'FAIL') "broker can change an ACL: $i -> FAIL"
 }
 
+# unreadable invariants must be visible (an ACL that cannot be read before AND after must not look unchanged)
+$ui = Get-StateInvariants @{ State = "$Tmp\nope-state"; Chain = "$Tmp\nope-state\c.json"; Anchor = "$Tmp\nope-anchor.json"; Logs = "$Tmp\nope-logs" }
+Assert (@($ui.Values | Where-Object { "$_" -notmatch '^unreadable' }).Count -eq 0 -and $ui.Count -eq 6) 'Get-StateInvariants: every unreadable item (ACLs, names, hashes) is recorded as unreadable, never as an empty value'
+
 # --- 8. phase B verdicts (canned) + verifier verdicts ------------------------------------------------------------------------------------
 $h64 = 'a' * 64
 $rec = '{"type":"broker_start","audit_id":"x1","ts":"2026-12-11T00:00:00Z","decision":"allow","pid":4242,"sid":"S","mode":"production","audit_chain":"on","chain":{"v":1,"seq":0,"prev":"' + ('0' * 64) + '","genesis":true},"hash":"' + $h64 + '"}'

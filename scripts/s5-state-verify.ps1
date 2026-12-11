@@ -535,12 +535,12 @@ function Get-PathAclFacts([string]$Path) {
 # The owner-side state the probes must not change. Never throws: an unreadable item is recorded as text (a difference later shows it).
 function Get-StateInvariants([hashtable]$Paths) {
     $s = [ordered]@{}
-    $f = Get-PathAclFacts $Paths.State; $s.StateAcl = "$($f.Owner)|$($f.Sddl)"
+    $f = Get-PathAclFacts $Paths.State; $s.StateAcl = $(if ($f.Sddl) { "$($f.Owner)|$($f.Sddl)" } else { "unreadable: no ACL" })
     $s.StateNames = $(try { (@(Get-ChildItem -LiteralPath $Paths.State -Force | ForEach-Object { $_.Name } | Sort-Object) -join ',') } catch { "unreadable: $($_.Exception.Message)" })
     $s.ChainSha = $(try { Get-FileSha256Hex $Paths.Chain } catch { "unreadable: $($_.Exception.Message)" })
     $s.AnchorSha = $(try { Get-FileSha256Hex $Paths.Anchor } catch { "unreadable: $($_.Exception.Message)" })
-    $f = Get-PathAclFacts $Paths.Anchor; $s.AnchorAcl = "$($f.Owner)|$($f.Sddl)"
-    $f = Get-PathAclFacts $Paths.Logs; $s.LogsAcl = "$($f.Owner)|$($f.Sddl)"
+    $f = Get-PathAclFacts $Paths.Anchor; $s.AnchorAcl = $(if ($f.Sddl) { "$($f.Owner)|$($f.Sddl)" } else { "unreadable: no ACL" })
+    $f = Get-PathAclFacts $Paths.Logs; $s.LogsAcl = $(if ($f.Sddl) { "$($f.Owner)|$($f.Sddl)" } else { "unreadable: no ACL" })
     return $s
 }
 # Phase B: ONE broker start (the Start-E2EBroker bootstrap), evidence while it runs, stop only this run's pid, then the verifier twice. Returns @{ Verdicts; StoppedAt; Timeline }.
