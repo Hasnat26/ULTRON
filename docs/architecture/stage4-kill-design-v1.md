@@ -24,13 +24,14 @@ Idempotent: 2nd run = flag present, 0 targets.
 | 05-ACL-1 agent/broker write, append, replace, rename, delete kill.ps1, ADS | SDDL checker rejects any agent/broker ACE | winerror 5 for every op, SHA-256 unchanged. **NOT BUILT in this slice** (needs -Credential launches) |
 | 05-ACL-2 create/rename/delete in scripts\ | SDDL checker | same, **NOT BUILT** |
 | 05-ACL-3 WRITE_DAC / WRITE_OWNER | SDDL checker | same, **NOT BUILT** |
-| 05-ACL-4 task modify/delete/run by agent/broker | task XML builder/checker | **NOT BUILT**; verify here reads back the task XML and compares |
+| 05-ACL-4 task modify/delete/run by agent/broker | task XML builder/checker | **NOT BUILT**; verify here reads back the task SD and the task XML and compares |
 | 05-ACL-5 kill end to end (flag, processes gone <= 5 s timed outside, decoy hasna python alive, firewall plan, restarted broker E_KILLED, 3 runs) | Select-KillTargets, Write-KillFlag, Get-FirewallPlan | **NOT BUILT** (needs a real broker launch; later slice) |
 `stage4-kill-verify.ps1` in this slice = Part A, no passwords: ACL read-back of `scripts\` (exact SDDL), kill.ps1 SHA-256, parent checks (D:\ULTRON grants agent/broker no DELETE/DELETE_CHILD; agent/broker explicit denies on D:\ still exist), `runtime\kill` read-only report, task XML read-back if the task exists.
 
 ## 4. Risks and owner decisions
 - **Elevation path (FACT by design):** kill.ps1 runs elevated and hasna has F on it; any unelevated hasna process (Claude tools, pip) can edit it and get admin at the next kill. Agent/broker cannot (the defended boundary). Real fix = a copy in an admin-only path outside the repo (needs owner approval, CLAUDE.md). Decision (i): accept as residual for G3 or approve a deploy path.
-- (ii) Agent/broker must not be able to run the task (recommended: no); UNVERIFIED how Task Scheduler ACLs behave. (iii) kill.ps1 disables the Broker/Engine tasks (recommended yes). (iv) log failure = exit code only. (v) 5 s target counts from the trigger, measured outside the script.
+- **DECIDED, DL-053 (2026-12-11):** (i) accepted until G3, kill.ps1 hash pinned in verify, admin-only copy is a pre-G3 item; (ii) agent/broker cannot read or run the task (task SD set by stage4-kill-task.ps1, read back by verify; real Windows read-back UNVERIFIED); (iii) yes; (iv) exit code only, Write-Host is invisible without a console; (v) from the trigger.
+- (old text) (ii) Agent/broker must not be able to run the task (recommended: no); UNVERIFIED how Task Scheduler ACLs behave. (iii) kill.ps1 disables the Broker/Engine tasks (recommended yes). (iv) log failure = exit code only. (v) 5 s target counts from the trigger, measured outside the script.
 - UNVERIFIED: Stop-Process on the (unhardened) agent without SeDebugPrivilege; `Get-Process -IncludeUserName` speed; batch logon. PID reuse between enumerate and stop is an accepted tiny race.
 - SEC-05 conditions (b) running call, (c) pending approval, (d) tool loop wait for G3; (a) idle and (e) hung broker are testable earlier.
 

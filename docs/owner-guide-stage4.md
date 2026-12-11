@@ -31,7 +31,7 @@ Also expect two CHECK lines saying `True`. If you see `FAIL`, `STOPPED` or anyth
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-verify.ps1'
 ```
 Type `YES` when asked. Expect lines `S4 RESULT ... PASS` for: v1-scripts-acl, v2-children-acl, v2-kill-sha256, v3-no-delete-D:\ULTRON, v3-no-delete-D:\, v3-deny-agent, v3-deny-broker, v4-kill-agent, v4-kill-broker; `INFO` for v4-kill-dacl, v5-task (task does not exist yet) and five lines `05-ACL-n ... NOT RUN`.
-Expect the end: `Summary: 14 passed, 0 failed, 7 info.` (counts may differ by one or two; the important part is `0 failed`) and the warning `THIS IS NOT THE STAGE 4 PASS`.
+Expect the end: `Summary: 9 passed, 0 failed, 7 info.` (exactly these counts before the task exists; `0 failed` is the important part) and the warning `THIS IS NOT THE STAGE 4 PASS`.
 Any `FAIL` line: STOP (especially `v2-kill-sha256` = kill.ps1 changed since it was pinned: do NOT create the task).
 
 ## Step 4: create the on-demand task (admin window; it does NOT run it)
@@ -40,11 +40,11 @@ Only if step 3 had 0 failed.
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-task.ps1'
 ```
 Expect: it prints the task XML, asks `Type YES (capitals) to create the task ULTRON\KillSwitch (it will NOT be run)`. Type `YES`.
-Expect at the end: `CHECK: task read-back matches: True (exact)`, `CHECK: task SD exact ... True (exact)` and `S4 KILL TASK RESULT: PASS (created, not run)`.
-UNVERIFIED until now: the security-descriptor text Windows returns. If the SD line says False, STOP; Claude will tell you whether to delete the task (step R).
+Expect at the end: `CHECK:  task read-back matches: True (exact)`, `CHECK:  task SD exact ... True (exact)` and `S4 KILL TASK RESULT: PASS (created, not run)`.
+UNVERIFIED until now: the security-descriptor text Windows returns (a false FAIL is possible; it cannot be a false PASS). If the SD line says False, or the script stops after creating the task (error before the SD check), the task EXISTS with the default security: STOP and tell Claude; do not run the task. WARNING: step R restores the old scripts\ ACL as well as deleting the task (there is no task-only removal script), so it undoes step 2; Claude will tell you whether to use it.
 
 ## Step 5: verify again with the task present (admin window)
-Repeat step 3's command. Expect additionally `S4 RESULT v5-task PASS` and `S4 RESULT v5-task-sd PASS`, still `0 failed`.
+Repeat step 3's command. Expect additionally `S4 RESULT v5-task PASS` and `S4 RESULT v5-task-sd PASS`, and `Summary: 11 passed, 0 failed, 6 info.`
 
 ## Step 6: report
 Tell Claude: the stamp from step 2 and "steps 2-5 passed" (or the first failing step). Claude then reads the transcripts `stage4-kill-apply-*`, `stage4-kill-verify-*`, `stage4-kill-task-*` and records the result. **Do not run `kill.ps1` or the task by hand**; that comes with the 05-ACL-5 end-to-end test, which Claude must build first.
