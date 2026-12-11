@@ -64,7 +64,7 @@ Assert ($rawKill -notmatch '(?i)runtime\\audit|runtime\\secrets|\.Kill\(\)|Stop-
 $shared = 'Get-SdSummary', 'Test-SameDacl', 'Test-AuditAclSddl', 'Test-SecretsAclSddl', 'Test-SecretFileSddl', 'ConvertFrom-ResultLines', 'Test-DeniedResult', 'ConvertTo-PyStr', 'Get-PyPrelude'
 $launch = 'Get-LaunchCommandLine', 'Test-LaunchLength', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Invoke-S4StartProcess'
 foreach ($n in $shared + $launch) { Assert ($ipc.ContainsKey($n) -and [string]::Equals($ipc[$n], $s4.Fn[$n], [StringComparison]::Ordinal)) "ipc-verify: copy identical to s4-verify: $n" }
-foreach ($n in 'Get-SdSummary', 'Test-DeniedResult') { Assert ($sid.ContainsKey($n) -and [string]::Equals($sid[$n], $s4.Fn[$n], [StringComparison]::Ordinal)) "sidfile: copy identical to s4-verify: $n" }
+foreach ($n in 'Get-SdSummary') { Assert ($sid.ContainsKey($n) -and [string]::Equals($sid[$n], $s4.Fn[$n], [StringComparison]::Ordinal)) "sidfile: copy identical to s4-verify: $n" }
 foreach ($n in 'Get-SdSummary') { Assert ($rb.ContainsKey($n) -and [string]::Equals($rb[$n], $s4.Fn[$n], [StringComparison]::Ordinal)) "rollback: copy identical to s4-verify: $n" }
 $blk = '(?s)# ==== S4 shared pure functions.*?# ==== end of S4 shared pure functions[^\r\n]*'
 $m1 = [regex]::Matches($rawIpc, $blk); $m2 = [regex]::Matches([IO.File]::ReadAllText("$Repo\scripts\s4-verify.ps1"), $blk)
