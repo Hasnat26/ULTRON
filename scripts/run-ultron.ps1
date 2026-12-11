@@ -30,7 +30,7 @@ $PyAgent = "$Repo\runtime\python-agent\python.exe"
 $PyBroker = "$Repo\runtime\python-broker\python.exe"
 $KillFlag = "$Repo\runtime\kill\KILL"
 
-# ---- pure helpers (offline-tested by test30) ------------------------------------------------------------------------------------
+# ---- pure helpers (offline-tested by tests\security\test_v01_launcher.py) ------------------------------------------------------------------------------------
 function Test-ModelSpec([string]$Spec) { return $Spec -cmatch '^(stub|ollama:[A-Za-z0-9][A-Za-z0-9._:-]{0,63})$' -and $Spec -notmatch '\.\.' }
 function New-RunToken {
     $b = New-Object byte[] 32
@@ -38,7 +38,7 @@ function New-RunToken {
     try { $r.GetBytes($b) } finally { $r.Dispose() }
     return ([Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
 }
-function ConvertTo-PyStr([string]$S) { return "r'" + $S + "'" }
+function ConvertTo-PyStr([string]$S) { if ($S -match "['\r\n]") { throw 'quote or line break in a path' }; return "r'" + $S + "'" }
 function Get-BrokerBootstrap([string]$Mode, [string]$Root, [string]$Leaf) {
     if ($Mode -ceq 'production') {
         return "import sys;sys.path.insert(0,r'D:\ULTRON\src');from ultron import broker_service as s;sys.exit(s.main([]))"

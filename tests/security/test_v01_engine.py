@@ -290,4 +290,11 @@ def test_engine_and_models_have_no_os_access(fname):
             pytest.fail(f"{fname} calls {n.func.id}")
     allowed_net = {"http", "urllib", "json"} if fname == "models.py" else set()
     assert not ((mods & FORBIDDEN) - allowed_net), mods
-    assert "broker_pipe" not in mods and "broker" not in mods
+    full = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom):
+            full.add(n.module or "")
+            full |= {f"{n.module}.{a.name}" for a in n.names}
+        elif isinstance(n, ast.Import):
+            full |= {a.name for a in n.names}
+    assert not any("broker_pipe" in m or m.endswith("ultron.broker") or m == "ultron.broker" for m in full), full

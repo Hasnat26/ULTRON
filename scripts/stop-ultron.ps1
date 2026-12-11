@@ -69,5 +69,14 @@ for ($i = 0; $i -lt 20; $i++) {
     if (@(Get-ChildItem -LiteralPath "$Repo\logs" -Filter "ultron-run-$($run.stamp).*.in" -ErrorAction SilentlyContinue).Count -eq 0) { break }
     Start-Sleep -Milliseconds 300
 }
+$epid = 0; if ($run.PSObject.Properties.Name -contains 'enginePid') { $epid = [int]$run.enginePid }
+$engineAlive = $false
+if ($epid -gt 0) {
+    for ($i = 0; $i -lt 12; $i++) { $engineAlive = [bool](Get-Process -Id $epid -ErrorAction SilentlyContinue); if (-not $engineAlive) { break }; Start-Sleep -Milliseconds 250 }
+}
+if ($engineAlive) {
+    Write-Host "Engine: pid $epid is STILL RUNNING. The run record is kept (scripts\stop-ultron.ps1 can be run again). If it will not stop: schtasks /run /tn ULTRON\KillSwitch"
+    exit 1
+}
 Remove-Item -LiteralPath $RunFile
 Write-Host 'Run record deleted. Done.'
