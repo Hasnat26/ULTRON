@@ -30,9 +30,12 @@ ALLOWED_ROUTES = {("GET", "/"), ("GET", "/orb.js"), ("GET", "/orb.css"), ("GET",
 SECURITY_HEADERS = ("content-security-policy", "x-content-type-options", "referrer-policy", "cache-control")
 
 
+_UNSET = object()
+
+
 class Box:
-    def __init__(self, state=None, audit_fail=False):
-        self.state = state if state is not None else {"state": "idle", "kill": "clear"}
+    def __init__(self, state=_UNSET, audit_fail=False):
+        self.state = {"state": "idle", "kill": "clear"} if state is _UNSET else state
         self.records = []
         self.audit_fail = audit_fail
         self.gw = Gateway(state_source=lambda: self.state, audit=self._audit)

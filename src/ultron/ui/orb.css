@@ -1,0 +1,6 @@
+html, body { margin: 0; height: 100%; background: #050302; overflow: hidden; font-family: Consolas, "Courier New", monospace; }
+#orb { position: fixed; inset: 0; margin: auto; max-width: 100vmin; max-height: 100vmin; width: 100%; height: 100%; }
+#status { position: fixed; left: 0; right: 0; bottom: 4vh; text-align: center; color: #ffb347; letter-spacing: 0.5em; font-size: 1.1rem; text-shadow: 0 0 8px #ff8a00; }
+#kill-banner { display: none; position: fixed; left: 0; right: 0; top: 0; padding: 0.8rem; text-align: center; color: #fff; background: #b00020; letter-spacing: 0.3em; font-weight: bold; }
+body.kill #kill-banner { display: block; }
+body.kill #status { color: #ff3b30; text-shadow: 0 0 8px #ff0000; }
