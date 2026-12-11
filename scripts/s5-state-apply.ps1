@@ -4,7 +4,7 @@
 ULTRON S5 state folder, apply (docs/architecture/s5-state-acl-plan-v1.md; DL-061/DL-062/DL-063). Owner-run, ELEVATED. Written 2026-12-11, NOT RUN.
 Does ONLY this:
    1. pre-checks: elevated; user is hasna; ultron-agent and ultron-broker exist; D:\ULTRON\runtime exists; D:\ULTRON\runtime\state does NOT exist yet
-   2. asks YES, creates the folder D:\ULTRON\runtime\state and sets its ACL in one step (inheritance off):
+   2. asks YES, creates the folder D:\ULTRON\runtime\state and sets its ACL right after (two calls; the empty folder briefly inherits the runtime ACL; inheritance off afterwards):
         deny   ultron-agent   full control (inherits to files and folders)
         allow  hasna, Administrators, SYSTEM   full control (inherits)
         allow  ultron-broker  Modify 0x1301bf (inherits; has DELETE, no WRITE_DAC, no WRITE_OWNER, no DELETE_CHILD)

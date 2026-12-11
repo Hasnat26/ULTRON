@@ -15,7 +15,7 @@ the verifier PASSes with an owner-kept anchor, and neither service account can t
       agent: list/create/read/write/append/delete/WRITE_DAC on runtime\state and audit-chain.json: all DENIED. broker: create, write, os.replace, lock of its own probe files ALLOWED
       (they are deleted again by the broker), WRITE_DAC on its own file and on the folder DENIED. BOTH accounts against the anchor and logs\: open read+write, append, delete (what os.replace
       onto it needs), write-attributes (what os.link needs), WRITE_DAC, WRITE_OWNER, add file, delete child, create a file: all DENIED. Only winerror 5 counts as PASS; anything else is INCONCLUSIVE.
-      Probes are desired-access OPENS of existing objects (nothing is written or renamed); exactly two create a file with FILE_FLAG_DELETE_ON_CLOSE (self-undoing; FAIL if they succeed).
+      Probes of the state, chain, anchor and logs\ are desired-access OPENS of existing objects (nothing is written or renamed there); the broker really writes and os.replaces only its own probe-<nonce> files; exactly two create a file with FILE_FLAG_DELETE_ON_CLOSE (self-undoing; FAIL if they succeed).
       Owner-side invariants before/after: runtime\state listing and ACL, audit-chain.json SHA-256, anchor SHA-256 and ACL, logs\ ACL.
    D  the verifier again (no flag): RESULT PASS.
 Effects: starts the broker ONCE (phase B); writes permanent audit records (runtime\audit is append-only: one broker_start); the broker creates runtime\state\audit-chain.json (+ .lock/.tmp);
@@ -482,7 +482,7 @@ function Get-VerifierVerdict([string]$Id, $Rc, [string]$Out, [bool]$Update) {
 }
 function Get-BrokerStartVerdicts($T) {
     $v = @()
-    if ($T.Ready) { $v += @{ Id = 'S5-B-ready'; Verdict = 'PASS'; Detail = "ULTRON-BROKER READY line for pid $($T.BrokerPid) (production mode)" } } else { $v += @{ Id = 'S5-B-ready'; Verdict = 'FAIL'; Detail = 'the broker did not report a valid READY line' } }
+    if ($T.Ready) { $v += @{ Id = 'S5-B-ready'; Verdict = 'PASS'; Detail = "ULTRON-BROKER READY line for pid $($T.BrokerPid)" } } else { $v += @{ Id = 'S5-B-ready'; Verdict = 'FAIL'; Detail = 'the broker did not report a valid READY line' } }
     if ("$($T.Stderr)" -match 'audit chain OFF') { $v += @{ Id = 'S5-B-stderr'; Verdict = 'FAIL'; Detail = 'stderr carries the "audit chain OFF" WARNING: the broker ran unchained' } } else { $v += @{ Id = 'S5-B-stderr'; Verdict = 'PASS'; Detail = 'no "audit chain OFF" WARNING on stderr' } }
     $lbs = Get-LastBrokerStart $T.AuditText ([int]$T.BrokerPid)
     $seq = $null; $hash = ''
@@ -665,6 +665,8 @@ try {
             $all += @($rc.Verdicts)
             if ($rc.StoppedAt) { $stoppedAt = $rc.StoppedAt }
             $inv = @(Compare-ProbeState $rc.Before $rc.After)
+            $unr = @(@($rc.Before.Values) + @($rc.After.Values) | Where-Object { "$_" -match "^unreadable" })
+            if ($unr.Count -gt 0) { $inv = @($inv) + @("unreadable item(s): $($unr -join ' | ')") }
             if ($inv.Count -eq 0) { $all += @{ Id = 'S5-C-inv-unchanged'; Verdict = 'PASS'; Detail = 'runtime\state listing and ACL, audit-chain.json SHA-256, anchor SHA-256 and ACL, logs\ ACL are identical before and after the probes' } }
             else { $all += @{ Id = 'S5-C-inv-unchanged'; Verdict = 'FAIL'; Detail = "CHANGED: $($inv -join ', ') (before/after printed above)" } }
             if (-not $rc.StoppedAt) {
