@@ -55,6 +55,8 @@ Repeat step 3's command. Expect additionally `S4 RESULT v5-task PASS` and `S4 RE
 ## Step 6: report
 Tell Claude: the stamp from step 2 and "steps 2-5 passed" (or the first failing step). Claude then reads the transcripts `stage4-kill-apply-*`, `stage4-kill-verify-*`, `stage4-kill-task-*` and records the result. **Do not run `kill.ps1` or the task by hand**; that comes with the 05-ACL-5 end-to-end test, which Claude must build first.
 
+**UPDATE (after the first step 10 run, DL-059):** the kill missed the hardened broker; `kill.ps1` was fixed (new hash `797B318C...E7069C9`). Re-run order: step 7 (verify, the pin changed; the task itself is unaffected), then step 10 again. Step 8 passed with the old kill.ps1 hash; it only tests ACLs, which did not change, so it does not need a re-run unless Claude asks.
+
 # PART B: G0 closing proofs (new 2026-12-11; DL-054)
 General: one step at a time, always from a normal (not admin) PowerShell prompt; each opens an admin window (UAC: Yes) and writes a transcript to `D:\ULTRON\logs\`. You type YES and the two passwords (ultron-agent, ultron-broker) yourself; Claude never sees them. **STOP RULE: any FAIL, INCONCLUSIVE, STOPPED, INCOMPLETE or anything unexpected: stop, do not retry, do not fix by hand, do not loosen anything; copy the transcript name and tell Claude.** Never run `kill.ps1` or the task by hand outside step 10.
 
@@ -70,7 +72,7 @@ Expect: `test25: 103 OK, 0 FAIL` (test23 `196 OK`, test24 `124 OK`).
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-verify.ps1'
 ```
-Type `YES`. Expect `S4 RESULT v2-kill-sha256 PASS` (kill.ps1 hash `417673B4...ADDA8A181`), `v5-task-sd PASS`, **new** `v5-task-owner PASS`, and `Summary: 12 passed, 0 failed, 6 info.` (was 11). If `v5-task-owner` or `v5-task-sd` FAIL, STOP (UNVERIFIED how Windows returns the owner with flag 5).
+Type `YES`. Expect `S4 RESULT v2-kill-sha256 PASS` (kill.ps1 hash `797B318C...E7069C9`), `v5-task-sd PASS`, **new** `v5-task-owner PASS`, and `Summary: 12 passed, 0 failed, 6 info.` (was 11). If `v5-task-owner` or `v5-task-sd` FAIL, STOP (UNVERIFIED how Windows returns the owner with flag 5).
 
 ## Step 8: 05-ACL-1..4 probes as ultron-agent and ultron-broker (admin window, passwords)
 ```powershell
