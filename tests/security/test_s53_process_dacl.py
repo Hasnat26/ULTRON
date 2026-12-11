@@ -133,7 +133,7 @@ def test_readback_rejects_anything_else(bad):
 
 # -- failure injection: any failing stage raises HardenError and later stages do not run ------------------------------------------
 
-STAGES = ["_harden_threads", "_harden_token_object", "_harden_token_default", "_harden_process"]
+STAGES = ["_harden_threads", "_harden_token_default", "_harden_token_object", "_harden_process"]
 
 
 @pytest.mark.parametrize("fail_at", range(4))
