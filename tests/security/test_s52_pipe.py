@@ -140,6 +140,7 @@ def test_sequential_connections_one_handle_and_name_gone_after_close(running, sa
         assert call(r.name, list_req(sandbox))["decision"] == "allow"
     assert r.server.handle_closes == 0, "the pipe handle is never closed between requests"
     r.stop()
+    assert r.server.handle_closes == 1, "exactly one CloseHandle of the pipe, at shutdown"
     h, e = pc.try_open(r.name)
     assert h is None and e == 2, f"name must be gone after close(), got {e}"
 
@@ -331,3 +332,84 @@ def test_stop_ends_a_pending_accept_quickly(me):
     th.join(3)
     assert not th.is_alive() and out["t"] is None and time.monotonic() - t0 < 1.5
     server.close()
+
+
+# -- verifier gaps (2026-12-11): WAIT_FAILED, close while in use, failed connect result -----------------------------------------
+
+def test_wait_failed_in_io_is_fatal(running, sandbox, monkeypatch):
+    exits: list[int] = []
+    monkeypatch.setattr(bp, "_exit", lambda code: exits.append(code))
+    monkeypatch.setattr(bp, "_wait_event", lambda event, ms: 0xFFFFFFFF)   # WAIT_FAILED
+    r = running()
+    h = pc.connect(r.name)
+    try:
+        pc.send(h, frame_of(list_req(sandbox)))
+        pc.recv_all(h)
+    finally:
+        pc.close(h)
+    assert exits and exits[0] != 0
+
+
+def test_wait_failed_in_accept_is_fatal_not_a_spin(me, monkeypatch):
+    exits: list[int] = []
+    monkeypatch.setattr(bp, "_exit", lambda code: exits.append(code))
+    monkeypatch.setattr(bp, "_wait_event", lambda event, ms: 0xFFFFFFFF)
+    server = bp.PipeServer(new_name(), me, me, me)
+    out = {}
+
+    def acc():
+        try:
+            server.accept()
+        except OSError as e:
+            out["err"] = e
+
+    th = threading.Thread(target=acc, daemon=True)
+    th.start()
+    th.join(3)
+    server.stop()
+    th.join(3)
+    assert exits and "err" in out and not th.is_alive()
+    server.close()
+
+
+def test_close_refuses_while_an_accept_is_pending(me):
+    server = bp.PipeServer(new_name(), me, me, me)
+    th = threading.Thread(target=server.accept, daemon=True)
+    th.start()
+    time.sleep(0.3)
+    with pytest.raises(RuntimeError):
+        server.close()
+    server.stop()
+    th.join(3)
+    assert not th.is_alive()
+    server.close()
+
+
+def test_close_refuses_while_a_transport_is_open(me):
+    name = new_name()
+    server = bp.PipeServer(name, me, me, me)
+    got = {}
+    th = threading.Thread(target=lambda: got.setdefault("t", server.accept()), daemon=True)
+    th.start()
+    h = pc.connect(name)
+    try:
+        th.join(5)
+        with pytest.raises(RuntimeError):
+            server.close()
+        got["t"].close()
+    finally:
+        pc.close(h)
+    server.stop()
+    server.close()
+
+
+def test_failed_connect_result_stops_serve_without_a_record(running, sandbox, monkeypatch):
+    monkeypatch.setattr(bp, "_overlapped_ok", lambda handle, ov: False)
+    r = running()
+    h = pc.connect(r.name)
+    try:
+        r.thread.join(5)
+    finally:
+        pc.close(h)
+    assert not r.thread.is_alive() and r.served == 0
+    assert sandbox.audit_records() == []
