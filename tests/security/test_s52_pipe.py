@@ -299,6 +299,7 @@ def test_client_closing_mid_body_is_recorded_as_closed(running, sandbox):
     data = frame_of(list_req(sandbox))
     h = pc.connect(r.name)
     pc.send(h, data[: len(data) // 2])
+    time.sleep(0.4)   # let the server accept and start waiting for the rest; closing earlier can race the accept
     pc.close(h)
     time.sleep(0.5)
     assert call(r.name, list_req(sandbox))["decision"] == "allow"
@@ -408,6 +409,7 @@ def test_close_refuses_while_a_transport_is_open(me):
 def test_failed_connect_result_stops_serve_without_a_record(running, sandbox, monkeypatch):
     monkeypatch.setattr(bp, "_overlapped_ok", lambda handle, ov: False)
     r = running()
+    time.sleep(0.4)   # the accept must be pending first: a client that connects earlier takes the PIPE_CONNECTED path
     h = pc.connect(r.name)
     try:
         r.thread.join(5)

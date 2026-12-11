@@ -76,6 +76,8 @@ def _read_sid_file(path: str) -> str:
     try:
         with open(path, "rb") as f:
             return f.read(4096).decode("ascii")
+    except FileNotFoundError:
+        raise StartupError("sid_file_missing", "the SID file does not exist") from None
     except (OSError, UnicodeDecodeError):
         raise StartupError("sid_file", "cannot read the SID file") from None
 
@@ -129,8 +131,10 @@ def _parse_args(argv: list) -> Optional[tuple]:
     raise StartupError("args", "unsupported arguments")
 
 
-def _same(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+def _inside(path: str, folder: str) -> bool:
+    """path is folder itself or below it (resolved, case-insensitive)."""
+    p, f = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
+    return p == f or p.startswith(f + os.sep)
 
 
 def _run(argv: list, d: Deps) -> int:
@@ -157,19 +161,29 @@ def _run(argv: list, d: Deps) -> int:
         try:
             d.harden(sids["broker"], sids["owner"], sids["agent"])
         except Exception as exc:
-            raise StartupError("harden", f"self-hardening failed: {type(exc).__name__}") from None
+            raise StartupError("harden", f"self-hardening failed: {exc}"[:180]) from None
         pipe_name, client, server, expected = broker_pipe.PRODUCTION_PIPE_NAME, sids["agent"], sids["broker"], sids["agent"]
         mode = "production"
     else:
         test_root, pipe_leaf = test
-        if _same(test_root, REPO_ROOT) or not os.path.isdir(test_root):
+        if not os.path.isdir(test_root) or _inside(test_root, REPO_ROOT) and not _inside(test_root, os.path.join(REPO_ROOT, ".pytest_tmp")):
             raise StartupError("args", "test root not allowed")
-        try:   # a machine that has the pinned file: never let the pinned broker account run test mode
-            pinned = parse_sid_file(d.read_sid_file(os.path.join(REPO_ROOT, "runtime", "config", "broker-sids.txt")))
-        except Exception:
+        # Fail closed: only a MISSING SID file (a machine without the pinned production setup) allows test mode; a present but
+        # unreadable or garbled file refuses, and so does an own account that is or cannot be shown not to be an ULTRON account.
+        try:
+            pinned = parse_sid_file(d.read_sid_file(os.path.join(d.repo_root, "runtime", "config", "broker-sids.txt")))
+        except StartupError as exc:
+            if exc.code != "sid_file_missing":
+                raise StartupError("identity", "SID file present but unusable; test mode refused") from None
             pinned = None
         if pinned is not None and own == pinned["broker"]:
             raise StartupError("identity", "test mode refused for the pinned broker account")
+        try:
+            own_name, _use = d.lookup_sid(own)
+        except Exception:
+            raise StartupError("identity", "own account cannot be resolved; test mode refused") from None
+        if own_name.lower() in ("ultron-broker", "ultron-agent"):
+            raise StartupError("identity", "test mode refused for an ULTRON account")
         root = test_root
         pipe_name, client, server, expected = r"\\.\pipe" + "\\" + pipe_leaf, own, own, own
         mode = "test"

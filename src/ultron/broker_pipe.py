@@ -131,7 +131,9 @@ def _dacl_matches(sddl: str, client_sid: str, server_sid: str) -> bool:
 
 
 def _verify_pipe_security(handle, client_sid: str, server_sid: str) -> None:
-    """Item c (design v1.2): the owner of the created pipe must be the server SID and the DACL must read back as built."""
+    """Item c (design v1.2): the owner of the created pipe must be the server SID and the DACL must read back as built.
+    UNVERIFIED until S5.5: the pipe owner may be BUILTIN\\Administrators (default owner of a token) instead of ultron-broker;
+    then startup fails closed and the owner must be set explicitly (fix then, not now)."""
     if _pipe_owner_sid(handle) != server_sid:
         raise OSError(0, "pipe owner is not the server SID", None, 0)
     if not _dacl_matches(_pipe_dacl_sddl(handle), client_sid, server_sid):

@@ -256,14 +256,20 @@ def harden(broker_sid: str, owner_sid: str, agent_sid: str) -> HardenResult:
     sids = (broker_sid, owner_sid, agent_sid)
     if not all(valid_sid(s) for s in sids) or len(set(sids)) != 3:
         raise ValueError("harden needs three distinct local account SIDs")
+    stage = "start"
     try:
+        stage = "threads"
         n = _harden_threads(broker_sid)
-        _harden_token_default(broker_sid)   # before the token object: afterwards this process can no longer open its own token
+        stage = "token_default"   # before the token object: afterwards this process can no longer open its own token
+        _harden_token_default(broker_sid)
+        stage = "token_object"
         _harden_token_object(broker_sid, agent_sid)
+        stage = "process"
         _harden_process(broker_sid, owner_sid, agent_sid)
+        stage = "readback"
         back = read_dacl(_k.GetCurrentProcess())
     except Exception as exc:
-        raise HardenError(f"harden failed: {type(exc).__name__}") from None
+        raise HardenError(f"{stage}: {type(exc).__name__} winerror={getattr(exc, 'winerror', None)}") from None
     if not readback_ok(back, broker_sid, owner_sid, agent_sid):
         raise HardenError("process DACL read-back does not match")
     return HardenResult(n, back)
