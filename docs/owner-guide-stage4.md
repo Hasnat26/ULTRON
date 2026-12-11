@@ -6,6 +6,8 @@ Every elevated step opens a new admin window (UAC: click Yes) and writes a trans
 Decisions already taken (DL-053): kill.ps1 is editable by unelevated `hasna` for now (hash is pinned instead; an admin-only copy is mandatory before G3); the ULTRON accounts cannot read or run the task; kill.ps1 disables the Broker/Engine tasks first.
 Nothing here starts a broker, the engine, or kill.ps1 itself. Stage 4 is NOT proven by these steps (05-ACL-1..5 are not built yet).
 
+**Note (2026-12-11):** a first run of step 2 (stamp 20261211-112035) stopped safely at its backup-format check and changed nothing: the check misread icacls' UTF-16 file. That is fixed and tested with a real icacls save. The orphan backup `backups\stage4-20261211-112035-scripts.acl` is harmless; just run step 2 again (it makes a new stamp; use the NEW stamp for any rollback).
+
 ## Step 0: tree is clean
 ```powershell
 git -C D:\ULTRON status --short
@@ -16,7 +18,7 @@ Expect: no output at all. (If files are listed, stop and tell Claude.)
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test23-s4kill-offline.ps1 | Select-Object -Last 2
 ```
-Expect: last line `test23: 123 OK, 0 FAIL`.
+Expect: last line `test23: 139 OK, 0 FAIL`.
 
 ## Step 2: apply the scripts\ lock (admin window)
 ```powershell
