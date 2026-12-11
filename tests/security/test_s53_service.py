@@ -128,7 +128,7 @@ class Rec:
 
         return bs.Deps(own_sid=own_sid, read_sid_file=read_sid_file, lookup_sid=lookup, harden=harden, append_record=append,
                        make_pipe=make_pipe, serve=serve, version_info=self.version, stderr=self.err, stdout=self.out,
-                       repo_root=str(self.root), clock=lambda: dt.datetime(2026, 12, 11, 12, 0, 0, tzinfo=dt.timezone.utc))
+                       repo_root=str(self.root), stdin=io.StringIO(""), clock=lambda: dt.datetime(2026, 12, 11, 12, 0, 0, tzinfo=dt.timezone.utc))
 
 
 def fail_line(r: Rec) -> str:
@@ -224,11 +224,11 @@ def test_test_mode_arguments(tmp_path):
         assert "pipe" not in r2.calls and "serve" not in r2.calls
 
 
-def test_test_mode_uses_own_sid_skips_the_sid_file_and_harden(tmp_path):
+def test_test_mode_uses_own_sid_and_skips_harden_and_tolerates_a_bad_sid_file(tmp_path):
     r = Rec(tmp_path, own=O)
     r.sidtext = "garbage"
     assert run(r, ["--test-root", str(tmp_path), "--test-pipe", "ultron-test-0123456789abcdef"]) == 0
-    assert "harden" not in r.calls and "sid_file" not in r.calls
+    assert "harden" not in r.calls and "lookup" not in r.calls
     (name, client, server, expected), = r.pipes
     assert name == r"\\.\pipe\ultron-test-0123456789abcdef" and client == server == expected == O
 

@@ -21,6 +21,7 @@ import time
 from typing import Optional
 
 from ultron import broker_frames as bf
+from ultron import broker_harden as bh
 
 PRODUCTION_PIPE_NAME = r"\\.\pipe\ultron-broker"
 _TEST_NAME = re.compile(r"\\\\\.\\pipe\\ultron-test-[0-9a-f]{16}\Z")
@@ -79,6 +80,62 @@ _proto(_a.OpenThreadToken, [HANDLE, ctypes.c_uint32, ctypes.c_int, ctypes.POINTE
 _proto(_a.OpenProcessToken, [HANDLE, ctypes.c_uint32, ctypes.POINTER(HANDLE)], ctypes.c_int)
 _proto(_a.GetTokenInformation, [HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int)
 _proto(_a.ConvertSidToStringSidW, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)], ctypes.c_int)
+
+
+_proto(_a.GetSecurityInfo, [HANDLE, ctypes.c_int, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_uint32)
+
+
+def _pipe_owner_sid(handle) -> str:   # injectable in tests
+    owner, psd = ctypes.c_void_p(), ctypes.c_void_p()
+    rc = _a.GetSecurityInfo(handle, 6, 0x1, ctypes.byref(owner), None, None, None, ctypes.byref(psd))   # OWNER_SECURITY_INFORMATION
+    if rc != 0:
+        raise _err("GetSecurityInfo owner", rc)
+    try:
+        s = ctypes.c_wchar_p()
+        if not _a.ConvertSidToStringSidW(owner, ctypes.byref(s)):
+            raise _err("ConvertSidToStringSidW")
+        try:
+            return s.value or ""
+        finally:
+            _k.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+    finally:
+        _k.LocalFree(psd)
+
+
+def _pipe_dacl_sddl(handle) -> str:   # injectable in tests
+    return bh.read_dacl(handle)
+
+
+_FULL = {"GA", "FA", "0x1f01ff", "0x1fffff", "0x10000000"}
+_ACE = re.compile(r"\(([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*);([^;()]*)\)")
+
+
+def _dacl_matches(sddl: str, client_sid: str, server_sid: str) -> bool:
+    """Protected DACL with exactly: client 0x100083, server full, SYSTEM full (rights spelled however Windows prints them)."""
+    if not sddl.startswith("D:P("):
+        return False
+    aces = _ACE.findall(sddl)
+    if len(aces) != 3 and not (client_sid == server_sid and len(aces) == 3):
+        return False
+    seen = []
+    for typ, flags, rights, _o, _oo, sid in aces:
+        if typ != "A" or flags:
+            return False
+        seen.append((rights.lower(), sid))
+    full = {r.lower() for r in _FULL}
+    has_client = any(r == "0x100083" and sid == client_sid for r, sid in seen)
+    has_server = any(r in full and sid == server_sid for r, sid in seen)
+    has_system = any(r in full and sid == "SY" for r, sid in seen)
+    return has_client and has_server and has_system and len(seen) == 3
+
+
+def _verify_pipe_security(handle, client_sid: str, server_sid: str) -> None:
+    """Item c (design v1.2): the owner of the created pipe must be the server SID and the DACL must read back as built."""
+    if _pipe_owner_sid(handle) != server_sid:
+        raise OSError(0, "pipe owner is not the server SID", None, 0)
+    if not _dacl_matches(_pipe_dacl_sddl(handle), client_sid, server_sid):
+        raise OSError(0, "pipe DACL read-back does not match", None, 0)
 
 
 def _exit(code: int) -> None:   # injectable in tests
@@ -286,6 +343,11 @@ class PipeServer:
             _k.LocalFree(psd)
         if h is None or h == _BAD:
             raise _err("CreateNamedPipeW")
+        try:
+            _verify_pipe_security(h, client_sid, server_sid)
+        except BaseException:
+            _k.CloseHandle(h)
+            raise
         self._h = h
         ev = _k.CreateEventW(None, True, False, None)
         if not ev:
