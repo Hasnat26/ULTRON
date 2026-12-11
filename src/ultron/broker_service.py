@@ -15,6 +15,7 @@ import ctypes
 import datetime as dt
 import os
 import re
+import stat
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -138,6 +139,15 @@ def _inside(path: str, folder: str) -> bool:
     return p == f or p.startswith(f + os.sep)
 
 
+def _real_dir(path: str) -> bool:
+    """A real folder: not missing, not a file, not a symlink/junction (os.path.isdir follows those)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 def _run(argv: list, d: Deps) -> int:
     if tuple(d.version_info[:2]) < MIN_PYTHON:
         raise StartupError("python", f"needs Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]}")
@@ -201,11 +211,17 @@ def _run(argv: list, d: Deps) -> int:
     audit_path = DailyAuditPath(audit_dir, d.clock)
     state_dir = os.path.join(root, "runtime", "state")
     chain = None
-    if os.path.isdir(state_dir):   # DL-061: chained audit once the owner has created runtime\state; absent = unchained and said so
+    if mode == "production" or os.path.isdir(state_dir):   # DL-068: production REFUSES an unchained start; test mode keeps DL-061/062
+        if mode == "production" and not _real_dir(state_dir):
+            raise StartupError("audit_chain", "runtime\\state missing, not a folder or a reparse point; production needs the audit chain")
         try:
             chain = d.make_chain(os.path.join(state_dir, "audit-chain.json"), os.path.join(state_dir, "audit-chain.lock"))
         except audit_chain.ChainStateError as exc:
             raise StartupError("audit_chain", str(exc)) from None
+        except Exception as exc:
+            raise StartupError("audit_chain", f"cannot start the audit chain: {type(exc).__name__}") from None
+    if mode == "production" and chain is None:
+        raise StartupError("audit_chain", "audit chain not available")
     record = {"type": "broker_start", "audit_id": broker_audit.new_audit_id(), "ts": broker_audit.utc_now(), "decision": "allow",
               "pid": os.getpid(), "sid": own, "mode": mode, "audit_chain": "on" if chain is not None else "off"}
     if (chain.append(audit_path, record) if chain is not None else d.append_record(audit_path, record)) is not True:
