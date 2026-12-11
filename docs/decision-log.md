@@ -200,3 +200,8 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **UNVERIFIED / owner-run later:** the ACLs of `runtime\state` and of `logs\audit-anchor.json` (the broker and agent must not be able to write the anchor; the verifier does not check this yet); a run as hasna on the real `runtime\audit`; a run under the real ultron-broker account; `msvcrt.locking` across accounts; kill the broker mid-run to see RESTART_FORK; there is no owner step to acknowledge a RESTART_FORK (the result stays INCOMPLETE).
 - **Honest limits (FACT):** a keyless chain cannot detect a writer holding the head who appends valid records, nor an owner/admin who rewrites audit, state and anchor together; detection is only below an anchor the owner keeps elsewhere (verifier `--update-anchor` after a clean run, keep the transcript).
 - **Undo:** a new DL entry.
+
+## DL-062 (2026-12-11): owner decision on DL-061 - keep the marked unchained fallback
+- **Decision (owner, in chat):** keep the fallback. The broker starts without the audit chain when `runtime\state` does not exist, marked `"audit_chain":"off"` in broker_start and by a stderr WARNING. No hard fail for now.
+- **Consequence (FACT):** SEC-06 cannot be claimed passed, and G0 cannot be signed on SEC-06, until the owner creates `runtime\state` (broker Modify, agent deny, hasna full), a real broker run shows `"audit_chain":"on"`, and the verifier PASSes with an anchor kept in `logs\`. Reopen the hard fail before G3.
+- **Undo:** a new DL entry.
