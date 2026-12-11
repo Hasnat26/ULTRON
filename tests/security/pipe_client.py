@@ -63,5 +63,20 @@ def recv_all(h, limit: int = 16 * 1024 * 1024) -> bytes:
     return bytes(out)
 
 
+def recv_frame(h) -> bytes:
+    """Read one length-prefixed frame (header + body) and return it whole; fewer bytes if the server closes early."""
+    out = bytearray()
+    buf = ctypes.create_string_buffer(65536)
+    need = 4
+    while len(out) < need:
+        n = ctypes.c_uint32(0)
+        if not _k.ReadFile(h, buf, min(65536, need - len(out)), ctypes.byref(n), None) or n.value == 0:
+            break
+        out += buf.raw[:n.value]
+        if len(out) >= 4 and need == 4:
+            need = 4 + int.from_bytes(out[:4], "big")
+    return bytes(out)
+
+
 def close(h) -> None:
     _k.CloseHandle(h)

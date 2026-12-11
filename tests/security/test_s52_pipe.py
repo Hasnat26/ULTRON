@@ -85,7 +85,7 @@ def call(name: str, req: dict) -> dict:
     h = pc.connect(name)
     try:
         pc.send(h, frame_of(req))
-        return parse(pc.recv_all(h))
+        return parse(pc.recv_frame(h))
     finally:
         pc.close(h)
 
