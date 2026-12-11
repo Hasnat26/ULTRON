@@ -43,7 +43,7 @@ Assert ($pin.Success -and $pin.Groups[1].Value -ceq $real) 'pinned kill.ps1 SHA-
 
 # --- load the pure functions -------------------------------------------------------------------------------------------------
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'; $Tmp = "$Repo\.pytest_tmp\s4probe-$stamp"; New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
-$names = @('ConvertFrom-ResultLines', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-ProbeOps', 'Get-TaskProbeOps', 'New-ProbeCode', 'ConvertTo-SchtasksClass', 'Get-ProbeExpectedIds', 'Get-AccountVerdicts', 'Compare-ProbeState', 'Get-ProbeSummary', 'Test-ProbePreflight', 'ConvertTo-FileProbeVerdict')
+$names = @('ConvertFrom-ResultLines', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-ProbeOps', 'Get-TaskProbeOps', 'New-ProbeCode', 'ConvertTo-SchtasksClass', 'Get-ProbeExpectedIds', 'Get-AccountVerdicts', 'Compare-ProbeState', 'Get-ChildrenSummary', 'Get-ProbeSummary', 'Test-ProbePreflight', 'ConvertTo-FileProbeVerdict')
 $t = ''; foreach ($n in $names) { if ($P.Fn.ContainsKey($n)) { $t += $P.Fn[$n] + "`n" } else { Assert $false "function exists: $n" } }
 [IO.File]::WriteAllText("$Tmp\fns.ps1", $t); . "$Tmp\fns.ps1"
 $hs = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -198,4 +198,13 @@ Assert ((Get-Sha "$fx\scripts\kill.ps1") -ceq $shaBefore -and (Get-Sha "$fx\kill
 $streams = @(Get-Item -LiteralPath "$fx\scripts\kill.ps1" -Stream * | ForEach-Object { $_.Stream })
 Assert ($streams.Count -eq 1 -and $streams[0] -ceq ':$DATA') "no alternate data stream was left behind (streams: $($streams -join ','))"
 & $icacls "$fx\scripts\kill.ps1" /remove:d "*$hs" | Out-Null
+# --- owner run 2026-12-11 findings (first real run, stamp 20261211-162908): regression tests ---------------------------------------------------
+$ob = [ordered]@{ A = '1'; B = '2' }; $oa = [ordered]@{ A = '1'; B = '3'; C = '4' }
+$thrown = $null; $diff = @(); try { $diff = @(Compare-ProbeState $ob $oa) } catch { $thrown = $_.Exception.Message }
+Assert ($null -eq $thrown -and ($diff -join ',') -eq 'B,C') "Compare-ProbeState works on ordered dictionaries (real Get-ProbeState returns one): $thrown / $($diff -join ',')"
+$cd = Join-Path $Tmp 'childrenfx'; New-Item -ItemType Directory -Path "$cd\sub" -Force | Out-Null; [IO.File]::WriteAllText("$cd\f.txt", 'x')
+$cs = ''; $thrown = $null; try { $cs = Get-ChildrenSummary $cd } catch { $thrown = $_.Exception.Message }
+Assert ($null -eq $thrown -and $cs -notmatch 'unreadable' -and $cs -match 'sub\|dir\|' -and $cs -match 'f\.txt\|1\|') "Get-ChildrenSummary handles folders and files: $cs $thrown"
+Assert ((New-ProbeCode 'agent' 'abcd1234' $pp) -match "acc\('ctl-positive', sys\.executable, 0x1, 3, 0\)") 'agent positive control is the account''s own python (the real agent cannot open workspace)'
+
 Finish
