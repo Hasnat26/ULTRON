@@ -78,7 +78,7 @@ function Import-Fns([hashtable]$Fn, [string[]]$Names, [string]$Tag) {
     foreach ($n in $Names) { if (-not $Fn.ContainsKey($n)) { Write-Output "FAIL  function missing: $n"; $script:bad++; continue }; $t += $Fn[$n] + "`n" }
     [IO.File]::WriteAllText($f, $t); return $f
 }
-. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution', 'Get-KillImages', 'ConvertTo-KillImagePath', 'Get-UnresolvedSuspects', 'Get-KillSurvivors') 'kill')
+. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution', 'Get-KillImages', 'ConvertTo-KillImagePath', 'Test-KillImage', 'Get-UnresolvedSuspects', 'Get-KillSurvivors') 'kill')
 
 # --- 2. Select-KillTargets: account is the only selector --------------------------------------------------------------------
 function New-Proc($Id, $User, $Path) { [pscustomobject]@{ Id = $Id; UserName = $User; Path = $Path } }
@@ -352,8 +352,8 @@ $o3 = @((NP 30 '' 'C:\Python314\python.exe'))
 Assert (@(Select-KillTargets $o3 $acc $IMG).Count -eq 0 -and @(Get-UnresolvedSuspects $o3 $acc $IMG).Count -eq 1) 'T3: unresolved owner + other python image: not killed, listed as UNRESOLVED suspect'
 $o4 = @((NP 31 '' ''))
 Assert (@(Select-KillTargets $o4 $acc $IMG).Count -eq 0 -and @(Get-UnresolvedSuspects $o4 $acc $IMG).Count -eq 1) 'T4: unresolved owner + unreadable image (python name): not killed, suspect'
-foreach ($bad in @(($BP + '.evil'), 'D:\ULTRON\runtime\python-broker\..\python-broker\python.exe', 'D:\ULTRON\runtime\PYTHON~1\python.exe', 'E:\ULTRON\runtime\python-broker\python.exe', 'D:\ULTRON\runtime\python-broker\python.exe ', 'D:\ULTRON\runtime\python-broker\')) {
-    Assert (@(Select-KillTargets @((NP 40 '' $bad)) $acc $IMG).Count -eq 0) "T5: near-miss image is not selected: '$bad'"
+foreach ($badp in @(($BP + '.evil'), 'D:\ULTRON\runtime\python-broker\..\python-broker\python.exe', 'D:\ULTRON\runtime\PYTHON~1\python.exe', 'E:\ULTRON\runtime\python-broker\python.exe', 'D:\ULTRON\runtime\python-broker\python.exe ', 'D:\ULTRON\runtime\python-broker\')) {
+    Assert (@(Select-KillTargets @((NP 40 '' $badp)) $acc $IMG).Count -eq 0) "T5: near-miss image is not selected: '$badp'"
 }
 Assert (@(Get-UnresolvedSuspects @((NP 50 '' 'C:\Windows\System32\svchost.exe' 'svchost.exe')) $acc $IMG).Count -eq 0) 'unresolved NON-python system process is not a suspect (no noise)'
 Assert (@(Get-UnresolvedSuspects @((NP 17012 '' $BP)) $acc $IMG).Count -eq 0) 'a process that IS a target is not also a suspect'
@@ -372,7 +372,7 @@ Assert ($txt2 -match 'pid=17012' -and $txt2 -match [regex]::Escape($BP) -and $tx
 $txt3 = Format-KillLog @{ Flag = 'created'; Targets = @(); Survivors = @(); Firewall = 'OK'; ElapsedMs = 1; Errors = @() }
 Assert ($txt3 -match 'survivors=0' -and $txt3 -notmatch 'UNRESOLVED') 'log without Unresolved key still formats'
 $rawKill = [IO.File]::ReadAllText("$Repo\scripts\kill.ps1")
-Assert ($rawKill.Contains('CimCmdlets.psd1') -and $rawKill.Contains('Win32_Process')) 'kill.ps1 reads image paths through Win32_Process (CimCmdlets imported by absolute path)'
+Assert ($rawKill.Contains("'CimCmdlets'") -and $rawKill.Contains('Win32_Process')) 'kill.ps1 reads image paths through Win32_Process (CimCmdlets imported by absolute path)'
 Assert ($rawKill -notmatch 'CommandLine') 'kill.ps1 never uses CommandLine (a process can rewrite it)'
 
 Finish

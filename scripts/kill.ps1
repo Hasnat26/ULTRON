@@ -7,7 +7,10 @@ Order (every step runs even if an earlier one failed; exit code 1 if any step fa
   0. harden: module autoloading off, NetSecurity imported by absolute path
   1. write the KILL flag D:\ULTRON\runtime\kill\KILL (never created folder, never deleted flag); the broker then answers E_KILLED
   1b. disable the scheduled tasks ULTRON\Broker and ULTRON\Engine if they exist (before the stop, so nothing restarts the processes)
-  2. stop every process owned by <MACHINE>\ultron-agent or <MACHINE>\ultron-broker (the account is the ONLY selector), re-checked in rounds up to 4 s
+  2. stop every process owned by <MACHINE>\ultron-agent or <MACHINE>\ultron-broker, re-checked in rounds up to 4 s. A process whose OWNER cannot be read
+     (the hardened broker denies token access, DL-051; found by the owner run of 2026-12-11) is still a target when its kernel image path (Win32_Process)
+     is EXACTLY runtime\python-broker\python.exe or runtime\python-agent\python.exe. A resolved owner that is not an ULTRON account (hasna, SYSTEM) is never
+     a target, whatever the image. An unresolved python process on any other image is NOT killed but logged as UNRESOLVED and makes the exit code 1.
   3. firewall: enable 'ULTRON kill: block broker outbound' if it exists; require ULTRON-S3-broker-block-out enabled and Block
   5. write D:\ULTRON\logs\kill-<stamp>.log (a log failure never undoes an action)
 A failed log write also appends a 'LOG WRITE FAILED <time>' line to the KILL flag (Write-Host is invisible without a console).
@@ -17,14 +20,56 @@ $PSModuleAutoLoadingPreference = 'None'
 $ErrorActionPreference = 'Continue'
 
 # ---- pure functions (tests\scripts-offline\test23-s4kill-offline.ps1 loads these through the AST; never run the main below there) ----
-function Select-KillTargets([object[]]$Procs, [string[]]$Accounts) {
+# The only two images an unresolved-owner process may be killed by (exact paths, nothing else).
+function Get-KillImages([string]$Root) {
+    return @("$Root\runtime\python-broker\python.exe", "$Root\runtime\python-agent\python.exe")
+}
+# lower-case path with a leading \\?\ or \??\ removed; no other normalisation (no 8.3 expansion, no .. resolution: such paths simply do not match)
+function ConvertTo-KillImagePath([string]$Path) {
+    $x = "$Path"
+    if ($x.StartsWith('\\?\') -or $x.StartsWith('\??\')) { $x = $x.Substring(4) }
+    return $x.ToLowerInvariant()
+}
+function Test-KillImage([string]$Path, [string[]]$Images) {
+    $n = ConvertTo-KillImagePath $Path
+    if ([string]::IsNullOrEmpty($n)) { return $false }
+    foreach ($i in @($Images)) { if ($n -ceq (ConvertTo-KillImagePath $i)) { return $true } }
+    return $false
+}
+# Targets: owner is an ULTRON account, OR the owner is unreadable AND the image is exactly an allowlisted ULTRON python. A resolved other owner is never a target.
+function Select-KillTargets([object[]]$Procs, [string[]]$Accounts, [string[]]$Images = @()) {
     $want = @($Accounts | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
     $out = @()
     foreach ($p in @($Procs)) {
         if ($null -eq $p) { continue }
         $u = "$($p.UserName)"
-        if ([string]::IsNullOrEmpty($u)) { continue }
+        if ([string]::IsNullOrEmpty($u)) {
+            if (Test-KillImage "$($p.Path)" $Images) { $out += $p }
+            continue
+        }
         if ($want -contains $u.ToLowerInvariant()) { $out += $p }
+    }
+    return $out
+}
+# Unreadable owner, python by name, and NOT a target: never killed (it may be anyone's), but reported loudly and the exit code becomes 1.
+function Get-UnresolvedSuspects([object[]]$Procs, [string[]]$Accounts, [string[]]$Images = @()) {
+    $tid = @(Select-KillTargets $Procs $Accounts $Images | ForEach-Object { $_.Id })
+    $out = @()
+    foreach ($p in @($Procs)) {
+        if ($null -eq $p) { continue }
+        if (-not [string]::IsNullOrEmpty("$($p.UserName)")) { continue }
+        if ($tid -contains $p.Id) { continue }
+        if ("$($p.Name)" -match '(?i)^pythonw?(\.exe)?$') { $out += $p }
+    }
+    return $out
+}
+# Survivors: whatever the selector still finds, plus any pid we already targeted that is still alive with the SAME start time (pid reuse is not a survivor).
+function Get-KillSurvivors([hashtable]$Seen, [object[]]$Now, [string[]]$Accounts, [string[]]$Images = @()) {
+    $out = @(Select-KillTargets $Now $Accounts $Images)
+    $ids = @($out | ForEach-Object { $_.Id })
+    foreach ($p in @($Now)) {
+        if ($null -eq $p -or $ids -contains $p.Id) { continue }
+        if ($Seen.ContainsKey($p.Id) -and "$($Seen[$p.Id].StartTime)" -ceq "$($p.StartTime)" -and -not [string]::IsNullOrEmpty("$($p.StartTime)")) { $out += $p; $ids += $p.Id }
     }
     return $out
 }
@@ -75,6 +120,7 @@ function Format-KillLog([hashtable]$I) {
     foreach ($t in @($I.Targets)) { $l += "  pid=$($t.Id) user=$($t.UserName) image=$($t.Path)" }
     $l += "survivors=$(@($I.Survivors).Count)"
     foreach ($t in @($I.Survivors)) { $l += "  SURVIVOR pid=$($t.Id) user=$($t.UserName) image=$($t.Path)" }
+    if ($I.ContainsKey('Unresolved')) { foreach ($t in @($I.Unresolved)) { $l += "  UNRESOLVED pid=$($t.Id) name=$($t.Name) image=$($t.Path)" } }
     $l += "firewall=$($I.Firewall)"
     $l += "elapsed_ms=$($I.ElapsedMs)"
     foreach ($e in @($I.Errors)) { $l += "ERROR: $e" }
@@ -84,8 +130,22 @@ function Format-KillLog([hashtable]$I) {
 
 # ---- main ------------------------------------------------------------------------------------------------------------------
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$debugNote = ''; $errors = @(); $flag = 'not run'; $fw = 'not run'; $seen = @{}; $survivors = @()
-foreach ($m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'NetSecurity') {
+$debugNote = ''; $errors = @(); $flag = 'not run'; $fw = 'not run'; $seen = @{}; $survivors = @(); $unresolved = @()
+# One snapshot of every process: owner from Get-Process (empty when the token cannot be opened), image and start time from Win32_Process (needs only QUERY_LIMITED).
+function Get-ProcSnapshot {
+    $users = @{}
+    foreach ($g in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) { $users[[int]$g.Id] = "$($g.UserName)" }
+    try {
+        return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object {
+            $id = [int]$_.ProcessId
+            [pscustomobject]@{ Id = $id; Name = "$($_.Name)"; UserName = $(if ($users.ContainsKey($id)) { $users[$id] } else { '' }); Path = "$($_.ExecutablePath)"; StartTime = "$($_.CreationDate.ToUniversalTime().ToString('o'))" }
+        })
+    } catch {
+        $script:errors += "Win32_Process unavailable (image selector blind, owner selector only): $($_.Exception.Message)"
+        return @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; UserName = $(if ($users.ContainsKey([int]$_.Id)) { $users[[int]$_.Id] } else { '' }); Path = "$($_.Path)"; StartTime = "$($_.StartTime.ToUniversalTime().ToString('o'))" } })
+    }
+}
+foreach ($m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'NetSecurity', 'CimCmdlets') {
     try { Import-Module -Name "C:\Windows\System32\WindowsPowerShell\v1.0\Modules\$m\$m.psd1" -ErrorAction Stop } catch { $errors += "import $($m): $($_.Exception.Message)" }
 }
 try { [Diagnostics.Process]::EnterDebugMode() } catch { $debugNote = "EnterDebugMode failed (ignored): $($_.Exception.Message)" }
@@ -109,20 +169,24 @@ foreach ($tn in 'ULTRON\Broker', 'ULTRON\Engine') {
 try {
     $mn = [Environment]::MachineName
     $accounts = @("$mn\ultron-agent", "$mn\ultron-broker")
+    $images = @(Get-KillImages 'D:\ULTRON')
     $t0 = $sw.ElapsedMilliseconds; $round = 0
     do {
         $round++
-        $procs = @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)
+        $procs = @(Get-ProcSnapshot)
         if ($round -eq 1 -and -not (Test-OwnerResolution $procs)) { $errors += 'owner resolution failed: no process reports a user name (not elevated?); NOT proof that nothing runs' }
-        $targets = @(Select-KillTargets $procs $accounts)
+        $targets = @(Select-KillTargets $procs $accounts $images)
         foreach ($p in $targets) {
             $seen[$p.Id] = $p
             try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { $errors += "stop pid $($p.Id): $($_.Exception.Message)" }
         }
         if ($targets.Count -gt 0) { Start-Sleep -Milliseconds 100 }
     } while ($targets.Count -gt 0 -and ($sw.ElapsedMilliseconds - $t0) -lt 4000 -and $round -lt 40)
-    $survivors = @(Select-KillTargets @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue) $accounts)
+    $final = @(Get-ProcSnapshot)
+    $survivors = @(Get-KillSurvivors $seen $final $accounts $images)
+    $unresolved = @(Get-UnresolvedSuspects $final $accounts $images)
     if ($survivors.Count -gt 0) { $errors += "survivors: $($survivors.Count)" }
+    if ($unresolved.Count -gt 0) { $errors += "unresolved python processes (owner unreadable, image not allowlisted; NOT killed): $($unresolved.Count)" }
 } catch { $errors += "process step: $($_.Exception.Message)" }
 
 # 3. firewall
@@ -135,7 +199,7 @@ try {
 
 # 5. log (never undoes anything)
 $sw.Stop()
-$text = Format-KillLog @{ Flag = $flag; Targets = @($seen.Values); Survivors = $survivors; Firewall = $fw; ElapsedMs = $sw.ElapsedMilliseconds; Errors = $errors }
+$text = Format-KillLog @{ Flag = $flag; Targets = @($seen.Values); Survivors = $survivors; Unresolved = $unresolved; Firewall = $fw; ElapsedMs = $sw.ElapsedMilliseconds; Errors = $errors }
 if ($debugNote) { $text += "$debugNote`n" }
 $logFailed = $false
 try { [IO.File]::WriteAllText(('D:\ULTRON\logs\kill-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'), $text) } catch { $logFailed = $true; $errors += "log: $($_.Exception.Message)" }
