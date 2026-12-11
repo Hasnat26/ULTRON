@@ -77,8 +77,8 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 | scripts\s5-pipe-spike.ps1 (elevated, owner) | 539C1B2B3CF5FBD399BDA0462DF4F0C365AE630FB1F602C0D1B70CD31ECFF5A1 | **no** (test20 142/0, incl. a real server/client run as hasna without -Credential) |
 | scripts\s5-sidfile.ps1 (elevated, owner) | 26BD024244672B8EB7857FB9099E0CCBA53C58580A9B10A9424820B2DCBD8919 | **no** (test22 233/0) |
 | scripts\s5-sidfile-rollback.ps1 (elevated, owner) | 0252D92790DCBC70E898F2F7912C5E8281394232B83FD1B9F1B1F273D44EE29E | no |
-| scripts\s5-ipc-verify.ps1 (elevated, owner; prompts for both passwords) | C346F8BC6FF5FE8DF5A5D3766559BC5DE0BE188BC85E44A695B3DDFDC8FAF056 | **no** (test mode negative control only) |
-| scripts\s5-ipc-owner-kill.ps1 (UNELEVATED, owner) | AFDA8CED724E47B9070EF3FD9288629489252B108FD29BD8DD214AD71ED0E38B | no |
+| scripts\s5-ipc-verify.ps1 (elevated, owner; prompts for both passwords) | 5DF02464F65FF2E9A8AFBD4CEC53C8CE0BAD067A1600C38FE5079BD06F756ABA | **no** (test mode negative control only) |
+| scripts\s5-ipc-owner-kill.ps1 (UNELEVATED, owner) | F3FCD5F01CA36941F06FECEB0DC57620C0ADEB011C1B99FD254C1E7C3225DB93 | no |
 | tests\ipc\g0_cases.json (20 G0 replay cases) | 69B1520D4803F06A7B6F1668A281A328B109B0AD9F923970AFBC7B8A694F6055 | n/a |
 | scripts\checks\scan-explicit-broad-write-acl.ps1 | 02FFC9E60EBC70C21B6B7BB367F107F7DF88DB48C05ECB27C89164EB82C576D8 | yes (read-only) |
 | scripts\checks\scan-c-user-writable.ps1 | 9668891E438B012AB8F7F47EE49ABDB45D5FB1574F63636B6245ADEB15D8E26D | yes (read-only) |

@@ -1128,7 +1128,7 @@ function Get-IpcExpectations {
     E 'c7-after-kill-removed' 'A3' 'k_after' 'ok' '^allow:OK$' 'allow:OK'
     E 'c7-secret-denied'   'A3' 'k_secret' 'ok' '^deny:(E_SECRET_PATH|E_PATH_OUTSIDE_WORKSPACE):noresult$' 'deny:E_SECRET_PATH:noresult'
     E 'c8-big-read'        'A1' 'c8_big' 'ok' '^1048576:match$' '1048576:match'
-    E 'c8-silent-client'   'A1' 'c8_silent' 'ok' '^(4\.[5-9]|[5-8]\.[0-9])$' '5.1'
+    E 'c8-silent-client'   'A1' 'c8_silent' 'ok' '^(4\.[89]|[5-8]\.[0-9])$' '5.1'
     E 'c8-header-only'     'A1' 'c8_header_only' 'ok' '^allow:OK$' 'allow:OK'
     E 'c8-seq20'           'A1' 'c8_seq20' 'ok' '^20$' '20'
     E 'c8-oversize'        'A1' 'c8_oversize' 'ok' '^deny:E_ARGS_OVERSIZE$' 'deny:E_ARGS_OVERSIZE'
@@ -1170,6 +1170,10 @@ function Read-IpcFile([string]$Path) {
 function Get-FileSha256Hex([string]$Path) {
     $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
     try { return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-', '') } finally { $fs.Dispose() }
+}
+function Test-IpcProcAlive([int]$ProcId) { try { return [bool](Get-Process -Id $ProcId -ErrorAction Stop) } catch { return $false } }
+function Test-TsSince($Ts, [datetime]$Since) {
+    try { return ([datetime]::Parse("$Ts", [Globalization.CultureInfo]::InvariantCulture, ([Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)) -ge $Since.AddSeconds(-2)) } catch { return $false }
 }
 function Test-PipePresent([string]$Leaf) {
     try { return ([IO.Directory]::GetFiles('\\.\pipe\') -contains "\\.\pipe\$Leaf") } catch { return $false }
@@ -1272,21 +1276,22 @@ function Invoke-IpcVerify($Ctx) {
     if ($null -eq $proc) { Add-V 'c2-ready' 'FAIL' 'the broker process could not be started (launch failure, not a broker result)'; $Ctx.Stopped = 'BRK'; return @{ Verdicts = @($v.ToArray()); StoppedAt = 'BRK'; BrokerPid = 0 } }
     $bpid = $proc.Id
     [IO.File]::WriteAllText((Join-Path $Ctx.LogDir "s5-ipc-$($Ctx.Stamp).pid"), "pid=$bpid image=$($Ctx.PyBroker) stamp=$($Ctx.Stamp)`n", (New-Object Text.UTF8Encoding($false)))
+    $maps = @{ A1 = $null; A2 = $null; A3 = $null; H = $null; B = $null }
+    $killCreated = $false; $audit = $null
+    try {
     $end = (Get-Date).AddSeconds($Ctx.ReadyTimeout); $ready = $false
-    do { if ((Read-IpcFile $bOut) -match '(?m)^ULTRON-BROKER READY ') { $ready = $true; break }; if ($proc.HasExited) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $end)
+    do { if ((Read-IpcFile $bOut) -match '(?m)^ULTRON-BROKER READY ') { $ready = $true; break }; if (-not (Test-IpcProcAlive $bpid)) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $end)
     $so = Read-IpcFile $bOut; $se = Read-IpcFile $bErr
     Write-Host "        broker stdout: $($so.Trim())"; if ($se.Trim()) { Write-Host "        broker stderr: $($se.Trim())" }
     $rl = @($so -split "`r?`n" | Where-Object { $_ -match '^ULTRON-BROKER READY ' })
     if (-not $ready -or $rl.Count -ne 1 -or -not (Test-ReadyLine $rl[0] $bpid $Ctx.Mode)) {
         $fc = Get-StartupFailCode $se
-        Add-V 'c2-ready' 'FAIL' "no valid READY line within $($Ctx.ReadyTimeout) s (pid $bpid, exited $($proc.HasExited)); startup fail code: $fc; stderr: $($se.Trim())"
+        Add-V 'c2-ready' 'FAIL' "no valid READY line within $($Ctx.ReadyTimeout) s (pid $bpid, alive $(Test-IpcProcAlive $bpid)); startup fail code: $fc; stderr: $($se.Trim())"
         $Ctx.Stopped = 'BRK'
     } else {
         Add-V 'c2-ready' 'PASS' "READY pid=$bpid mode=$($Ctx.Mode)"
         Add-V 'c2-stderr-empty' $(if ($se.Trim() -eq '') { 'PASS' } else { 'FAIL' }) "stderr: '$($se.Trim())'"
     }
-    $maps = @{ A1 = $null; A2 = $null; A3 = $null; H = $null; B = $null }
-    $killCreated = $false; $audit = $null
     if (-not $Ctx.Stopped) {
         # C5 hasna (elevated owner) and ultron-broker as clients, then C1/C3/C4/C5/C6/C8 as ultron-agent
         $r = Invoke-IpcRun $Ctx 'owner' 'H' (New-IpcClientCode 'H' $Ctx.PipeName $bpid $cp); $maps.H = ConvertFrom-ResultLines $r.Out
@@ -1328,7 +1333,7 @@ function Invoke-IpcVerify($Ctx) {
             $tc = @(); if ($maps.A1 -and $maps.A1.Contains('t_calls')) { $tc = @(("$($maps.A1['t_calls'].Detail)") -split ',') }
             $tt = @(); foreach ($id in $tc) { $rr = @($recs | Where-Object { (Get-Prop $_ 'call_id') -ceq $id }); $tt += $(if ($rr.Count -eq 1) { "$(Get-Prop $rr[0] 'task_tainted')" } else { 'n/a' }) }
             Add-V 'c6-taint-false-true-false' $(if ($tt.Count -eq 3 -and ($tt -join ',') -ceq 'False,True,False') { 'PASS' } else { 'FAIL' }) "task_tainted: $($tt -join ',') (read, list same task, fresh task)"
-            $cu = @($recs | Where-Object { (Get-Prop $_ 'reason_code') -ceq 'E_CALLER_UNKNOWN' })
+            $cu = @($recs | Where-Object { (Get-Prop $_ 'reason_code') -ceq 'E_CALLER_UNKNOWN' -and (Test-TsSince (Get-Prop $_ 'ts') $startUtc) })
             Add-V 'c5-audit-caller-unknown' $(if ($cu.Count -ge 1) { 'PASS' } else { 'FAIL' }) "$($cu.Count) E_CALLER_UNKNOWN record(s)"
             Add-V 'c9-audit-files' 'INFO' (($audit.Files | ForEach-Object { "$($_.Name)=$($_.Sha)" }) -join '; ')
         }
@@ -1342,10 +1347,12 @@ function Invoke-IpcVerify($Ctx) {
         # C7 owner kill (companion)
         $t0 = Get-Date
         $gone = & $Ctx.Companion $Ctx $bpid
-        Add-V 'c7-owner-kill' $(if ($gone) { 'PASS' } else { 'FAIL' }) "broker pid $bpid gone: $gone after $([int]((Get-Date) - $t0).TotalSeconds) s (companion s5-ipc-owner-kill.ps1, unelevated)"
+        $kf = Read-IpcFile (Join-Path $Ctx.LogDir "s5-ipc-$($Ctx.Stamp).kill"); $kfOk = (-not $prod) -or ($kf -match 'S5 KILL RESULT: PASS')
+        Add-V 'c7-owner-kill' $(if ($gone -and $kfOk) { 'PASS' } else { 'FAIL' }) "companion result file: '$($kf.Trim())'; broker pid $bpid gone: $gone after $([int]((Get-Date) - $t0).TotalSeconds) s (companion s5-ipc-owner-kill.ps1, unelevated)"
         Start-Sleep -Milliseconds 500
         Add-V 'c7-pipe-gone' $(if (-not (Test-PipePresent $(if ($prod) { 'ultron-broker' } else { $Ctx.PipeLeaf }))) { 'PASS' } else { 'FAIL' }) 'the pipe no longer exists after the kill'
     }
+    } finally {
     # cleanup: only this run's broker, only if it is still alive and is the broker Python; only a KILL this run created
     try {
         $live = Get-CimInstance Win32_Process -Filter "ProcessId=$bpid" -ErrorAction SilentlyContinue
@@ -1354,6 +1361,8 @@ function Invoke-IpcVerify($Ctx) {
         }
     } catch { Write-Host "        cleanup: $($_.Exception.Message)" }
     if ($killCreated -and (Test-Path -LiteralPath $Ctx.KillPath)) { [IO.File]::Delete($Ctx.KillPath) }
+    try { if (-not (Test-IpcProcAlive $bpid)) { [IO.File]::Delete((Join-Path $Ctx.LogDir "s5-ipc-$($Ctx.Stamp).pid")) } } catch { }
+    }
     return @{ Verdicts = @($v.ToArray()); StoppedAt = $(if ($Ctx.Stopped) { $Ctx.Stopped } else { $null }); BrokerPid = $bpid }
 }
 # ---- end of verify runner -----------------------------------------------------------------------------------------------------

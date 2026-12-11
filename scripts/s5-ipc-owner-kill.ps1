@@ -92,5 +92,6 @@ try {
 } finally {
     Write-Host ''
     Write-Host $summary
+    try { if ($PidFile -and $PidFile -like '*.pid') { [IO.File]::WriteAllText(($PidFile -replace '\.pid$', '.kill'), "$summary`n") } } catch { }
     Stop-Transcript | Out-Null
 }
