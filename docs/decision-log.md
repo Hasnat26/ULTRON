@@ -148,3 +148,9 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **05-ACL-1..4 evidence design:** probes open EXISTING objects with only the desired access under test (non-destructive); two creates self-undo (FILE_FLAG_DELETE_ON_CLOSE); the schtasks probes are real calls whose success would be a loud FAIL; owner-side before/after state proves nothing changed. Any error code other than winerror 5 is INCONCLUSIVE, never a pass; identity, positive, missing-file and schtasks controls gate every account.
 - **Limits:** none of this has been run on the real accounts (owner-run scripts, built 2026-12-11). Batch logon, non-English `schtasks` texts and Task Scheduler LastRunTime lag are UNVERIFIED.
 - **Undo:** a new DL entry.
+
+## DL-055 (2026-12-11): cosmetic orb UI approved as scope, Canvas2D, 3 h timebox - APPROVED by owner 2026-12-11 (chat: "Approve Canvas2D")
+- **Decision:** the display-only orb of `docs/architecture/orb-ui-design-v1.md` is approved as cosmetic UI scope, rendered with hand-written Canvas2D (no new dependency, no three.js), timebox 3 h, logged as P3 chat-UI hours, built after G0 is signed.
+- **Not decided (still open, needed before any gateway code):** (c) account that runs the gateway and whether FastAPI/uvicorn may be used inside runtime\python-agent (nothing is installed without the owner's approval); (d) KILL banner when the gateway cannot reach the engine (architect: yes); (e) whether this gateway closes 09-G0 or the full chat UI is awaited.
+- **Out of scope, unchanged:** webcam gestures, voice, device control, any chat text in the orb.
+- **Undo:** a new DL entry.

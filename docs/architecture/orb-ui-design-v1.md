@@ -1,4 +1,4 @@
-# ULTRON orb UI and local gateway: design v1 (DRAFT, architect agent 2026-12-11, NOT approved by the owner)
+# ULTRON orb UI and local gateway: design v1 (architect agent 2026-12-11; orb scope + Canvas2D APPROVED by owner, DL-055; questions c-e still open)
 
 Status: design only. No code, no install. Reference only (nothing copied): public MIT repo SAGAR-TAMANG/ultron-by-sagar-builds (Three.js shells, spiral core, bloom, amber on black, MediaPipe gestures that load WASM/model from CDNs).
 
