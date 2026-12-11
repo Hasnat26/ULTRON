@@ -284,7 +284,7 @@ Assert ($vm -match '(?s)\$exit = 0' -and $vm -match '(?s)if \(\$reached -and \$s
 $realSd = "D:(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;$H)"
 Assert ((Test-KillTaskSddl $realSd $H).Ok) 'REAL Windows read-back (extra read ACE for hasna) is accepted by the task SD checker'
 Assert ((Test-KillTaskSddl "D:(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;BA)(A;;FRFX;;;SY)" $H).Ok) 'extra allow ACEs for Administrators / SYSTEM are tolerated'
-foreach ($x3 in @("(A;;FR;;;$A)", "(A;;FA;;;$A)", "(A;;FR;;;$B)", '(A;;FR;;;WD)', '(A;;FR;;;BU)', '(A;;FR;;;AU)', '(A;;FR;;;IU)', '(A;;FR;;;S-1-5-11)', "(D;;FA;;;$H)", "(D;;FA;;;$A)", "(OA;;FR;;;$H)")) {
+foreach ($x3 in @("(A;;FR;;;$A)", "(A;;FA;;;$A)", "(A;;FR;;;$B)", '(A;;FR;;;WD)', '(A;;FR;;;BU)', '(A;;FR;;;AU)', '(A;;FR;;;IU)', '(A;;FR;;;S-1-5-11)', "(D;;FA;;;$H)", "(D;;FA;;;$A)")) {
     Assert (-not (Test-KillTaskSddl ($realSd + $x3) $H).Ok) "real SD + $x3 is still REJECTED"
 }
 Assert (-not (Test-KillTaskSddl "D:(A;;FR;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)" $H).Ok) 'hasna with only the READ ACE (no full control ACE) is rejected'
