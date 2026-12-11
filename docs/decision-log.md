@@ -121,7 +121,7 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
   acceptance-spec and G0-case rows are added in the same slice (see those files). S5.3 +1-1.5 h ESTIMATE.
 - **Undo:** a new DL entry.
 
-## DL-052 (2026-12-11): S5.4 record-only taint table, task_id grammar (interface v1.4 detail 12) - PROPOSED, owner approval pending
+## DL-052 (2026-12-11): S5.4 record-only taint table, task_id grammar (interface v1.4 detail 12) - APPROVED by owner 2026-12-11 (chat: "your plan or suggestion is approved")
 - Decision (design v1.2 section 3): `src/ultron/broker_taint.py` keeps an in-memory `task_id -> {tainted, first_seen, calls}` table (MAX_TASKS 4096 PROPOSED; evicts least-recently-seen untainted first). A task is tainted after a SUCCESSFUL (`ok: true`) fs.read or fs.list.
 - Every handle audit record gains `task_tainted: true|false|null` = taint state at decision time (audit is written before execution, so the tainting call itself logs the state before it). `null` = invalid/unknown task_id or `taint_error: true`. Frame and `response_replaced` records are unchanged.
 - Taint never changes a decision; a taint failure is recorded (`taint_error`), never an `E_INTERNAL_ERROR`.

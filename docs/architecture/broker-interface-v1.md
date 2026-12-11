@@ -52,5 +52,5 @@ Everything else is unregistered at G0 and must be denied.
 
 **Note (open risk):** a kill state held in a plain file is reachable by the agent account (it could delete the file to un-kill, or the file could be left writable) until the full SEC-05 kill switch is implemented: kill file owned by Hasnat's account and read-only for broker and agent, plus process stop and firewall block.
 
-## Contract details (added 2026-12-11, PROPOSED: DL-052; slice S5.4; becomes v1.4 on owner approval)
+## Contract details (added 2026-12-11, owner-approved: DL-052; slice S5.4; interface v1.4)
 12. `task_id` grammar: 1-128 ASCII chars of `[A-Za-z0-9._-]`, else deny `E_SCHEMA_INVALID`. Each `handle` audit record carries `task_tainted` (true|false|null): the broker's taint state for that task at decision time. Taint is RECORD-ONLY at G0 and never alters a decision. null = task_id invalid or taint bookkeeping failed (`taint_error: true`). In-memory, bounded (4096 tasks), lost on restart.
