@@ -406,8 +406,7 @@ def test_real_broker_denies_and_executes_nothing_when_the_chain_cannot_be_writte
 # --- wired into the service startup (broker_service) --------------------------------------------------------------------------------------
 def test_service_with_runtime_state_writes_a_chained_broker_start_and_releases_the_lock(tmp_path):
     from test_s53_service import Rec, run
-    r = Rec(tmp_path)
-    (tmp_path / "runtime" / "state").mkdir(parents=True)
+    r = Rec(tmp_path, real_chain=True)
     assert run(r) == 0
     af = tmp_path / "runtime" / "audit" / "audit-2026-12-11.jsonl"
     first = json.loads(lines(af)[0])
@@ -418,17 +417,10 @@ def test_service_with_runtime_state_writes_a_chained_broker_start_and_releases_t
     AuditChain(tmp_path / "runtime" / "state" / "audit-chain.json", tmp_path / "runtime" / "state" / "audit-chain.lock").close()
 
 
-def test_service_without_runtime_state_is_unchained_and_says_so(tmp_path):
-    from test_s53_service import Rec, run
-    r = Rec(tmp_path)
-    assert run(r) == 0
-    assert r.records[0]["audit_chain"] == "off" and "audit chain OFF" in r.err.getvalue()
-
-
 def test_service_refuses_to_start_on_a_corrupt_chain_state(tmp_path):
     from test_s53_service import Rec, run
-    r = Rec(tmp_path)
-    st = tmp_path / "runtime" / "state"; st.mkdir(parents=True)
+    r = Rec(tmp_path, real_chain=True)
+    st = tmp_path / "runtime" / "state"
     (st / "audit-chain.json").write_text("{broken")
     assert run(r) == 2
     assert "STARTUP FAIL audit_chain" in r.err.getvalue() and "pipe" not in r.calls

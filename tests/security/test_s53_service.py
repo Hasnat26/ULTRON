@@ -60,8 +60,11 @@ def test_daily_audit_path_follows_the_utc_date(tmp_path):
 # -- startup with injected dependencies --------------------------------------------------------------------------------------
 
 class Rec:
-    def __init__(self, tmp_path, *, mode="production", own=B, files=None):
+    def __init__(self, tmp_path, *, mode="production", own=B, files=None, state=True, real_chain=False):
         self.calls: list[str] = []
+        self.real_chain = real_chain
+        self.chain_exc = None
+        self.chain_ret = "fake"
         self.err = io.StringIO()
         self.out = io.StringIO()
         self.pipes: list[tuple] = []
@@ -79,6 +82,8 @@ class Rec:
         self.version = (3, 14, 0)
         self.pipe_exc = None
         self.served = 0
+        if state:
+            (tmp_path / "runtime" / "state").mkdir(parents=True, exist_ok=True)
 
     def deps(self):
         r = self
@@ -125,12 +130,28 @@ class Rec:
                 raise r.pipe_exc
             return FakePipe()
 
+        class FakeChain:
+            def append(self_, path, rec):
+                r.calls.append("append")
+                r.records.append(rec)
+                return r.append_ok
+
+            def close(self_):
+                pass
+
+        def make_chain(state_path, lock_path):
+            r.calls.append("make_chain")
+            if r.chain_exc:
+                raise r.chain_exc
+            return FakeChain() if r.chain_ret == "fake" else r.chain_ret
+
         def serve(accept, broker, timeouts, should_stop=None):
             r.calls.append("serve")
             return 0
 
         return bs.Deps(own_sid=own_sid, read_sid_file=read_sid_file, lookup_sid=lookup, harden=harden, append_record=append,
-                       make_pipe=make_pipe, serve=serve, version_info=self.version, stderr=self.err, stdout=self.out,
+                       make_pipe=make_pipe, serve=serve,
+                       **({} if r.real_chain else {"make_chain": make_chain}), version_info=self.version, stderr=self.err, stdout=self.out,
                        repo_root=str(self.root), stdin=io.StringIO(""), clock=lambda: dt.datetime(2026, 12, 11, 12, 0, 0, tzinfo=dt.timezone.utc))
 
 
@@ -332,3 +353,84 @@ def test_service_imports_only_the_standard_library():
         elif isinstance(n, ast.ImportFrom) and n.module and n.level == 0:
             mods.add(n.module.split(".")[0])
     assert mods <= set(sys.stdlib_module_names) | {"ultron"}, mods
+
+
+# -- DL-068: production refuses an unchained start (hard fail) -----------------------------------------------------------------
+
+def _refused(r, needle="STARTUP FAIL audit_chain:"):
+    assert run(r) == 2
+    assert needle in fail_line(r)
+    assert "append" not in r.calls and "pipe" not in r.calls and "serve" not in r.calls
+    assert r.records == [] and "READY" not in r.out.getvalue()
+
+
+def test_production_refuses_without_runtime_state(tmp_path):
+    r = Rec(tmp_path, state=False)
+    _refused(r)
+    assert "harden" in r.calls and "make_chain" not in r.calls
+
+
+def test_production_refuses_state_as_file(tmp_path):
+    r = Rec(tmp_path, state=False)
+    (tmp_path / "runtime" / "state").write_text("x")
+    _refused(r)
+    assert "make_chain" not in r.calls
+
+
+def test_production_refuses_state_reparse_point(tmp_path):
+    winapi = pytest.importorskip("_winapi")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    r = Rec(tmp_path, state=False)
+    try:
+        winapi.CreateJunction(str(target), str(tmp_path / "runtime" / "state"))
+    except OSError:
+        pytest.skip("cannot create a junction here")
+    _refused(r)
+    assert "make_chain" not in r.calls
+
+
+@pytest.mark.parametrize("how", ["chain_state_error", "other_exception", "none"])
+def test_production_refuses_when_the_chain_cannot_start(tmp_path, how):
+    from ultron import audit_chain
+    r = Rec(tmp_path)
+    if how == "chain_state_error":
+        r.chain_exc = audit_chain.ChainStateError("another writer holds the chain lock")
+    elif how == "other_exception":
+        r.chain_exc = RuntimeError("boom")
+    else:
+        r.chain_ret = None
+    _refused(r)
+    assert "make_chain" in r.calls
+
+
+def test_production_refuses_when_a_real_writer_holds_the_lock(tmp_path):
+    from ultron.audit_chain import AuditChain
+    r = Rec(tmp_path, real_chain=True)
+    st = tmp_path / "runtime" / "state"
+    holder = AuditChain(st / "audit-chain.json", st / "audit-chain.lock")
+    try:
+        _refused(r)
+    finally:
+        holder.close()
+
+
+def test_production_start_order_with_chain_on(tmp_path):
+    r = Rec(tmp_path)
+    assert run(r) == 0
+    order = [c for c in r.calls if c in ("sid_file", "harden", "make_chain", "append", "pipe", "serve")]
+    assert order == ["sid_file", "harden", "make_chain", "append", "pipe", "serve"], r.calls
+    assert r.records[0]["audit_chain"] == "on" and "audit chain OFF" not in r.err.getvalue()
+
+
+def test_failed_harden_means_no_chain_start(tmp_path):
+    r = Rec(tmp_path)
+    r.harden_exc = RuntimeError("x")
+    assert run(r) == 2 and "make_chain" not in r.calls
+
+
+def test_test_mode_without_state_stays_unchained_and_says_so(tmp_path):
+    r = Rec(tmp_path, own=O, state=False)
+    r.sid_missing = True
+    assert run(r, ["--test-root", str(tmp_path)] + TESTARGS) == 0
+    assert r.records[0]["audit_chain"] == "off" and "audit chain OFF" in r.err.getvalue()
