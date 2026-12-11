@@ -52,6 +52,34 @@ function Test-KillAclSddl([string]$Sddl, [string]$HasnaSid, [string]$BrokerSid =
 }
 # ---- end of shared functions -------------------------------------------------------------------------------------------
 
+# ---- shared with stage4-kill-rollback.ps1 (test23 checks the copies are identical) ---------------------------------------
+# icacls /save writes UTF-16LE (first owner run 2026-12-11: ReadAllText decoded it as UTF-8 and the format check wrongly stopped).
+function Get-AclSaveText([string]$Path) {
+    $b = [IO.File]::ReadAllBytes($Path)
+    if ($b.Length -eq 0) { return '' }
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { $t = [Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+    elseif ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $t = [Text.Encoding]::UTF8.GetString($b, 3, $b.Length - 3) }
+    else {
+        $nul = 0
+        for ($i = 1; $i -lt $b.Length; $i += 2) { if ($b[$i] -eq 0) { $nul++ } }
+        if ($b.Length -ge 2 -and ($nul * 2) -ge ($b.Length / 2)) { $t = [Text.Encoding]::Unicode.GetString($b) } else { $t = [Text.Encoding]::UTF8.GetString($b) }
+    }
+    return $t.Replace([string][char]0, '').TrimStart([char]0xFEFF)
+}
+function Test-AclSaveFile([string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { return @{ Ok = $false; Reason = 'file not found'; FirstLine = '' } }
+    try { $t = Get-AclSaveText $Path } catch { return @{ Ok = $false; Reason = "cannot read: $($_.Exception.Message)"; FirstLine = '' } }
+    $lines = @($t -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
+    $first = ''
+    if ($lines.Count -gt 0) { $first = $lines[0].Trim() }
+    if ($lines.Count -lt 2) { return @{ Ok = $false; Reason = "only $($lines.Count) non-empty line(s)"; FirstLine = $first } }
+    if ($first -cne 'scripts') { return @{ Ok = $false; Reason = 'first line is not "scripts"'; FirstLine = $first } }
+    $bad = @($lines | Where-Object { $_.Trim() -notmatch '^(scripts(\\|$)|D:)' })
+    if ($bad.Count -gt 0) { return @{ Ok = $false; Reason = "$($bad.Count) foreign line(s), e.g. '$($bad[0].Trim())'"; FirstLine = $first } }
+    return @{ Ok = $true; Reason = "$($lines.Count) lines"; FirstLine = $first }
+}
+# ---- end of shared functions -------------------------------------------------------------------------------------------
+
 # ---- main -----------------------------------------------------------------------------------------------------------------
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -74,8 +102,8 @@ try {
     Write-Action "icacls $ScriptsDir /save $acl /t /c"
     & icacls.exe $ScriptsDir /save $acl /t /c | Out-Host
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $acl)) { Stop-Script 'ACL backup failed; nothing changed' }
-    $firstLine = (@([IO.File]::ReadAllText($acl) -split "`r?`n" | Where-Object { $_.Trim() -ne '' }) | Select-Object -First 1)
-    if ($null -eq $firstLine -or -not ($firstLine.Trim().TrimStart([char]0xFEFF) -match '^scripts(\\|$)')) { Stop-Script "backup file is not in the expected format (first line '$firstLine'); nothing changed" }
+    $chk = Test-AclSaveFile $acl
+    if (-not $chk.Ok) { Stop-Script "backup file is not in the expected format ($($chk.Reason); first line '$($chk.FirstLine)'); nothing changed" }
     Write-Action "icacls $ScriptsDir /inheritance:r /grant:r hasna, Administrators, SYSTEM (full)"
     & icacls.exe $ScriptsDir /inheritance:r /grant:r "*${H}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Host
     if ($LASTEXITCODE -ne 0) { Stop-Script "icacls grant failed; restore with stage4-kill-rollback.ps1 -Stamp $stamp" }
