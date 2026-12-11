@@ -81,26 +81,23 @@ function New-KillTaskSddl([string]$HasnaSid) {
     return "D:P(A;;FA;;;$HasnaSid)(A;;FA;;;BA)(A;;FA;;;SY)"
 }
 function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
+    # Task Scheduler adds extra ALLOW ACEs for the principals that already have full control (real read-back 2026-12-11: a second
+    # READ ACE for hasna). Accepted: allow ACEs for hasna, Administrators, SYSTEM only, each with a full-control ACE. Rejected: any
+    # other principal (agent, broker, Users, Everyone ...), any deny or non-standard ACE.
     try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
     if ($null -eq $sd.DiscretionaryAcl) { return @{ Ok = $false; Reason = 'no DACL' } }
-    $want = @(); $got = @()
-    foreach ($a in (New-Object Security.AccessControl.RawSecurityDescriptor((New-KillTaskSddl $HasnaSid))).DiscretionaryAcl) { $want += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)" }
+    $allowed = @($HasnaSid, 'S-1-5-32-544', 'S-1-5-18'); $haveFull = @()
     foreach ($a in $sd.DiscretionaryAcl) {
         if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
-        $got += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)"
+        $sid = $a.SecurityIdentifier.Value
+        if ("$($a.AceQualifier)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE is not an allow: $($a.AceQualifier) $sid" } }
+        if ($allowed -notcontains $sid) { return @{ Ok = $false; Reason = "unexpected principal: $sid (mask $([int]$a.AccessMask))" } }
+        if ([int]$a.AccessMask -eq 2032127 -and [int]$a.AceFlags -eq 0) { $haveFull += $sid }
     }
-    $extra = @($got | Where-Object { $want -notcontains $_ }); $lack = @($want | Where-Object { $got -notcontains $_ })
-    if ($extra.Count -gt 0) { return @{ Ok = $false; Reason = "unexpected ACE(s): $($extra -join ', ')" } }
-    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "missing ACE(s): $($lack -join ', ')" } }
-    if ($got.Count -ne $want.Count) { return @{ Ok = $false; Reason = 'duplicate ACE' } }
-    return @{ Ok = $true; Reason = 'exact' }
+    $lack = @($allowed | Where-Object { $haveFull -notcontains $_ })
+    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "no full-control ACE for: $($lack -join ', ')" } }
+    return @{ Ok = $true; Reason = 'only hasna, Administrators, SYSTEM' }
 }
-# ---- end of copies ----
-
-# ---- shared with stage4-kill-task/-rollback/-verify (test23 checks the copies are identical) ----------------------------
-# Windows PowerShell 5.1: a native command whose stderr is redirected (2>&1, *> $null) throws under $ErrorActionPreference='Stop'
-# (verify run 112733, 2026-12-11: schtasks /query of a missing task). Native calls go through this wrapper: EAP Continue only
-# around the call, the exit code is returned, nothing else is swallowed.
 function Invoke-Native([string]$Exe, [string[]]$ArgList) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {

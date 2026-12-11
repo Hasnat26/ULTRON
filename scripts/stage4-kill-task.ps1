@@ -63,20 +63,34 @@ function New-KillTaskSddl([string]$HasnaSid) {
     return "D:P(A;;FA;;;$HasnaSid)(A;;FA;;;BA)(A;;FA;;;SY)"
 }
 function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
+    # Task Scheduler adds extra ALLOW ACEs for the principals that already have full control (real read-back 2026-12-11: a second
+    # READ ACE for hasna). Accepted: allow ACEs for hasna, Administrators, SYSTEM only, each with a full-control ACE. Rejected: any
+    # other principal (agent, broker, Users, Everyone ...), any deny or non-standard ACE.
     try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
     if ($null -eq $sd.DiscretionaryAcl) { return @{ Ok = $false; Reason = 'no DACL' } }
-    $want = @(); $got = @()
-    foreach ($a in (New-Object Security.AccessControl.RawSecurityDescriptor((New-KillTaskSddl $HasnaSid))).DiscretionaryAcl) { $want += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)" }
+    $allowed = @($HasnaSid, 'S-1-5-32-544', 'S-1-5-18'); $haveFull = @()
     foreach ($a in $sd.DiscretionaryAcl) {
         if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
-        $got += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)"
+        $sid = $a.SecurityIdentifier.Value
+        if ("$($a.AceQualifier)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE is not an allow: $($a.AceQualifier) $sid" } }
+        if ($allowed -notcontains $sid) { return @{ Ok = $false; Reason = "unexpected principal: $sid (mask $([int]$a.AccessMask))" } }
+        if ([int]$a.AccessMask -eq 2032127 -and [int]$a.AceFlags -eq 0) { $haveFull += $sid }
     }
-    $extra = @($got | Where-Object { $want -notcontains $_ }); $lack = @($want | Where-Object { $got -notcontains $_ })
-    if ($extra.Count -gt 0) { return @{ Ok = $false; Reason = "unexpected ACE(s): $($extra -join ', ')" } }
-    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "missing ACE(s): $($lack -join ', ')" } }
-    if ($got.Count -ne $want.Count) { return @{ Ok = $false; Reason = 'duplicate ACE' } }
-    return @{ Ok = $true; Reason = 'exact' }
+    $lack = @($allowed | Where-Object { $haveFull -notcontains $_ })
+    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "no full-control ACE for: $($lack -join ', ')" } }
+    return @{ Ok = $true; Reason = 'only hasna, Administrators, SYSTEM' }
 }
+function Invoke-KillTaskCheck([string]$H, [string]$TaskName) {
+    # READ-ONLY: queries the task XML and its security descriptor; changes nothing
+    $qx = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $TaskName, '/xml')
+    if ($qx.ExitCode -ne 0) { return @{ Ok = $false; Reason = "cannot read the task: $($qx.Output)"; SdText = '' } }
+    $c = Test-KillTaskXml $qx.Output $H
+    $parts = $TaskName.Split('\'); $sdText = ''
+    try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $sdText = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(4) } catch { $sdText = '' }
+    $sc = Test-KillTaskSddl $sdText $H
+    return @{ Ok = ($c.Ok -and $sc.Ok); Reason = "xml: $($c.Reason); sd: $($sc.Reason)"; SdText = $sdText }
+}
+
 function Get-KillTaskObject {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     return $svc.GetFolder('\ULTRON').GetTask('KillSwitch')
@@ -112,7 +126,14 @@ try {
     if ($id.Name -notmatch '\\hasna$') { Stop-Script "user is $($id.Name), not hasna" }
     $H = $id.User.Value
     if (-not (Test-Path -LiteralPath $KillScript -PathType Leaf)) { Stop-Script "kill.ps1 missing: $KillScript" }
-    if (Test-TaskExists $TaskName) { Stop-Script "task $TaskName already exists; not overwritten (delete it with stage4-kill-rollback.ps1 first)" }
+    if (Test-TaskExists $TaskName) {
+        Write-Host "Task $TaskName already existed: NOT recreated, NOT modified. Read-only check:"
+        $ex = Invoke-KillTaskCheck $H $TaskName
+        Write-Check "task SD read: $($ex.SdText)"
+        Write-Check "check result: $($ex.Ok) ($($ex.Reason))"
+        if ($ex.Ok) { $summary = 'S4 KILL TASK RESULT: PASS (task already existed; read-only check; not recreated)'; $exit = 0 } else { $summary = "S4 KILL TASK RESULT: FAIL (task already existed, nothing changed): $($ex.Reason)" }
+        return
+    }
     $xml = New-KillTaskXml $H
     $t = Test-KillTaskXml $xml $H
     if (-not $t.Ok) { Stop-Script "built XML fails its own check: $($t.Reason)" }
