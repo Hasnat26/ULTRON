@@ -190,3 +190,29 @@ def test_no_persistence_new_broker_starts_empty(sandbox):
 
 def test_grammar_constant_exists():
     assert broker_registry.TASK_ID_MAX == 128
+
+
+# -- verifier gaps (2026-12-11) ---------------------------------------------------------------------------
+
+def test_fallback_record_has_null_taint_and_no_table_entry(sandbox, monkeypatch):
+    from ultron import broker_audit
+    def boom(*a, **k):
+        raise RuntimeError("injected")
+    monkeypatch.setattr(broker_audit, "canonical_args", boom)
+    r = sandbox.broker.handle(_read(sandbox))
+    assert_decision(r, "deny", "E_INTERNAL_ERROR")
+    assert _last(sandbox)["task_tainted"] is None
+    assert len(sandbox.broker._tasks) == 0
+
+
+def test_audit_failure_same_instance_does_not_taint(sandbox):
+    b = type(sandbox.broker)(workspace_root=sandbox.workspace, audit_path=sandbox.root / "missing" / "a.jsonl",
+                             kill_state_path=sandbox.kill)
+    assert_decision(b.handle(_read(sandbox)), "deny", "E_AUDIT_UNAVAILABLE")
+    assert b._tasks.snapshot()["task-a"]["tainted"] is False
+
+
+def test_oversize_call_id_still_reaches_registry_step(sandbox):
+    req = request("shell.exec", {"command": "x"})
+    req["call_id"] = "C" * 10_000
+    assert_decision(sandbox.broker.handle(req), "deny", "E_UNREGISTERED_TOOL")

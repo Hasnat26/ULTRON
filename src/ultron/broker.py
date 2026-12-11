@@ -171,16 +171,18 @@ class Broker:
         except Exception:
             decision, reason_code, action = "deny", INTERNAL, None
 
+        fallback = False
         try:
             audit_id = broker_audit.new_audit_id()
             record = self._record(request, audit_id, decision, reason_code)
         except Exception:
+            fallback = True
             decision, reason_code, action = "deny", INTERNAL, None
             audit_id = uuid.uuid4().hex
             record = self._fallback_record(audit_id)
 
         # S5.4 record-only taint: state at decision time. Any failure here is recorded, never a decision change.
-        task_key = self._task_key(request)
+        task_key = None if fallback else self._task_key(request)  # fallback record: task_tainted stays null
         try:
             record["task_tainted"] = self._tasks.observe(task_key)
         except Exception:
