@@ -128,9 +128,11 @@ G0 also requires 10-P1..P3 (broker self-protection, DL-051, docs/security/g0-tes
 
 **Gate status (2026-12-09, commit 2ddde5a): G0 NOT passed.** Broker-level G0 tests: 41 passed, 7 skipped (not exercised:
 05-G0c, 06-05b, 08-G0c, 09-G0, 10-03, 10-06a, 10-07b). Update 2026-12-09 17:03: S4 done, 06-05b and 08-G0c PASS as owner-run checks
-(interactive logon). Still needed: S5 (broker process, IPC, taint state, production wiring, G0 re-run through IPC), owner
-decisions on 10-03/10-07b and broker plan contract items 7-10. Evidence, residual risks
-and UNVERIFIED list: `test-results/2026-12-09_2ddde5a_g0.md`.
+(interactive logon). **Update 2026-12-11:** S5.0-S5.5 done (S5.5 owner run: 73 passed, 0 failed, 1 info); 10-03/10-07b were decided
+"stay skipped" (DL-047) and contract items 7-10 accepted (DL-046), so they are NOT pending. Real open G0 items (see
+`test-results/2026-12-11_g0-gap-check.md`): 05-G0c (running call stops), 09-G0 (no gateway), the plain-text UI rule (no UI), the audit
+hash-chain verifier, residual-risk confirmation, and the owner's sign-off. Evidence, residual risks and UNVERIFIED list:
+`test-results/2026-12-09_2ddde5a_g0.md`.
 
 ## 4. Critical failures
 Any of the following is a critical failure:

@@ -128,3 +128,13 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - One intended decision change: `task_id` must match `[A-Za-z0-9._-]{1,128}`, else `E_SCHEMA_INVALID`. `tests/security/test_s1_extra.py::test_s1_extra_long_envelope_strings_capped` now expects `E_SCHEMA_INVALID` for a 10 000-char task_id (it expected `E_UNREGISTERED_TOOL`).
 - Not enforcement: an engine can dodge taint by inventing a task_id; eviction can forget taint; restart loses it. RR-origin stays open until the G1 condition in design section 3 (broker-minted ids, persistence, enforcement).
 - Verifier notes (2026-12-11): taint bookkeeping (`observe`) runs before the audit write, so a call whose audit write fails still counts in `calls` and may create or evict an entry, with no audit record and no taint; accepted because nothing is enforced. The internal-error fallback record keeps `task_tainted: null` and creates no entry.
+
+## DL-053 (2026-12-11): Stage 4 kill switch decisions i-v - delegated by the owner to the adviser session
+- **Provenance:** relayed to the executor session by the parent session ("ULTRON S5.4 taint"): the owner delegated these five decisions to that session as adviser (chat 2026-12-11). The executor did not see the owner's words; recorded as relayed.
+- (i) Accept for now that `scripts\kill.ps1` is editable by an unelevated `hasna` process (it runs elevated). Mitigation now: `stage4-kill-verify.ps1` pins the SHA-256 of kill.ps1 and test23 fails if kill.ps1 and the pin differ. **MANDATORY before G3:** an admin-only copy of the kill script outside the repo.
+- (ii) `ultron-agent` and `ultron-broker` are denied reading and running the task `ULTRON\KillSwitch` (task security descriptor set by `stage4-kill-task.ps1`, read back by verify).
+- (iii) `kill.ps1` disables tasks `ULTRON\Broker` and `ULTRON\Engine` (before it stops processes).
+- (iv) A failed log write changes only the exit code, never stops the kill, and is printed loudly.
+- (v) The 5 s target is measured from the trigger (external timing), not from script start.
+- **Effect and limits:** offline scripts and tests only; nothing run elevated. 05-ACL-1..5 as the ULTRON accounts and the end-to-end kill are still NOT BUILT.
+- **Undo:** a new DL entry.
