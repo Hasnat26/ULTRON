@@ -15,4 +15,4 @@ Branch docs/ultron-foundation (not pushed). Evidence labels: FACT = seen in a tr
 | 10 | Hard fail for an unchained start | pre-G3 item (DL-062) | marked fallback kept | not needed for G0 |
 
 Commit-pinned evidence: S5.5 and Stage 4 owner runs used the script hashes listed in STATUS.md; the audit chain run used s5-state-verify 71280EC9...E071A. Gate valid only for those hashes (ASSUMPTION: no later change to src/ or scripts/ without a re-run).
-Owner sign-off: ______ (the owner writes "G0 signed" in chat; Claude then records it as a DL entry.)
+Owner decisions on items 2-7: accepted in chat 2026-12-11 (DL-066). Final sign-off: pending; the owner writes "G0 signed" in chat, Claude then records it as a DL entry.

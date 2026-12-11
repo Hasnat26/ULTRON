@@ -226,3 +226,8 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Not covered by this acceptance (still open for G0):** 05-G0c and 09-G0 scope, residual risks 1-6 incl. DL-051, batch logon S5.6, hours log, admin-only kill.ps1 copy before G3, hard fail for an unchained start before G3 (DL-062).
 - **Reminder:** keep `logs\audit-anchor.json` and the verify transcript SHA-256 (542416C7...038EFC) somewhere outside the repo folder.
 - **Undo:** a new DL entry.
+
+## DL-066 (2026-12-11): owner accepts G0 sign-off record items 2-7
+- **Decision (owner, in chat, 2026-12-11, "1 to 7 all I agree, accept"):** accepted for G0, as written in `docs/security/test-results/2026-12-11_g0-signoff-record.md`: (2) 05-G0c as DL-054 defines it (process termination; stopping a running tool is tested before G3); (3) 09-G0 covered offline only, real gateway/UI later; (4) plain-text UI rule covered on the display gateway, UI later; (5) residual risks 1-6; (6) handle-before-harden (DL-051); (7) batch logon UNVERIFIED, G0 rests on interactive logons, S5.6 before G3. Item 1 (SEC-06) was accepted in DL-065.
+- **Not decided here:** the hours log (owner fills in), the admin-only kill.ps1 copy (before G3), the hard fail for an unchained start (before G3). The final "G0 signed" statement is still the owner's.
+- **Undo:** a new DL entry.
