@@ -6,7 +6,7 @@ Every elevated step opens a new admin window (UAC: click Yes) and writes a trans
 Decisions already taken (DL-053): kill.ps1 is editable by unelevated `hasna` for now (hash is pinned instead; an admin-only copy is mandatory before G3); the ULTRON accounts cannot read or run the task; kill.ps1 disables the Broker/Engine tasks first.
 Nothing here starts a broker, the engine, or kill.ps1 itself. Stage 4 is NOT proven by these steps (05-ACL-1..5 are not built yet).
 
-**STATUS 2026-12-11 (read this first):** step 2 (apply) is DONE: `S4 KILL APPLY RESULT: PASS`, stamp **20261211-112625** (use this stamp for any rollback). Skip step 2. Your first step 3 run showed 9 PASS 0 FAIL but skipped the task/NOT RUN lines (a bug in the verify script, now fixed and tested with the real commands): **run step 3 again**, then step 4, step 5. Steps 0 and 1 are optional re-checks.
+**STATUS 2026-12-11 (read this first): steps 2, 3 and 4 are DONE. Only step 5 is left.** Step 2 (apply): `S4 KILL APPLY RESULT: PASS`, stamp **20261211-112625**. Step 4: the task `ULTRON\KillSwitch` EXISTS (created at 11:42, not run); its script reported a false FAIL because Task Scheduler added a second READ ACE for `hasna` (not for ultron-agent or ultron-broker, which are absent: that is the real requirement). The checker is fixed and, run read-only against the real task, says OK. **Do NOT run rollback** (it would also undo the scripts\ lock) and **do not run step 4 again** (if you do it only re-checks, it never recreates the task). **Next: run step 5** (the fixed verify script). Steps 0-4 below are kept for reference.
 
 **Note:** a first run of step 2 (stamp 20261211-112035) stopped safely at its backup-format check and changed nothing: the check misread icacls' UTF-16 file. That is fixed and tested with a real icacls save. The orphan backup `backups\stage4-20261211-112035-scripts.acl` is harmless; just run step 2 again (it makes a new stamp; use the NEW stamp for any rollback).
 
@@ -20,7 +20,7 @@ Expect: no output at all. (If files are listed, stop and tell Claude.)
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test23-s4kill-offline.ps1 | Select-Object -Last 2
 ```
-Expect: last line `test23: 161 OK, 0 FAIL`.
+Expect: last line `test23: 181 OK, 0 FAIL`.
 
 ## Step 2: apply the scripts\ lock (admin window)
 ```powershell
@@ -47,7 +47,7 @@ Expect: it prints the task XML, asks `Type YES (capitals) to create the task ULT
 Expect at the end: `CHECK:  task read-back matches: True (exact)`, `CHECK:  task SD exact ... True (exact)` and `S4 KILL TASK RESULT: PASS (created, not run)`.
 UNVERIFIED until now: the security-descriptor text Windows returns (a false FAIL is possible; it cannot be a false PASS). If the SD line says False, or the script stops after creating the task (error before the SD check), the task EXISTS with the default security: STOP and tell Claude; do not run the task. WARNING: step R restores the old scripts\ ACL as well as deleting the task (there is no task-only removal script), so it undoes step 2; Claude will tell you whether to use it.
 
-## Step 5: verify again with the task present (admin window)
+## Step 5: verify again with the task present (admin window) <- DO THIS NEXT
 Repeat step 3's command. Expect additionally `S4 RESULT v5-task PASS` and `S4 RESULT v5-task-sd PASS`, and `Summary: 11 passed, 0 failed, 6 info.`
 
 ## Step 6: report
