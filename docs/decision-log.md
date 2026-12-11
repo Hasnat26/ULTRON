@@ -238,3 +238,21 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Result:** G0 is recorded as PASSED, signed by the owner by delegation in chat (this entry), commit-pinned to the hashes in STATUS.md. Anything not in the record stays blocked: G1, G3 (needs S5.6, admin-only kill.ps1 copy, hard fail for unchained start), G4, any real chat UI.
 - **Hours log:** left as "to be entered by owner"; not a G0 requirement. Charter checkpoint (30 h) is the owner's to track.
 - **Undo:** a new DL entry; the owner can revoke at any time.
+
+## DL-068 (2026-12-11): production refuses an unchained broker start (hard fail; replaces the fallback of DL-062)
+- **Decision (owner "Go" in chat):** in production mode `broker_service.py` exits 2 with `ULTRON-BROKER STARTUP FAIL audit_chain: ...` (no broker_start record, no pipe, no READY) when `runtime\state` is missing, a file or a reparse point, or the chain cannot be created. Test mode keeps chain OFF with the warning (s5-state-verify negative control). Commits: red 7840c63, green 5a4a76a.
+- **Evidence (FACT, re-run by Claude):** pytest .venv 537 passed, 6 skipped; test26 282/0; new `broker_service.py` SHA-256 `A8299ACD944452EA5F987C3D18F232615F5FFE436B521143C6D659A4B1E8C532` (replaces the pinned hash).
+- **UNVERIFIED / owner re-runs needed:** `s5-state-verify.ps1` (expect `audit_chain:on`, 63/0/1/0 or 64/0/0/0), `s4-kill-e2e.ps1`, `s5-ipc-verify.ps1`; nothing was run with real accounts after this change. `s5-state-rollback.ps1` PASS text ("next start runs unchained") is now stale: after a rollback production refuses to start.
+- **Limit:** a deleted state file with chained audit lines is not detected by the broker (verifier reports CHAIN_RESET); only `runtime\state` is checked, not `runtime` itself.
+- **Undo:** a new DL entry.
+
+## DL-069 (2026-12-11): admin-only kill.ps1 copy scripts built (NOT RUN)
+- **Built (owner "Go"):** `scripts\kill-copy-apply.ps1`, `kill-copy-verify.ps1`, `kill-copy-rollback.ps1`, `docs\owner-guide-kill-copy.md`, test28 (red 71e7467, green 6c43b37). Default destination `C:\Program Files\ULTRON` (ProgramData rejected: any user can pre-create folders there); owner may veto with `-Dest`. Owner Administrators, SYSTEM/Administrators full, hasna read+execute, agent and broker none; pinned SHA-256 of `kill.ps1`.
+- **Evidence (FACT, re-run by Claude):** test28 129/0; apply `42DD5263...5D6BBE`, verify `D658CE8D...C13FFE`, rollback `0C47E179...BAADB`. Verifier: PASS with gaps.
+- **Not done / UNVERIFIED:** nothing was run by the owner. Task `ULTRON\KillSwitch` still runs the repo copy until `stage4-kill-task.ps1` is repointed (DL-053 (i) open). Gaps: rollback accepts any D: line of a saved ACL file; no reparse/stream/hard-link re-check; no live agent/broker probe. The scripts write outside D:\ULTRON, so the owner must OK that before running them.
+- **Undo:** a new DL entry.
+
+## DL-070 (2026-12-11): G1 taint plan v1 written (design only, owner decisions a-g pending)
+- **Doc:** `docs/architecture/g1-taint-plan-v1.md` (commit 1476614). Proposes epoch-wide broker taint in `runtime\state\taint.json`, broker-minted task ids (`task.open`), effective origin `document` when tainted, no `fs.create` while tainted, new level-1 `fs.read_bytes`, parsers in the engine, owner-run reset script. About 16 h against the P1 budget; hours log empty, so the fit is UNVERIFIED. The last two small verifier defects were fixed after its final check and not re-verified.
+- **Status:** PROPOSED. No code. Owner Go / Not go on decisions a-g is pending.
+- **Undo:** a new DL entry.
