@@ -301,6 +301,33 @@ $iEx = $tm.IndexOf('Test-TaskExists $TaskName'); $iCr = $tm.IndexOf("'/create'")
 Assert ($iEx -gt 0 -and $iCr -gt $iEx -and $iYes -gt $iEx -and $tm -match '(?s)Test-TaskExists \$TaskName\).{0,500}Invoke-KillTaskCheck') 'task main: existing task -> read-only check, decided BEFORE the YES prompt and the create'
 Assert ($tm.Contains('already existed') -and $tm -notmatch 'already exists; not overwritten') 'task main: an existing task ends in a read-only PASS/FAIL, not in "delete it with rollback"'
 
+# --- 7h. verifier gaps 2026-12-11 (G0 closing): callback ACE, inherit-only ACE, task OWNER, loud log failure ---------------------------
+# FACT (this machine, 2026-12-11): RawSecurityDescriptor parses a callback ACE (XA) as CommonAce with AceQualifier AccessAllowed,
+# so a check on AceQualifier alone would accept it; AceType is AccessAllowedCallback.
+$cb = "D:PAI(XA;OICI;FA;;;$H;(Member_of {SID(BA)}))(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
+Assert (-not (Test-KillAclSddl $cb $H).Ok) 'scripts\ checker rejects a CALLBACK ACE (XA) that looks like an allow'
+Assert (-not (Test-KillAclSddl "D:PAI(A;OICIIO;FA;;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)" $H).Ok) 'scripts\ checker rejects an INHERIT-ONLY ACE for hasna'
+Assert (-not (Test-KillAclSddl "D:PAI(OA;OICI;FA;00000000-0000-0000-0000-000000000001;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)" $H).Ok) 'scripts\ checker rejects an OBJECT ACE'
+Assert (-not (Test-KillTaskSddl "D:(XA;;FA;;;$H;(Member_of {SID(BA)}))(A;;FA;;;BA)(A;;FA;;;SY)" $H).Ok) 'task SD checker rejects a CALLBACK ACE for hasna'
+Assert (-not (Test-KillTaskSddl ($realSd + "(XA;;FR;;;BA;(Member_of {SID(BA)}))") $H).Ok) 'task SD checker rejects an extra callback ACE even for Administrators'
+Assert (-not (Test-KillTaskSddl "D:(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)(A;OICIIO;FA;;;BA)" $H).Ok) 'task SD checker rejects an extra inherit-only ACE'
+Assert (-not (Test-KillTaskSddl "D:(OA;;FA;00000000-0000-0000-0000-000000000001;;$H)(A;;FA;;;BA)(A;;FA;;;SY)" $H).Ok) 'task SD checker rejects an object ACE'
+foreach ($n in 'Test-KillAclSddl') { Assert ([string]::Equals($PA.verify.Fn[$n], $PA.apply.Fn[$n], [StringComparison]::Ordinal)) "$n still identical in apply and verify after the hardening" }
+. (Import-Fns $PA.task.Fn @('Test-KillTaskOwner') 'taskowner')
+Assert ($PA.verify.Fn.ContainsKey('Test-KillTaskOwner') -and $PA.task.Fn.ContainsKey('Test-KillTaskOwner') -and [string]::Equals($PA.verify.Fn['Test-KillTaskOwner'], $PA.task.Fn['Test-KillTaskOwner'], [StringComparison]::Ordinal)) 'Test-KillTaskOwner exists, identical in task and verify'
+if ($PA.task.Fn.ContainsKey('Test-KillTaskOwner')) {
+    Assert ((Test-KillTaskOwner "O:${H}D:(A;;FA;;;$H)" $H).Ok -and (Test-KillTaskOwner 'O:BAD:(A;;FA;;;SY)' $H).Ok -and (Test-KillTaskOwner 'O:SYD:(A;;FA;;;SY)' $H).Ok) 'task owner: hasna, Administrators, SYSTEM accepted'
+    Assert (-not (Test-KillTaskOwner "O:${A}D:(A;;FA;;;$H)" $H).Ok -and -not (Test-KillTaskOwner "O:${B}D:(A;;FA;;;$H)" $H).Ok) 'task owner: ultron-agent / ultron-broker rejected (an owner keeps implicit WRITE_DAC)'
+    Assert (-not (Test-KillTaskOwner 'O:WDD:(A;;FA;;;SY)' $H).Ok -and -not (Test-KillTaskOwner 'D:(A;;FA;;;SY)' $H).Ok -and -not (Test-KillTaskOwner '' $H).Ok -and -not (Test-KillTaskOwner 'garbage' $H).Ok) 'task owner: Everyone, missing owner, empty, garbage rejected'
+}
+Assert ($RW.task.Contains('GetSecurityDescriptor(5)') -and $RW.verify.Contains('GetSecurityDescriptor(5)') -and $RW.verify.Contains('v5-task-owner')) 'task and verify read the SD with OWNER (flag 5) and verify prints v5-task-owner'
+# kill.ps1: when the log cannot be written, a marker line is ALSO appended to the KILL flag (Write-Host is invisible without a console)
+Assert ($kraw -match "(?s)if \(\`$logFailed\) \{.{0,400}Write-KillFlag 'D:\\ULTRON\\runtime\\kill\\KILL' \('LOG WRITE FAILED ") 'kill.ps1: a log failure appends "LOG WRITE FAILED <time>" to the KILL flag (visible without a console)'
+$mk = "$Tmp\markerkill"; New-Item -ItemType Directory -Path $mk | Out-Null
+[void](Write-KillFlag "$mk\KILL" 'killed X'); [void](Write-KillFlag "$mk\KILL" 'LOG WRITE FAILED 2026-12-11T00:00:00Z')
+$mkl = @([IO.File]::ReadAllLines("$mk\KILL"))
+Assert ($mkl.Count -eq 2 -and $mkl[0] -ceq 'killed X' -and $mkl[1] -cmatch '^LOG WRITE FAILED ') 'marker append keeps the first line and adds the marker as the last line'
+
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
