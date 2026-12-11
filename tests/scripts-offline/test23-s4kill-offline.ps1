@@ -49,7 +49,7 @@ $inLoop = $true
 foreach ($s in $stops) { $par = $s.Parent; $f = $false; while ($par) { if ($par -is [Management.Automation.Language.ForEachStatementAst] -and $par.Condition.Extent.Text -eq '$targets') { $f = $true; break }; $par = $par.Parent }; if (-not $f) { $inLoop = $false } }
 Assert ($stops.Count -ge 1 -and $inLoop) "kill.ps1: Stop-Process only inside a foreach over selected targets ($($stops.Count) call)"
 Assert ($kraw -notmatch '(?i)Get-Process\s+(-Name|python)|Stop-Process\s+-Name|taskkill') 'kill.ps1: never selects by process name (account is the only selector)'
-Assert ($kraw -match 'IncludeUserName')
+Assert ($kraw -match 'IncludeUserName') 'kill.ps1: enumerates with -IncludeUserName'
 $iFlag = $kraw.IndexOf('# 1. flag first'); $iTask = $kraw.IndexOf('# 1b. disable the scheduled tasks'); $iProc = $kraw.IndexOf('# 2. stop the processes'); $iFw = $kraw.IndexOf('# 3. firewall')
 Assert ($iFlag -gt 0 -and $iTask -gt $iFlag -and $iProc -gt $iTask -and $iFw -gt $iProc) 'kill.ps1: order flag -> disable tasks -> stop processes -> firewall'
 Assert ($kraw.Contains('Microsoft.PowerShell.Management') -and $kraw.Contains('Microsoft.PowerShell.Utility') -and $kraw.Contains("'NetSecurity'")) 'kill.ps1: imports Management, Utility, NetSecurity by absolute path (autoload is off)'
@@ -60,7 +60,7 @@ Assert ($rawApply.Contains('/inheritance:r /grant:r "*${H}:(OI)(CI)F"') -and $ra
 Assert ($rawApply.Contains('GetOwner') -and $RW.verify.Contains('GetOwner')) 'apply and verify check the OWNER too (owner keeps implicit WRITE_DAC)'
 Assert ($rawApply.Contains("-notmatch '^scripts") -or $rawApply.Contains("match '^scripts")) 'apply: validates the icacls /save file format before changing anything'
 Assert ($rawRb.Contains('/restore $acl /c') -and $rawRb.Contains("^(scripts")) 'rollback: restores onto D:\ULTRON from a validated backup file'
-Assert ($rawApply -match 'Stamp \$stamp' -and $rawApply -notmatch "-Stamp '") 'apply: failure messages carry the stamp' 'kill.ps1: enumerates with -IncludeUserName'
+Assert ($rawApply -match 'Stamp \$stamp' -and $rawApply -notmatch "-Stamp '") 'apply: failure messages carry the stamp'
 # owner scripts: guard before YES before anything else
 foreach ($k in 'apply', 'task', 'verify', 'rb') {
     $r = $RW[$k]
@@ -184,7 +184,7 @@ $pin = [regex]::Match($RW.verify, "\`$ExpectedKillSha256 = '([0-9A-F]{64})'")
 $real = (Get-FileHash -LiteralPath $paths.kill -Algorithm SHA256).Hash
 Assert ($pin.Success -and $pin.Groups[1].Value -ceq $real) "verify pins the SHA-256 of kill.ps1 and it equals the file now ($real)"
 Assert ($RW.verify -match "(?s)ExpectedKillSha256.{0,400}v2-kill-sha256") 'verify compares the pinned kill.ps1 hash (PASS/FAIL, not only INFO)'
-Assert ($kraw.Contains('LOG WRITE FAILED') -and $kraw -match '(?s)LOG WRITE FAILED.{0,200}exit 1|exit 1.{0,5}') 'kill.ps1: a failed log write is printed loudly (LOG WRITE FAILED) and only sets the exit code'
+Assert ($kraw.Contains('LOG WRITE FAILED') -and $kraw -match '(?m)^if \(\$logFailed\) \{ Write-Host ''[^'']*'' -ForegroundColor Red \}$') 'kill.ps1: a failed log write is printed loudly (single Write-Host line, no exit/throw: only the exit code changes)'
 Assert ($RW.rb.Contains('ULTRON\KillSwitch') -and $RW.task.Contains("Stop-Script 'schtasks /create failed") ) 'task/rollback names the task'
 
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
