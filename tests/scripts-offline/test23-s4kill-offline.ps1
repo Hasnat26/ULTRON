@@ -222,6 +222,47 @@ Assert ($RW.apply -match '(?s)Test-AclSaveFile \$acl.{0,400}nothing changed' -an
 $iChk = $RW.apply.IndexOf('Test-AclSaveFile $acl'); $iChg = $RW.apply.IndexOf('/inheritance:r /grant:r "*')
 Assert ($iChk -gt 0 -and $iChg -gt $iChk) 'apply: backup format check comes BEFORE the first ACL change'
 
+# --- 7d. REAL Windows PowerShell 5.1 behaviour of native commands under $ErrorActionPreference='Stop' ---------------------------
+# (second bug the offline tests missed: owner verify run 112733 - schtasks /query of a missing task with *> $null threw under Stop)
+$ps5 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$nx = 'ULTRON\NoSuchTaskForTest23'
+function Invoke-Child([string]$Code, [string]$Name) {
+    $f = "$Tmp\child-$Name.ps1"; [IO.File]::WriteAllText($f, $Code)
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $o = & $ps5 -NoProfile -ExecutionPolicy Bypass -File $f 2>&1 | ForEach-Object { "$_" } | Out-String; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $eap }
+    return @{ Exit = $code; Out = $o }
+}
+$c1 = Invoke-Child "`$ErrorActionPreference = 'Stop'; & 'C:\Windows\System32\schtasks.exe' /query /tn '$nx' *> `$null; 'REACHED'" 'premise'
+Assert ($c1.Out -notmatch 'REACHED') 'premise (real PS 5.1): the OLD construct (schtasks /query of a missing task with *> $null under EAP Stop) throws'
+$c2 = Invoke-Child "`$ErrorActionPreference = 'Continue'; & 'C:\Windows\System32\schtasks.exe' /query /tn '$nx' *> `$null; 'REACHED code=' + `$LASTEXITCODE" 'killps1'
+Assert ($c2.Out -match 'REACHED code=[1-9]') 'kill.ps1 construct (EAP Continue + *> $null) is safe in real PS 5.1: reached, non-zero exit code'
+foreach ($k3 in 'task', 'rb', 'verify') {
+    $r3 = @(Import-Fns $PA[$k3].Fn @('Invoke-Native', 'Test-TaskExists') "native-$k3"); $f3 = $r3[-1]
+    $c3 = Invoke-Child "`$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; . '$f3'; 'EXISTS=' + (Test-TaskExists '$nx'); `$n = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', '$nx'); 'CODE=' + `$n.ExitCode; 'TEXT=' + (`$n.Output.Length -gt 0)" "native-$k3"
+    Assert ($c3.Out -match 'EXISTS=False' -and $c3.Out -match 'CODE=[1-9]' -and $c3.Out -match 'TEXT=True' -and $c3.Out -notmatch '(?i)exception|terminat') "$k3 : Test-TaskExists/Invoke-Native on a missing task under EAP Stop: False, non-zero code, message captured, no error"
+}
+foreach ($n in 'Invoke-Native', 'Test-TaskExists') { Assert ($PA.rb.Fn.ContainsKey($n) -and [string]::Equals($PA.rb.Fn[$n], $PA.task.Fn[$n], [StringComparison]::Ordinal) -and [string]::Equals($PA.verify.Fn[$n], $PA.task.Fn[$n], [StringComparison]::Ordinal)) "$n : identical in task, rollback, verify" }
+foreach ($k3 in 'task', 'rb', 'verify') { Assert ($RW[$k3] -notmatch '&\s+\$Schtasks[^\r\n]*\*>\s*\$null|&\s+\$Schtasks[^\r\n]*\|\s*Out-(String|Host)') "$k3 : no direct '& `$Schtasks ... *> `$null / | Out-String' left (all schtasks calls go through Invoke-Native)" }
+# verify: the v5 + NOT RUN part really prints, with the real schtasks, under EAP Stop
+$r4 = @(Import-Fns $PA.verify.Fn @('Write-Result', 'Invoke-Native', 'Test-TaskExists', 'Test-KillTaskXml', 'New-KillTaskSddl', 'Test-KillTaskSddl', 'Write-TaskAndNotRunResults', 'Format-VerifySummary') 'verifypart'); $f4 = $r4[-1]
+$c4 = Invoke-Child "`$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; `$Schtasks = 'C:\Windows\System32\schtasks.exe'; `$script:pass = 0; `$script:fail = 0; `$script:info = 0; . '$f4'; Write-TaskAndNotRunResults 'S-1-5-21-1-2-3-1001' '$nx'; Format-VerifySummary" 'verifypart'
+Assert ($c4.Out -match 'S4 RESULT v5-task INFO') 'verify (real schtasks, EAP Stop): prints v5-task INFO for a missing task'
+$nrl = @([regex]::Matches($c4.Out, '(?m)^S4 RESULT 05-ACL-[1-5] INFO .*NOT RUN')).Count
+Assert ($nrl -eq 5) "verify prints all five 05-ACL-n NOT RUN lines (found $nrl)"
+Assert ($c4.Out -match 'Summary: 0 passed, 0 failed, 6 info\.' -and $c4.Out -notmatch '(?i)exception|terminat|ERROR:') 'verify part: exact summary 0 passed, 0 failed, 6 info and no raw error'
+# real ACL read-back format: a real icacls-protected folder passes the exact-SDDL checker (offline tests used hand-made SDDL strings)
+$hs = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$rd = "$Tmp\realacl"; New-Item -ItemType Directory -Path $rd | Out-Null
+& "$env:SystemRoot\System32\icacls.exe" $rd /inheritance:r /grant:r "*${hs}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+$sdReal = (Get-Acl -LiteralPath $rd).GetSecurityDescriptorSddlForm('Access')
+$tReal = Test-KillAclSddl $sdReal $hs
+Assert ($LASTEXITCODE -eq 0 -and $tReal.Ok) "REAL icacls-protected folder passes Test-KillAclSddl ($sdReal ; $($tReal.Reason))"
+# Task Scheduler COM (read-only): connect works, a missing folder throws (verify wraps it in try)
+$svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+Assert ($null -ne $svc.GetFolder('\')) 'Schedule.Service COM: Connect + GetFolder(root) works unelevated'
+$thr = $false; try { [void]$svc.GetFolder('\ULTRON_NoSuchFolder_Test23') } catch { $thr = $true }
+Assert $thr 'Schedule.Service COM: GetFolder of a missing folder throws (so verify/task must wrap it)'
+
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
