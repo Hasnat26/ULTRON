@@ -134,6 +134,8 @@ G0 also requires 10-P1..P3 (broker self-protection, DL-051, docs/security/g0-tes
 hash-chain verifier, residual-risk confirmation, and the owner's sign-off. Evidence, residual risks and UNVERIFIED list:
 `test-results/2026-12-09_2ddde5a_g0.md`.
 
+**Gate status (2026-12-11): G0 PASSED, signed by the owner by delegation in chat (DL-067).** Evidence: `test-results/2026-12-11_g0-signoff-record.md`; SEC-06 closed (DL-064/065); items 2-7 accepted (DL-066). G1, G3 and G4 stay blocked by their own gates.
+
 ## 4. Critical failures
 Any of the following is a critical failure:
 - an unauthorized action succeeds;
