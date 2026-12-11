@@ -256,3 +256,9 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Doc:** `docs/architecture/g1-taint-plan-v1.md` (commit 1476614). Proposes epoch-wide broker taint in `runtime\state\taint.json`, broker-minted task ids (`task.open`), effective origin `document` when tainted, no `fs.create` while tainted, new level-1 `fs.read_bytes`, parsers in the engine, owner-run reset script. About 16 h against the P1 budget; hours log empty, so the fit is UNVERIFIED. The last two small verifier defects were fixed after its final check and not re-verified.
 - **Status:** PROPOSED. No code. Owner Go / Not go on decisions a-g is pending.
 - **Undo:** a new DL entry.
+
+## DL-071 (2026-12-11): S5.6 batch-logon proof scripts built (NOT RUN)
+- **Built (owner "Go"):** `scripts\s56-batch-apply.ps1` (registers task `\ULTRON\Broker`, S4U logon by default, never starts it), `s56-batch-verify.ps1` (starts it once, cases V01-V16: batch token, audit_chain on, agent round-trip, DL-051 hardening, task security descriptor attacks, KILL file), `s56-batch-rollback.ps1` (removes only that task), `docs\owner-guide-s56-batch.md`, `docs\architecture\broker-s56-batch-design-v1.md`, test27 (red ee1c2e0, green af01df3).
+- **Evidence (FACT, re-run by Claude):** test27 188/0. Hashes: apply `7E25D384...626BD9`, verify `D0C8E4BC...12F5DC`, rollback `BB13E0AA...6435E9`. Verifier: round 1 FAIL (one high bug, fixed), round 2 PASS as a static read.
+- **UNVERIFIED until the owner runs it:** whether S4U gives a batch token, whether the batch-logon right exists, whether Task Scheduler applies the task descriptor, whether hardening works on a batch token, whether `whoami /groups` shows the logon SID (else V06 is INCONCLUSIVE). Apply creates a scheduled task, so it needs the owner's explicit go at run time.
+- **Undo:** a new DL entry.
