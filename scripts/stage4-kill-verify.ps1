@@ -22,6 +22,8 @@ $LogDir     = Join-Path $Repo 'logs'
 $ScriptsDir = "$Repo\scripts"
 $KillDir    = "$Repo\runtime\kill"
 $Schtasks   = 'C:\Windows\System32\schtasks.exe'
+# Pinned SHA-256 of scripts\kill.ps1 (DL-053 i). Change kill.ps1 => this line must be changed in the same commit (test23 enforces it).
+$ExpectedKillSha256 = '5875116DF341E479DFB9AC5379CC74A6355CF847FB006A2C0F49345C4040D9B6'
 $script:pass = 0; $script:fail = 0; $script:info = 0
 
 function Write-Result([string]$Kind, [string]$Id, [string]$Text) {
@@ -73,6 +75,27 @@ function Test-KillTaskXml([string]$Xml, [string]$Sid) {
 }
 # ---- end of copy ----
 
+# ---- copies of New-KillTaskSddl / Test-KillTaskSddl from stage4-kill-task.ps1 (test23 checks they are identical) ----
+function New-KillTaskSddl([string]$HasnaSid) {
+    return "D:P(A;;FA;;;$HasnaSid)(A;;FA;;;BA)(A;;FA;;;SY)"
+}
+function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.DiscretionaryAcl) { return @{ Ok = $false; Reason = 'no DACL' } }
+    $want = @(); $got = @()
+    foreach ($a in (New-Object Security.AccessControl.RawSecurityDescriptor((New-KillTaskSddl $HasnaSid))).DiscretionaryAcl) { $want += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)" }
+    foreach ($a in $sd.DiscretionaryAcl) {
+        if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
+        $got += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)"
+    }
+    $extra = @($got | Where-Object { $want -notcontains $_ }); $lack = @($want | Where-Object { $got -notcontains $_ })
+    if ($extra.Count -gt 0) { return @{ Ok = $false; Reason = "unexpected ACE(s): $($extra -join ', ')" } }
+    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "missing ACE(s): $($lack -join ', ')" } }
+    if ($got.Count -ne $want.Count) { return @{ Ok = $false; Reason = 'duplicate ACE' } }
+    return @{ Ok = $true; Reason = 'exact' }
+}
+# ---- end of copies ----
+
 function Get-AceList([string]$Path) {
     $sd = New-Object Security.AccessControl.RawSecurityDescriptor((Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm('Access'))
     $o = @()
@@ -112,7 +135,10 @@ try {
     }
     if ($badKids.Count -eq 0) { Write-Result 'PASS' 'v2-children-acl' 'scripts\ and every child: only hasna, Administrators, SYSTEM in the DACL, and owned by one of them' } else { Write-Result 'FAIL' 'v2-children-acl' ($badKids -join '; ') }
     $kp = "$ScriptsDir\kill.ps1"
-    if (Test-Path -LiteralPath $kp) { Write-Result 'INFO' 'v2-kill-sha256' "$((Get-FileHash -LiteralPath $kp -Algorithm SHA256).Hash)" } else { Write-Result 'FAIL' 'v2-kill-sha256' 'kill.ps1 missing' }
+    if (Test-Path -LiteralPath $kp) {
+        $kh = (Get-FileHash -LiteralPath $kp -Algorithm SHA256).Hash
+        if ($kh -ceq $ExpectedKillSha256) { Write-Result 'PASS' 'v2-kill-sha256' "kill.ps1 equals the pinned hash $kh" } else { Write-Result 'FAIL' 'v2-kill-sha256' "kill.ps1 hash $kh differs from the pinned $ExpectedKillSha256 (was it edited? do not create the task)" }
+    } else { Write-Result 'FAIL' 'v2-kill-sha256' 'kill.ps1 missing' }
 
     $delBits = 0x10000 -bor 0x40
     foreach ($p in 'D:\ULTRON', 'D:\') {
@@ -138,6 +164,10 @@ try {
     if ($LASTEXITCODE -eq 0) {
         $q = (& $Schtasks /query /tn 'ULTRON\KillSwitch' /xml | Out-String)
         $c = Test-KillTaskXml $q $H
+        $tsd = ''
+        try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $tsd = [string]$svc.GetFolder('\ULTRON').GetTask('KillSwitch').GetSecurityDescriptor(4) } catch { $tsd = '' }
+        $sdc = Test-KillTaskSddl $tsd $H
+        if ($sdc.Ok) { Write-Result 'PASS' 'v5-task-sd' 'task SD: only hasna, Administrators, SYSTEM (ultron-agent and ultron-broker cannot read or run it)' } else { Write-Result 'FAIL' 'v5-task-sd' "task SD: $($sdc.Reason) [$tsd]" }
         if ($c.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the design exactly (no trigger, one action, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' $c.Reason }
     } else { Write-Result 'INFO' 'v5-task' 'task ULTRON\KillSwitch does not exist yet (created by stage4-kill-task.ps1)' }
 

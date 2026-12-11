@@ -8,6 +8,7 @@ Does ONLY this:
    2. builds the task XML (no trigger, run level highest, interactive token of hasna, 1 minute limit, absolute powershell path,
       arguments -NoProfile -NonInteractive -ExecutionPolicy Bypass -File D:\ULTRON\scripts\kill.ps1), checks it, shows it, asks YES
    3. schtasks /create /tn ULTRON\KillSwitch /xml <file>  (the XML file goes to logs\), then reads the task back and compares
+Then sets the task security descriptor (hasna, Administrators, SYSTEM only: the ULTRON accounts cannot read or run it, DL-053 ii) and reads it back.
 It does NOT run the task and never starts kill.ps1. No password is asked or stored (interactive token: it runs only while hasna is signed in).
 Rollback: stage4-kill-rollback.ps1 deletes the task.
 How to run (owner only), from an unelevated prompt:
@@ -57,6 +58,29 @@ function Test-KillTaskXml([string]$Xml, [string]$Sid) {
     return @{ Ok = $true; Reason = 'exact' }
 }
 
+function New-KillTaskSddl([string]$HasnaSid) {
+    return "D:P(A;;FA;;;$HasnaSid)(A;;FA;;;BA)(A;;FA;;;SY)"
+}
+function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.DiscretionaryAcl) { return @{ Ok = $false; Reason = 'no DACL' } }
+    $want = @(); $got = @()
+    foreach ($a in (New-Object Security.AccessControl.RawSecurityDescriptor((New-KillTaskSddl $HasnaSid))).DiscretionaryAcl) { $want += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)" }
+    foreach ($a in $sd.DiscretionaryAcl) {
+        if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
+        $got += "$($a.AceQualifier)|$($a.SecurityIdentifier.Value)|$([int]$a.AccessMask)|$([int]$a.AceFlags)"
+    }
+    $extra = @($got | Where-Object { $want -notcontains $_ }); $lack = @($want | Where-Object { $got -notcontains $_ })
+    if ($extra.Count -gt 0) { return @{ Ok = $false; Reason = "unexpected ACE(s): $($extra -join ', ')" } }
+    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "missing ACE(s): $($lack -join ', ')" } }
+    if ($got.Count -ne $want.Count) { return @{ Ok = $false; Reason = 'duplicate ACE' } }
+    return @{ Ok = $true; Reason = 'exact' }
+}
+function Get-KillTaskObject {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    return $svc.GetFolder('\ULTRON').GetTask('KillSwitch')
+}
+
 # ---- main -----------------------------------------------------------------------------------------------------------------
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -85,6 +109,14 @@ try {
     $back = (& $Schtasks /query /tn $TaskName /xml | Out-String)
     $c = Test-KillTaskXml $back $H
     Write-Check "task read-back matches: $($c.Ok) ($($c.Reason))"
+    Write-Action 'set the task security descriptor: hasna, Administrators, SYSTEM only (ultron-agent and ultron-broker get nothing)'
+    $tk = Get-KillTaskObject
+    $tk.SetSecurityDescriptor((New-KillTaskSddl $H), 0)
+    $sdBack = [string](Get-KillTaskObject).GetSecurityDescriptor(4)
+    $sc = Test-KillTaskSddl $sdBack $H
+    Write-Check "task SD read-back: $sdBack"
+    Write-Check "task SD exact (agent/broker denied by absence): $($sc.Ok) ($($sc.Reason))"
+    if ($c.Ok -and -not $sc.Ok) { $c = $sc }
     if ($c.Ok) { $summary = 'S4 KILL TASK RESULT: PASS (created, not run)'; $exit = 0 } else { $summary = "S4 KILL TASK RESULT: FAIL read-back ($($c.Reason)); review, delete with stage4-kill-rollback.ps1" }
 } catch {
     Write-Host "$_" -ForegroundColor Red

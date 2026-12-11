@@ -136,7 +136,9 @@ try {
 $sw.Stop()
 $text = Format-KillLog @{ Flag = $flag; Targets = @($seen.Values); Survivors = $survivors; Firewall = $fw; ElapsedMs = $sw.ElapsedMilliseconds; Errors = $errors }
 if ($debugNote) { $text += "$debugNote`n" }
-try { [IO.File]::WriteAllText(('D:\ULTRON\logs\kill-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'), $text) } catch { $errors += "log: $($_.Exception.Message)" }
+$logFailed = $false
+try { [IO.File]::WriteAllText(('D:\ULTRON\logs\kill-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'), $text) } catch { $logFailed = $true; $errors += "log: $($_.Exception.Message)" }
+if ($logFailed) { Write-Host '*** LOG WRITE FAILED: the kill itself was NOT affected; only the log file is missing (exit code 1) ***' -ForegroundColor Red }
 Write-Output $text
 if ($errors.Count -gt 0) { exit 1 }
 exit 0
