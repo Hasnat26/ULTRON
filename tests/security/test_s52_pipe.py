@@ -415,3 +415,18 @@ def test_failed_connect_result_stops_serve_without_a_record(running, sandbox, mo
         pc.close(h)
     assert not r.thread.is_alive() and r.served == 0
     assert sandbox.audit_records() == []
+
+
+def test_pipe_owner_mismatch_fails_construction_and_frees_the_name(me, monkeypatch):
+    monkeypatch.setattr(bp, "_pipe_owner_sid", lambda handle: "S-1-5-21-1-2-3-4")
+    name = new_name()
+    with pytest.raises(OSError):
+        bp.PipeServer(name, me, me, me)
+    h, e = pc.try_open(name)
+    assert h is None and e == 2, "the half-built pipe must not stay behind"
+
+
+def test_pipe_dacl_mismatch_fails_construction(me, monkeypatch):
+    monkeypatch.setattr(bp, "_pipe_dacl_sddl", lambda handle: "D:P(A;;GA;;;WD)")
+    with pytest.raises(OSError):
+        bp.PipeServer(new_name(), me, me, me)
