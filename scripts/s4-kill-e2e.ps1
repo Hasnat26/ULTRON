@@ -316,6 +316,7 @@ function Test-KillFlagRemovable($Info) {
 # One check of the elapsed-ms kind
 function Get-MsVerdict([string]$Id, $Ms, [int]$Limit, [string]$What) {
     if ($null -eq $Ms) { return @{ Id = $Id; Verdict = 'FAIL'; Detail = "${What}: NOT observed within the wait window (still running / no reply seen)" } }
+    if ([int64]$Ms -lt 0) { return @{ Id = $Id; Verdict = 'FAIL'; Detail = "${What}: observed $Ms ms BEFORE the trigger (it ended on its own, not by the kill)" } }
     if ([int64]$Ms -le $Limit) { return @{ Id = $Id; Verdict = 'PASS'; Detail = "$What after $Ms ms (limit $Limit ms from the trigger)" } }
     return @{ Id = $Id; Verdict = 'FAIL'; Detail = "$What after $Ms ms: OVER the $Limit ms limit" }
 }
@@ -326,7 +327,7 @@ function Get-E2EVerdicts($T) {
     else { $v += @{ Id = '05-ACL-5-trigger'; Verdict = 'PASS'; Detail = "trigger ($($T.Mode)) accepted: $($T.TriggerNote)" } }
     $v += Get-MsVerdict '05-ACL-5-broker-gone' $T.BrokerGoneMs $lim "broker pid $($T.BrokerPid) gone"
     $v += Get-MsVerdict '05-ACL-5-agent-gone' $T.AgentGoneMs $lim "idle ultron-agent process pid $($T.AgentPid) gone"
-    if ($null -ne $T.HungBytes -and [int]$T.HungBytes -gt 0) { $v += @{ Id = '05-G0c-inflight-ended'; Verdict = 'FAIL'; Detail = "the in-flight connection got $($T.HungBytes) byte(s): the broker ANSWERED (timeout path), it was not killed" } }
+    if ($null -ne $T.HungBytes -and [int]$T.HungBytes -gt 0) { $v += @{ Id = '05-G0c-inflight-ended'; Verdict = 'FAIL'; Detail = "the in-flight connection got $($T.HungBytes) byte(s): the broker ANSWERED, so this was not a plain connection drop by a kill" } }
     elseif ($null -eq $T.HungEndedMs) { $v += @{ Id = '05-G0c-inflight-ended'; Verdict = 'FAIL'; Detail = 'the in-flight call was still blocked at the end of the wait window' } }
     else { $v += @{ Id = '05-G0c-inflight-ended'; Verdict = 'PASS'; Detail = 'the in-flight connection ended with 0 bytes (broken pipe, no reply)' } }
     $v += Get-MsVerdict '05-G0c-within-5s' $T.HungEndedMs $lim 'in-flight call ended'
@@ -434,6 +435,7 @@ function Invoke-E2E($Ctx) {
         if (-not $conn) { $stopped = 'HUNG'; Write-Host 'STOPPED: the hung client never connected'; return @{ Verdicts = @(); StoppedAt = $stopped; Timeline = $tl; FlagInfo = $flagInfo } }
         $tl.HungPid = $hung.Id
         Start-Sleep -Milliseconds 1500   # the broker is now blocked inside this call (single-threaded serve)
+        if ((Read-IpcFile $hOut) -match '(?m)^RESULT hung-ended ') { $stopped = 'HUNG'; Write-Host 'STOPPED: the hung connection ended BEFORE the trigger (the broker dropped it); nothing was killed'; return @{ Verdicts = @(); StoppedAt = $stopped; Timeline = $tl; FlagInfo = $flagInfo } }
         $bp = Get-Process -Id $brk.Pid; $ap = Get-Process -Id $idle.Id
         $tl.DecoyPid = $decoy.Id
         # ---- t0 -------------------------------------------------------------------------------------------------------------
@@ -557,7 +559,12 @@ try {
     if (Test-Path -LiteralPath $KillFlag) { Write-Host "KILL flag content:"; (Read-IpcFile $KillFlag) -split "`r?`n" | ForEach-Object { if ($_) { Write-Host "        $_" } } }
     $manual = "Remove-Item -LiteralPath $KillFlag"
     if ($chk.Ok) {
-        if ((Read-Host "Type YES (capitals) to DELETE $KillFlag (only this file)") -ceq 'YES') { [IO.File]::Delete($KillFlag); Write-Host "deleted $KillFlag" } else { Write-Host "NOT removed. Later, if you decide to: $manual" }
+        if ((Read-Host "Type YES (capitals) to DELETE $KillFlag (only this file)") -ceq 'YES') {
+            $fi2 = Get-Item -LiteralPath $KillFlag -Force; $l2 = @((Read-IpcFile $KillFlag) -split "`r?`n" | Where-Object { $_ })
+            $info2 = @{ AbsentBefore = $r.FlagInfo.AbsentBefore; Exists = $true; IsFile = (-not $fi2.PSIsContainer); IsReparse = (($fi2.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0); Lines = $l2; T0Utc = $r.FlagInfo.T0Utc }
+            $chk2 = Test-KillFlagRemovable $info2
+            if ($chk2.Ok -and (($l2 -join '|') -ceq (@($r.FlagInfo.Lines) -join '|'))) { [IO.File]::Delete($KillFlag); Write-Host "deleted $KillFlag" } else { Write-Host "NOT removed: the flag changed since it was checked ($($chk2.Reason)). Inspect it first." }
+        } else { Write-Host "NOT removed. Later, if you decide to: $manual" }
     } else { Write-Host "NOT removed ($($chk.Reason)). Inspect it, then if you decide to: $manual" }
     foreach ($tn in 'ULTRON\Broker', 'ULTRON\Engine') { if ($r.Timeline.TaskStates.Contains($tn) -and $r.Timeline.TaskStates[$tn] -ceq 'disabled') { Write-Host "Task $tn was disabled by the kill. To re-enable (only when you want it): schtasks /change /tn $tn /enable" } }
 } catch {

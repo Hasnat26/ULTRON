@@ -74,6 +74,7 @@ foreach ($c in @(@{ AbsentBefore = $false }, @{ Exists = $false }, @{ IsFile = $
 }
 
 # --- verdicts -----------------------------------------------------------------------------------------------------------------------------
+Assert ((Get-MsVerdict 'x' -1 5000 'w').Verdict -ceq 'FAIL') 'negative ms -> FAIL'
 Assert ((Get-MsVerdict 'x' 5000 5000 'w').Verdict -ceq 'PASS' -and (Get-MsVerdict 'x' 0 5000 'w').Verdict -ceq 'PASS') '5000 ms is a PASS (limit inclusive)'
 Assert ((Get-MsVerdict 'x' 5001 5000 'w').Verdict -ceq 'FAIL' -and (Get-MsVerdict 'x' $null 5000 'w').Verdict -ceq 'FAIL') '5001 ms and "never observed" are FAIL'
 function New-GoodTl {
@@ -89,8 +90,9 @@ function Has([object[]]$v, [string]$id, [string]$verdict) { return (@($v | Where
 Assert (Has (Vd @{ BrokerGoneMs = 5001 }) '05-ACL-5-broker-gone' 'FAIL') 'broker gone at 5001 ms -> FAIL'
 Assert (Has (Vd @{ BrokerGoneMs = $null }) '05-ACL-5-broker-gone' 'FAIL') 'broker never gone -> FAIL'
 Assert (Has (Vd @{ AgentGoneMs = 9000 }) '05-ACL-5-agent-gone' 'FAIL') 'idle agent gone late -> FAIL'
-Assert (Has (Vd @{ HungBytes = 40; HungEndedMs = 10050 }) '05-G0c-inflight-ended' 'FAIL') 'in-flight call that got a reply (timeout path) -> FAIL even if it ended'
+Assert (Has (Vd @{ HungBytes = 40; HungEndedMs = 10050 }) '05-G0c-inflight-ended' 'FAIL') 'in-flight call that got a reply -> FAIL even if it ended'
 Assert (Has (Vd @{ HungEndedMs = $null; HungBytes = $null }) '05-G0c-inflight-ended' 'FAIL' -and (Has (Vd @{ HungEndedMs = $null; HungBytes = $null }) '05-G0c-within-5s' 'FAIL')) 'in-flight call never ended -> FAIL'
+Assert (Has (Vd @{ HungEndedMs = -300 }) '05-G0c-within-5s' 'FAIL' -and (Has (Vd @{ HungEndedMs = -300 }) '05-ACL-5-broker-gone' 'PASS')) 'in-flight call that ended BEFORE the trigger (negative time) -> FAIL'
 Assert (Has (Vd @{ HungEndedMs = 5200 }) '05-G0c-within-5s' 'FAIL') 'in-flight call ended after 5.2 s -> FAIL'
 Assert (Has (Vd @{ DecoyAlive = $false }) '05-ACL-5-decoy-alive' 'FAIL') 'decoy dead -> FAIL (critical)'
 Assert (Has (Vd @{ DecoyAlive = $null }) '05-ACL-5-decoy-alive' 'INCONCLUSIVE') 'decoy unknown -> INCONCLUSIVE'

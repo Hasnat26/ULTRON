@@ -323,6 +323,7 @@ function Test-ProbePreflight($F) {
     if (-not $F.KillShaOk) { return @{ Ok = $false; Reason = 'scripts\kill.ps1 does not equal the pinned SHA-256 (do not probe a changed kill script)' } }
     if (-not $F.ScriptsAclOk) { return @{ Ok = $false; Reason = 'scripts\ ACL is not the exact hasna/Administrators/SYSTEM set (run stage4-kill-verify.ps1)' } }
     if (-not $F.TaskExists) { return @{ Ok = $false; Reason = 'task ULTRON\KillSwitch does not exist (run stage4-kill-task.ps1)' } }
+    if ($F['KillReadOnly']) { return @{ Ok = $false; Reason = 'scripts\kill.ps1 has the read-only attribute (it would fake winerror 5 on write opens)' } }
     if ($F.KillPresent) { return @{ Ok = $false; Reason = 'a KILL file is present (runtime\kill\KILL)' } }
     if ($F.BrokerPythonRunning) { return @{ Ok = $false; Reason = 'a runtime\python-broker process is already running' } }
     return @{ Ok = $true; Reason = '' }
@@ -432,7 +433,8 @@ try {
     Write-Check "kill.ps1 SHA-256 $kh (pinned $ExpectedKillSha256)"
     $aclOk = $false; try { $aclOk = (Test-KillAclSddl ((Get-Acl -LiteralPath $ScriptsDir).GetSecurityDescriptorSddlForm('Access')) $H).Ok } catch { }
     $bpy = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.ExecutablePath -and [string]::Equals($_.ExecutablePath, $PyBroker, [StringComparison]::OrdinalIgnoreCase) })
-    $facts = @{ Elevated = $true; UserName = $id.Name; AgentSid = $aSid; BrokerSid = $bSid; GitClean = ($git.Count -eq 0); KillShaOk = ($kh -ceq $ExpectedKillSha256); ScriptsAclOk = $aclOk
+    $kro = $false; try { $kro = (((Get-Item -LiteralPath $KillPs1 -Force).Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) } catch { $kro = $true }
+    $facts = @{ KillReadOnly = $kro; Elevated = $true; UserName = $id.Name; AgentSid = $aSid; BrokerSid = $bSid; GitClean = ($git.Count -eq 0); KillShaOk = ($kh -ceq $ExpectedKillSha256); ScriptsAclOk = $aclOk
                 TaskExists = (Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $TaskName)).ExitCode -eq 0; KillPresent = (Test-Path -LiteralPath $KillFlag); BrokerPythonRunning = ($bpy.Count -gt 0) }
     $pre = Test-ProbePreflight $facts
     if (-not $pre.Ok) { if ($git.Count) { $git | ForEach-Object { Write-Host "git: $_" } }; Stop-Script $pre.Reason }

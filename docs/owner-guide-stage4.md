@@ -66,7 +66,7 @@ Expect: no output.
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test25-s4e2e-offline.ps1 | Select-Object -Last 1
 ```
-Expect: `test25: 101 OK, 0 FAIL` (test23 `196 OK`, test24 `120 OK`).
+Expect: `test25: 103 OK, 0 FAIL` (test23 `196 OK`, test24 `121 OK`).
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-verify.ps1'
 ```
@@ -76,7 +76,7 @@ Type `YES`. Expect `S4 RESULT v2-kill-sha256 PASS` (kill.ps1 hash `417673B4...AD
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\s4-acl-probe-verify.ps1'
 ```
-It checks the preflight, prints what it will do, you type `YES`, then the two passwords. It creates the flag `runtime\kill\KILL` (harmless, no broker is running) and removes it again at the end. The probes only OPEN things with the right under test and close them (nothing is written); the task probes call `schtasks.exe` as each account (/run is last).
+It checks the preflight, prints what it will do, you type `YES`, then the two passwords. It creates the flag `runtime\kill\KILL` (harmless, no broker is running) and removes it again at the end. The probes only OPEN things with the right under test and close them (nothing is written); the task probes call `schtasks.exe` as each account (/run is last). **Disclosure:** if a task permission were wrong, those real calls could disable or delete `ULTRON\KillSwitch` or even RUN the real kill (stop all ULTRON-account processes, disable tasks Broker/Engine); the script reports that as a FAIL, but it removes its own flag at the end, so check `logs\kill-*.log` timestamps and `schtasks /query /tn ULTRON\KillSwitch` if any FAIL appears. The preflight also refuses a read-only kill.ps1 (it would fake a denial).
 Expect at the end: `S4 ACL PROBE VERDICT: PASS`, `S4 RESULT inv-state-unchanged PASS`, and `Summary: 79 passed, 0 failed, 0 info, 0 inconclusive.` (39 lines per account + 1). Transcript: `logs\s4acl-<stamp>.transcript.log`.
 If a line is FAIL: that account HAS the right: write-capable tools stay disabled (CLAUDE.md); tell Claude. If `inv-state-unchanged` FAIL: something changed: the transcript lists the key; do not touch anything, tell Claude (a task XML copy was saved to `logs\s4acl-<stamp>-task.xml`; if the task is ever gone, `stage4-kill-task.ps1` recreates it).
 

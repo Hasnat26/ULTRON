@@ -142,10 +142,10 @@ Assert ($s.Line -ceq 'Summary: 2 passed, 1 failed, 1 info, 0 inconclusive.' -and
 $s = Get-ProbeSummary $vs 'agent'
 Assert ($s.Line -ceq 'Summary: 2 passed, 0 failed, 1 info, 0 inconclusive; run INCOMPLETE (stopped at agent).' -and -not $s.Pass) 'summary: a stopped run prints INCOMPLETE and cannot pass'
 Assert (-not (Get-ProbeSummary @() $null).Pass) 'summary: no verdicts at all cannot pass'
-$f = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = $SA; BrokerSid = $SB; GitClean = $true; KillPresent = $false; BrokerPythonRunning = $false; KillShaOk = $true; ScriptsAclOk = $true; TaskExists = $true }
+$f = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = $SA; BrokerSid = $SB; GitClean = $true; KillPresent = $false; KillReadOnly = $false; BrokerPythonRunning = $false; KillShaOk = $true; ScriptsAclOk = $true; TaskExists = $true }
 Assert ((Test-ProbePreflight $f).Ok) 'preflight accepts the good facts'
 foreach ($k in 'Elevated', 'GitClean', 'KillShaOk', 'ScriptsAclOk', 'TaskExists') { $f2 = @{} + $f; $f2[$k] = $false; Assert (-not (Test-ProbePreflight $f2).Ok) "preflight refuses when $k is false" }
-foreach ($k in 'KillPresent', 'BrokerPythonRunning') { $f2 = @{} + $f; $f2[$k] = $true; Assert (-not (Test-ProbePreflight $f2).Ok) "preflight refuses when $k is true" }
+foreach ($k in 'KillPresent', 'KillReadOnly', 'BrokerPythonRunning') { $f2 = @{} + $f; $f2[$k] = $true; Assert (-not (Test-ProbePreflight $f2).Ok) "preflight refuses when $k is true" }
 $f2 = @{} + $f; $f2.UserName = 'PC\other'; Assert (-not (Test-ProbePreflight $f2).Ok) 'preflight refuses another user'
 $f2 = @{} + $f; $f2.AgentSid = ''; Assert (-not (Test-ProbePreflight $f2).Ok) 'preflight refuses a missing account'
 
