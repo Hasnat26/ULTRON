@@ -144,7 +144,7 @@ function Get-AceList([string]$Path) {
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Start-Transcript -Path (Join-Path $LogDir "stage4-kill-verify-$stamp.transcript.log") | Out-Null
-$exit = 1
+$exit = 1; $reached = $false
 try {
     Write-Host "ULTRON Stage 4 verify, part A (stamp $stamp)"
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -196,12 +196,13 @@ try {
     Write-Result 'INFO' 'v4-kill-dacl' ((Get-Acl -LiteralPath $KillDir).GetSecurityDescriptorSddlForm('Access'))
 
     Write-TaskAndNotRunResults $H
-    if ($script:fail -eq 0) { $exit = 0 }
+    $reached = $true
+    if ($reached -and $script:fail -eq 0) { $exit = 0 }
 } catch {
     Write-Host "$_" -ForegroundColor Red
 } finally {
     Write-Host ''
-    Write-Host "S4 KILL VERIFY PART A: $(if ($script:fail -eq 0) { 'no failures' } else { 'FAILURES' }). THIS IS NOT THE STAGE 4 PASS: 05-ACL-1..5 NOT RUN."
+    Write-Host "S4 KILL VERIFY PART A: $(if (-not $reached) { 'INCOMPLETE: the run stopped early (see the error above), this is NOT a pass' } elseif ($script:fail -eq 0) { 'no failures' } else { 'FAILURES' }). THIS IS NOT THE STAGE 4 PASS: 05-ACL-1..5 NOT RUN."
     Write-Host "$(Format-VerifySummary) (Part A only: 05-ACL-1..5 NOT RUN)"
     Stop-Transcript | Out-Null
 }
