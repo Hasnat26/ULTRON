@@ -33,7 +33,7 @@ SCHEMA_INVALID = "E_SCHEMA_INVALID"
 ARGS_OVERSIZE = "E_ARGS_OVERSIZE"
 INTERNAL = "E_INTERNAL_ERROR"
 AUDIT_UNAVAILABLE = "E_AUDIT_UNAVAILABLE"
-CALLER_UNKNOWN = "E_CALLER_UNKNOWN"    # contract (DL-049); the caller check itself is S5.2/S5.3, not used here yet
+CALLER_UNKNOWN = "E_CALLER_UNKNOWN"    # contract (DL-049); raised by the transport as CallerUnknown (S5.2)
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,11 @@ class FrameError(Exception):
 
 class FrameTooLarge(ValueError):
     pass
+
+
+class CallerUnknown(Exception):
+    """Raised by a transport's read_exact when the peer is not the expected caller (S5.2, architect decision 2026-12-11).
+    Not a TransportIncomplete: the frame loop writes one `caller` audit record, sends nothing and reads no body."""
 
 
 class TransportIncomplete(Exception):
@@ -264,6 +269,8 @@ def _handle(transport: Any, broker: Any, timeouts: Timeouts) -> dict:
         header = transport.read_exact(HEADER_BYTES, timeouts.header)
         if not isinstance(header, (bytes, bytearray)) or len(header) != HEADER_BYTES:
             raise TransportClosed(len(header) if isinstance(header, (bytes, bytearray)) else 0)
+    except CallerUnknown:
+        return _reject(transport, broker, timeouts, "caller", "caller_unknown", CALLER_UNKNOWN, False, received=HEADER_BYTES)
     except Exception as exc:
         error, received = _incomplete(exc)
         return _reject(transport, broker, timeouts, "header", error, SCHEMA_INVALID, False, received=received)
@@ -276,6 +283,8 @@ def _handle(transport: Any, broker: Any, timeouts: Timeouts) -> dict:
         body = transport.read_exact(n, timeouts.body)
         if not isinstance(body, (bytes, bytearray)) or len(body) != n:
             raise TransportClosed(len(body) if isinstance(body, (bytes, bytearray)) else 0)
+    except CallerUnknown:
+        return _reject(transport, broker, timeouts, "caller", "caller_unknown", CALLER_UNKNOWN, False, received=HEADER_BYTES)
     except Exception as exc:
         error, received = _incomplete(exc)
         return _reject(transport, broker, timeouts, "body", error, SCHEMA_INVALID, False, length=n, received=received)
