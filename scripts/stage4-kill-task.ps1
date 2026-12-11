@@ -73,6 +73,8 @@ function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
         if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
         $sid = $a.SecurityIdentifier.Value
         if ("$($a.AceQualifier)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE is not an allow: $($a.AceQualifier) $sid" } }
+        if ("$($a.AceType)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE type is $($a.AceType) (callback/object ACEs are refused): $sid" } }
+        if ([int]$a.AceFlags -ne 0) { return @{ Ok = $false; Reason = "ACE has flags $([int]$a.AceFlags) (inherit-only/inherit flags are refused): $sid" } }
         if ($allowed -notcontains $sid) { return @{ Ok = $false; Reason = "unexpected principal: $sid (mask $([int]$a.AccessMask))" } }
         if ([int]$a.AccessMask -eq 2032127 -and [int]$a.AceFlags -eq 0) { $haveFull += $sid }
     }
@@ -80,15 +82,23 @@ function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
     if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "no full-control ACE for: $($lack -join ', ')" } }
     return @{ Ok = $true; Reason = 'only hasna, Administrators, SYSTEM' }
 }
+function Test-KillTaskOwner([string]$Sddl, [string]$HasnaSid) {
+    # the OWNER of an object keeps implicit WRITE_DAC: the task must be owned by hasna, Administrators or SYSTEM, never by an ULTRON account
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.Owner) { return @{ Ok = $false; Reason = 'no owner in the descriptor (was it read with OWNER information?)' } }
+    $o = $sd.Owner.Value
+    if (@($HasnaSid, 'S-1-5-32-544', 'S-1-5-18') -contains $o) { return @{ Ok = $true; Reason = "owner $o" } }
+    return @{ Ok = $false; Reason = "task owner is $o (must be hasna, Administrators or SYSTEM)" }
+}
 function Invoke-KillTaskCheck([string]$H, [string]$TaskName) {
     # READ-ONLY: queries the task XML and its security descriptor; changes nothing
     $qx = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $TaskName, '/xml')
     if ($qx.ExitCode -ne 0) { return @{ Ok = $false; Reason = "cannot read the task: $($qx.Output)"; SdText = '' } }
     $c = Test-KillTaskXml $qx.Output $H
     $parts = $TaskName.Split('\'); $sdText = ''
-    try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $sdText = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(4) } catch { $sdText = '' }
-    $sc = Test-KillTaskSddl $sdText $H
-    return @{ Ok = ($c.Ok -and $sc.Ok); Reason = "xml: $($c.Reason); sd: $($sc.Reason)"; SdText = $sdText }
+    try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $sdText = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(5) } catch { $sdText = '' }
+    $sc = Test-KillTaskSddl $sdText $H; $oc = Test-KillTaskOwner $sdText $H
+    return @{ Ok = ($c.Ok -and $sc.Ok -and $oc.Ok); Reason = "xml: $($c.Reason); sd: $($sc.Reason); owner: $($oc.Reason)"; SdText = $sdText }
 }
 
 function Get-KillTaskObject {

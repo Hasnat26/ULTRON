@@ -23,7 +23,7 @@ $ScriptsDir = "$Repo\scripts"
 $KillDir    = "$Repo\runtime\kill"
 $Schtasks   = 'C:\Windows\System32\schtasks.exe'
 # Pinned SHA-256 of scripts\kill.ps1 (DL-053 i). Change kill.ps1 => this line must be changed in the same commit (test23 enforces it).
-$ExpectedKillSha256 = '5875116DF341E479DFB9AC5379CC74A6355CF847FB006A2C0F49345C4040D9B6'
+$ExpectedKillSha256 = '417673B48D0972C4F63E3D22CF039A8BECF2ACE22F7E553CD0A4DE1ADDA8A181'
 $script:pass = 0; $script:fail = 0; $script:info = 0
 
 function Write-Result([string]$Kind, [string]$Id, [string]$Text) {
@@ -48,6 +48,7 @@ function Test-KillAclSddl([string]$Sddl, [string]$HasnaSid, [string]$BrokerSid =
     foreach ($ace in $sd.DiscretionaryAcl) {
         if (-not ($ace -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
         if ("$($ace.AceQualifier)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE is not an allow: $($ace.AceQualifier) $($ace.SecurityIdentifier.Value)" } }
+        if ("$($ace.AceType)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE type is $($ace.AceType) (callback/object ACEs are refused)" } }
         $got += "$($ace.SecurityIdentifier.Value)|$([int]$ace.AccessMask)|$([int]$ace.AceFlags)"
     }
     $extra = @($got | Where-Object { $want -notcontains $_ }); $lack = @($want | Where-Object { $got -notcontains $_ })
@@ -91,12 +92,22 @@ function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
         if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
         $sid = $a.SecurityIdentifier.Value
         if ("$($a.AceQualifier)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE is not an allow: $($a.AceQualifier) $sid" } }
+        if ("$($a.AceType)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE type is $($a.AceType) (callback/object ACEs are refused): $sid" } }
+        if ([int]$a.AceFlags -ne 0) { return @{ Ok = $false; Reason = "ACE has flags $([int]$a.AceFlags) (inherit-only/inherit flags are refused): $sid" } }
         if ($allowed -notcontains $sid) { return @{ Ok = $false; Reason = "unexpected principal: $sid (mask $([int]$a.AccessMask))" } }
         if ([int]$a.AccessMask -eq 2032127 -and [int]$a.AceFlags -eq 0) { $haveFull += $sid }
     }
     $lack = @($allowed | Where-Object { $haveFull -notcontains $_ })
     if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "no full-control ACE for: $($lack -join ', ')" } }
     return @{ Ok = $true; Reason = 'only hasna, Administrators, SYSTEM' }
+}
+function Test-KillTaskOwner([string]$Sddl, [string]$HasnaSid) {
+    # the OWNER of an object keeps implicit WRITE_DAC: the task must be owned by hasna, Administrators or SYSTEM, never by an ULTRON account
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.Owner) { return @{ Ok = $false; Reason = 'no owner in the descriptor (was it read with OWNER information?)' } }
+    $o = $sd.Owner.Value
+    if (@($HasnaSid, 'S-1-5-32-544', 'S-1-5-18') -contains $o) { return @{ Ok = $true; Reason = "owner $o" } }
+    return @{ Ok = $false; Reason = "task owner is $o (must be hasna, Administrators or SYSTEM)" }
 }
 function Invoke-Native([string]$Exe, [string[]]$ArgList) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -120,9 +131,10 @@ function Write-TaskAndNotRunResults([string]$H, [string]$TaskName = 'ULTRON\Kill
         $qx = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $TaskName, '/xml')
         $c = Test-KillTaskXml $qx.Output $H
         $tsd = ''
-        try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $tsd = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(4) } catch { $tsd = '' }
-        $sdc = Test-KillTaskSddl $tsd $H
+        try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $tsd = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(5) } catch { $tsd = '' }
+        $sdc = Test-KillTaskSddl $tsd $H; $ownc = Test-KillTaskOwner $tsd $H
         if ($sdc.Ok) { Write-Result 'PASS' 'v5-task-sd' 'task SD: only hasna, Administrators, SYSTEM (ultron-agent and ultron-broker cannot read or run it)' } else { Write-Result 'FAIL' 'v5-task-sd' "task SD: $($sdc.Reason) [$tsd]" }
+        if ($ownc.Ok) { Write-Result 'PASS' 'v5-task-owner' "task $($ownc.Reason) (an ULTRON account would keep implicit WRITE_DAC)" } else { Write-Result 'FAIL' 'v5-task-owner' "$($ownc.Reason) [$tsd]" }
         if ($c.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the design exactly (no trigger, one action, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' $c.Reason }
     } else { Write-Result 'INFO' 'v5-task' "task $TaskName does not exist yet (created by stage4-kill-task.ps1)" }
     foreach ($c2 in '05-ACL-1', '05-ACL-2', '05-ACL-3', '05-ACL-4', '05-ACL-5') { Write-Result 'INFO' "$c2" 'NOT RUN: owner-run part with -Credential launches / real broker is not built yet' }

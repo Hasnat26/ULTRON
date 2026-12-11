@@ -10,6 +10,7 @@ Order (every step runs even if an earlier one failed; exit code 1 if any step fa
   2. stop every process owned by <MACHINE>\ultron-agent or <MACHINE>\ultron-broker (the account is the ONLY selector), re-checked in rounds up to 4 s
   3. firewall: enable 'ULTRON kill: block broker outbound' if it exists; require ULTRON-S3-broker-block-out enabled and Block
   5. write D:\ULTRON\logs\kill-<stamp>.log (a log failure never undoes an action)
+A failed log write also appends a 'LOG WRITE FAILED <time>' line to the KILL flag (Write-Host is invisible without a console).
 Never deletes anything, never touches hasna's or SYSTEM's processes, never changes an ACL.
 #>
 $PSModuleAutoLoadingPreference = 'None'
@@ -139,6 +140,7 @@ if ($debugNote) { $text += "$debugNote`n" }
 $logFailed = $false
 try { [IO.File]::WriteAllText(('D:\ULTRON\logs\kill-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'), $text) } catch { $logFailed = $true; $errors += "log: $($_.Exception.Message)" }
 if ($logFailed) { Write-Host '*** LOG WRITE FAILED: the kill itself was NOT affected; only the log file is missing (exit code 1) ***' -ForegroundColor Red }
+if ($logFailed) { [void](Write-KillFlag 'D:\ULTRON\runtime\kill\KILL' ('LOG WRITE FAILED ' + [DateTime]::UtcNow.ToString('o'))) }   # visible without a console: read KILL before removing it
 Write-Output $text
 if ($errors.Count -gt 0) { exit 1 }
 exit 0
