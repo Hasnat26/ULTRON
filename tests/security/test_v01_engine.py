@@ -85,7 +85,7 @@ def test_stub_list_read_create_roundtrip(env):
 
 
 def test_every_turn_has_a_user_origin_kill_preflight_and_state_returns_to_idle(env):
-    eng = Engine(env.client, StubModel(), str(env.ws))
+    eng = Engine(env.client, StubModel(), str(env.ws), speak_seconds=0)
     eng.turn("hello")
     pre = [x for x in audit(env) if x.get("origin") == "user"]
     assert len(pre) == 1 and pre[0]["tool"] == "fs.list"
@@ -235,7 +235,7 @@ def test_content_containing_the_delimiter_is_withheld(env):
 # ---- kill and unavailable broker --------------------------------------------------------------------------------------------
 def test_kill_flag_means_no_model_call_and_killed_state_then_recovery(env):
     m = Scripted([{"type": "text", "text": "hi"}] * 3)
-    eng = Engine(env.client, m, str(env.ws))
+    eng = Engine(env.client, m, str(env.ws), speak_seconds=0)
     env.sb.kill.write_text("x")
     r = eng.turn("hello")
     assert m.calls == 0 and r["killed"] is True
