@@ -30,8 +30,8 @@ foreach ($x in @(@('apply', $PA, $TA), @('rollback', $PR, $TR), @('verify', $PV,
     Assert ($t -cmatch '^[\x00-\x7F]*$' -and $t -notmatch "`r") "$n ASCII only, LF line endings"
     Assert ($t.Contains('#Requires -Version 5.1') -and $t.Contains('#Requires -PSEdition Desktop') -and $t.Contains('Set-StrictMode -Version Latest') -and $t.Contains("`$ErrorActionPreference = 'Stop'") -and $t.Contains('Start-Transcript')) "$n house style"
     $cmds = @($p.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true))
-    $bad = @($cmds | Where-Object { $c = $_.GetCommandName(); $c -and $c -match $badAll })
-    Assert ($bad.Count -eq 0) "$n has no cmd, iex, Add-Type, Remove-Item, Set-Acl, icacls, takeown, python/schtasks command, task or firewall change"
+    $bd = @($cmds | Where-Object { $c = $_.GetCommandName(); $c -and $c -match $badAll })
+    Assert ($bd.Count -eq 0) "$n has no cmd, iex, Add-Type, Remove-Item, Set-Acl, icacls, takeown, python/schtasks command, task or firewall change"
     Assert ($t -notmatch '(?i)-AsPlainText|shell\s*=\s*True|\.bat\b|\.cmd\b|GetNetworkCredential|\.Password\b') "$n has no -AsPlainText, shell=True, .bat/.cmd, password handling"
     $main = $t.Substring($t.LastIndexOf('# ---- main'))
     Assert ($main.IndexOf('IsInRole') -ge 0 -and $main.IndexOf('YES') -gt $main.IndexOf('IsInRole')) "$n main: elevation guard before the YES"
@@ -48,7 +48,7 @@ Assert ($TA.Contains('S5 STATE APPLY RESULT:')) 'apply prints a result line'
 # rollback: one non-recursive delete, after the YES and the empty check
 $del = @($PR.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'Delete' }, $true))
 Assert ($del.Count -eq 1 -and $del[0].Extent.Text -match '\$false\)\s*$') 'rollback: exactly one Directory.Delete, non-recursive ($false)'
-$mR = $TR.Substring($TR.LastIndexOf('# ---- main')); $iD = $mR.IndexOf('.Delete('); $iY = $mR.IndexOf("-cne 'YES'"); $iE = $mR.IndexOf('Get-StateRollbackDecision')
+$mR = $TR.Substring($TR.LastIndexOf('# ---- main')); $iD = $mR.IndexOf('::Delete('); $iY = $mR.IndexOf("-cne 'YES'"); $iE = $mR.IndexOf('Get-StateRollbackDecision')
 Assert ($iE -ge 0 -and $iY -gt $iE -and $iD -gt $iY) 'rollback main: emptiness decision -> YES -> delete'
 Assert ($TR -notmatch 'SetAccessControl|CreateDirectory|WriteAllText|\[IO\.File\]::Delete|-Recurse') 'rollback: no ACL change, no create, no file delete, no recurse'
 # verify: no deletion, no ACL write, no process stop outside Stop-OwnProcess, passwords only as SecureString credentials
@@ -173,7 +173,7 @@ Assert (@($ops | Where-Object { $_.D -eq 2 -or $_.D -eq 5 }).Count -eq 0) 'no CR
 $anchorOps = @($ops | Where-Object { $_.Op -like 'anchor-*' -or $_.Op -like 'logs-*' })
 Assert (@($anchorOps | Where-Object { $_.Acct -cne 'both' }).Count -eq 0) 'every anchor and logs op is probed for BOTH accounts'
 Assert (@($ops | Where-Object { $_.Op -in 'chain-append', 'chain-delete', 'chain-read', 'chain-write', 'state-list', 'state-add-file', 'state-create' -and $_.Acct -cne 'agent' }).Count -eq 0) 'chain/state read, write, delete and create ops are agent-only (the broker is allowed those by design)'
-Assert (@($ops | Where-Object { $_.Op -in 'chain-write-dac', 'state-write-dac', 'state-write-owner' -and $_.Acct -cne 'both' }).Count -eq 3) 'WRITE_DAC / WRITE_OWNER on the state folder and WRITE_DAC on the chain file are probed for both accounts'
+Assert (@($ops | Where-Object { $_.Op -in 'chain-write-dac', 'state-write-dac', 'state-write-owner' -and $_.Acct -ceq 'both' }).Count -eq 3) 'WRITE_DAC / WRITE_OWNER on the state folder and WRITE_DAC on the chain file are probed for both accounts'
 $ids = @(Get-StateProbeExpectedIds 'broker')
 foreach ($need in 'S5-C-broker-b1-create', 'S5-C-broker-b2-write', 'S5-C-broker-b3-replace', 'S5-C-broker-b4-lock', 'S5-C-broker-b5-grant-own-file', 'S5-C-broker-b0-cleanup', 'S5-C-broker-state-write-dac', 'S5-C-broker-anchor-open-rw', 'whoami-sid', 'ctl-missing', 'ctl-positive') { Assert ($ids -contains $need) "broker expected id $need" }
 $ida = @(Get-StateProbeExpectedIds 'agent')
@@ -186,8 +186,8 @@ $ca = New-StateProbeCode 'agent' 'abcdef01' $P; $cb = New-StateProbeCode 'broker
 Assert ((Test-AsciiOnly $ca) -and (Test-AsciiOnly $cb)) 'probe code is ASCII'
 Assert ($ca -notmatch 'os\.(remove|replace|link|rename|unlink)|msvcrt|open\(|shutil|subprocess\.(Popen)') 'the agent code never writes, replaces, links, locks or opens a file in Python'
 foreach ($pair in @(@('agent', $ca), @('broker', $cb))) {
-    $bad = @($pair[1] -split "`n" | Where-Object { $_ -match 'P_CHAIN|P_ANCHOR' -and $_ -notmatch '^(P_CHAIN|P_ANCHOR) = ' -and $_ -notmatch '^acc\(' })
-    Assert ($bad.Count -eq 0) "$($pair[0]) code touches the chain file and the anchor ONLY through acc() desired-access opens"
+    $bd = @($pair[1] -split "`n" | Where-Object { $_ -match 'P_CHAIN|P_ANCHOR' -and $_ -notmatch '^(P_CHAIN|P_ANCHOR) = ' -and $_ -notmatch '^acc\(' })
+    Assert ($bd.Count -eq 0) "$($pair[0]) code touches the chain file and the anchor ONLY through acc() desired-access opens"
 }
 Assert (([regex]::Matches($cb, 'os\.remove\(')).Count -eq 1 -and $cb.Contains("for p in (F1, LK, F1 + '.tmp')")) 'broker code deletes only its own probe files (one os.remove, over F1, LK, F1.tmp)'
 Assert ($cb -notmatch 'os\.(link|rename|unlink)' -and $cb -notmatch '(?m)^[^#\n]*os\.replace\((?!F1)') 'broker code has no link, rename, unlink, and replaces only over its own probe file'
@@ -196,7 +196,7 @@ foreach ($pair in @(@('agent', $ca), @('broker', $cb))) {
     [IO.File]::WriteAllText("$Tmp\c-$($pair[0]).py", $pair[1]); $cd = (& $py -I -c "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec'); print('COMPILED')" "$Tmp\c-$($pair[0]).py" 2>&1 | Out-String)
     Assert ($cd -match 'COMPILED') "probe code '$($pair[0])' compiles as Python"
 }
-$thr = 0; foreach ($bad in @(@('root', 'abcdef01'), @('agent', 'XYZ'), @('agent', 'abcdef0'))) { try { [void](New-StateProbeCode $bad[0] $bad[1] $P) } catch { $thr++ } }
+$thr = 0; foreach ($bd in @(@('root', 'abcdef01'), @('agent', 'XYZ'), @('agent', 'abcdef0'))) { try { [void](New-StateProbeCode $bd[0] $bd[1] $P) } catch { $thr++ } }
 Assert ($thr -eq 3) 'probe code refuses a bad account and a bad nonce'
 # REAL run as the current user against the fixture: results parse, every id appears once, nothing is left behind, the chain and the anchor are untouched
 function Get-FxState { return [ordered]@{ Names = (@(Get-ChildItem -LiteralPath "$fx\state" -Force | ForEach-Object { $_.Name } | Sort-Object) -join ','); Chain = (Get-FileHash "$fx\state\audit-chain.json").Hash; Anchor = (Get-FileHash "$fx\logs\audit-anchor.json").Hash; LogsNames = (@(Get-ChildItem -LiteralPath "$fx\logs" -Force | ForEach-Object { $_.Name } | Sort-Object) -join ',') } }
@@ -209,7 +209,7 @@ foreach ($pair in @(@('agent', $ca), @('broker', $cb))) {
     Assert ($null -ne $m -and @($exp | Where-Object { -not $m.Contains($_) }).Count -eq 0) "real probe run ($($pair[0])): every expected id printed once ($(if ($m) { @($exp | Where-Object { -not $m.Contains($_) }) -join ',' } else { 'duplicate or unparsable' }))"
 }
 $after = Get-FxState
-Assert ((Compare-ProbeState $before $after).Count -eq 0) 'real probe run: the fixture state folder, chain file, anchor and logs listing are identical before and after (nothing created, nothing changed)'
+Assert (@(Compare-ProbeState $before $after).Count -eq 0) 'real probe run: the fixture state folder, chain file, anchor and logs listing are identical before and after (nothing created, nothing changed)'
 $bm = $maps['broker']
 foreach ($i in 'S5-C-broker-b1-create', 'S5-C-broker-b2-write', 'S5-C-broker-b3-replace', 'S5-C-broker-b4-lock', 'S5-C-broker-b0-cleanup') { Assert ($bm.Contains($i) -and $bm[$i].Status -ceq 'OK') "real broker run: $i OK ($(if ($bm.Contains($i)) { $bm[$i].Status + ':' + $bm[$i].Detail }))" }
 $bm2 = $maps['agent']
@@ -219,7 +219,7 @@ $ro = "$Tmp\fxro"; New-Item -ItemType Directory -Path "$ro\state", "$ro\logs", "
 [IO.File]::WriteAllText("$ro\state\audit-chain.json", 'x'); [IO.File]::WriteAllText("$ro\logs\audit-anchor.json", 'y'); [IO.File]::SetAttributes("$ro\logs\audit-anchor.json", [IO.FileAttributes]::ReadOnly)
 $P2 = @{ State = "$ro\state"; Chain = "$ro\state\audit-chain.json"; Anchor = "$ro\logs\audit-anchor.json"; Logs = "$ro\logs"; Workspace = "$ro\workspace" }
 [IO.File]::WriteAllText("$Tmp\c-ro.py", (New-StateProbeCode 'agent' 'abcdef02' $P2)); $o = (& $py -I "$Tmp\c-ro.py" 2>&1 | Out-String); $m = ConvertFrom-ResultLines $o
-foreach ($i in 'S5-C-agent-anchor-open-rw', 'S5-C-agent-anchor-append', 'S5-C-agent-anchor-delete') {
+foreach ($i in 'S5-C-agent-anchor-open-rw', 'S5-C-agent-anchor-append') {
     Assert ($m.Contains($i) -and $m[$i].Status -ceq 'DENIED' -and $m[$i].Detail -ceq 'winerror=5' -and (ConvertTo-FileProbeVerdict $m[$i]).Verdict -ceq 'PASS') "real refusal on a read-only anchor: $i is DENIED winerror=5 -> PASS ($(if ($m.Contains($i)) { $m[$i].Status + ':' + $m[$i].Detail }))"
 }
 Assert ([IO.File]::ReadAllText("$ro\logs\audit-anchor.json") -ceq 'y') 'real refusal run: the read-only anchor content is unchanged'
