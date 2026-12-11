@@ -161,6 +161,7 @@ Assert ((Test-KillTaskXml $x $H).Ok) 'task XML builder output passes its own che
 Assert ($x -notmatch '<Triggers>' -and $x -match 'HighestAvailable' -and $x -match 'InteractiveToken' -and $x -match "<UserId>$H</UserId>") 'task XML: no trigger, HighestAvailable, InteractiveToken, UserId = SID'
 Assert ($x.Contains('C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe') -and $x.Contains('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File D:\ULTRON\scripts\kill.ps1') -and $x -match 'PT1M') 'task XML: absolute powershell, exact arguments, 1 minute limit'
 Assert (-not (Test-KillTaskXml ($x -replace '</Actions>', '<Exec><Command>x</Command></Exec></Actions>') $H).Ok) 'task XML checker rejects a second action'
+Assert ((Test-KillTaskXml ($x -replace '<Settings>', '<Triggers /><Settings>') $H).Ok) 'task XML checker accepts an EMPTY <Triggers /> (what Task Scheduler writes back)'
 Assert (-not (Test-KillTaskXml ($x -replace '<Settings>', '<Triggers><TimeTrigger><StartBoundary>2026-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers><Settings>') $H).Ok) 'task XML checker rejects a trigger'
 Assert (-not (Test-KillTaskXml ($x -replace 'kill\.ps1', 'other.ps1') $H).Ok) 'task XML checker rejects a different script'
 Assert (-not (Test-KillTaskXml ($x -replace 'HighestAvailable', 'LeastPrivilege') $H).Ok) 'task XML checker rejects a non-elevated run level'
@@ -262,6 +263,17 @@ $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
 Assert ($null -ne $svc.GetFolder('\')) 'Schedule.Service COM: Connect + GetFolder(root) works unelevated'
 $thr = $false; try { [void]$svc.GetFolder('\ULTRON_NoSuchFolder_Test23') } catch { $thr = $true }
 Assert $thr 'Schedule.Service COM: GetFolder of a missing folder throws (so verify/task must wrap it)'
+
+# Task Scheduler's OWN parser accepts our XML (in memory only, nothing registered): ITaskService.NewTask(0).XmlText
+$def = $svc.NewTask(0); $xmlOk = $true; $why = ''
+try { $def.XmlText = (New-KillTaskXml $hs) } catch { $xmlOk = $false; $why = $_.Exception.Message }
+Assert $xmlOk "Task Scheduler COM parses the generated task XML in memory (no task registered) $why"
+if ($xmlOk) {
+    $norm = [string]$def.XmlText
+    $tn2 = Test-KillTaskXml $norm $hs
+    Assert $tn2.Ok "the XML as Task Scheduler normalises it still passes Test-KillTaskXml ($($tn2.Reason))"
+    Assert ($def.Principal.RunLevel -eq 1 -and $def.Triggers.Count -eq 0 -and $def.Actions.Count -eq 1) 'COM view of the definition: RunLevel highest(1), 0 triggers, 1 action'
+}
 
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
