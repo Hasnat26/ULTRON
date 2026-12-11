@@ -1,0 +1,196 @@
+# Offline tests for scripts\s56-batch-apply.ps1, s56-batch-verify.ps1 and s56-batch-rollback.ps1 (S5.6: the real broker under a batch-logon scheduled task).
+# Design: architect spec in docs\architecture\broker-s56-batch-design-v1.md (from the S5.6 design hand-back, 2026-12-11) and docs\architecture\broker-s5-design-v1.md slice S5.6.
+# No elevation, no ULTRON account, no password, no scheduled task, no broker, nothing outside D:\ULTRON. Static (AST/text) checks and pure functions only.
+# This is NOT owner evidence: the batch logon, the S4U behaviour, the task SD Windows really applies and every V01-V16 case can only be proven by the owner run.
+# Run unelevated:  powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test27-s56-batch-offline.ps1
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Repo = 'D:\ULTRON'
+$script:ok = 0; $script:bad = 0
+function Assert([bool]$Cond, [string]$Name) { if ($Cond) { $script:ok++; Write-Output "OK    $Name" } else { $script:bad++; Write-Output "FAIL  $Name" } }
+function Finish { Write-Output ''; Write-Output "test27: $($script:ok) OK, $($script:bad) FAIL"; if ($script:bad -gt 0) { exit 1 }; exit 0 }
+$SA = "$Repo\scripts\s56-batch-apply.ps1"; $SV = "$Repo\scripts\s56-batch-verify.ps1"; $SR = "$Repo\scripts\s56-batch-rollback.ps1"
+foreach ($p in $SA, $SV, $SR) { if (-not (Test-Path -LiteralPath $p)) { Assert $false "exists: $p" } }
+if ($script:bad -gt 0) { Finish }
+function Get-Parsed([string]$Path) {
+    $tok = $null; $err = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tok, [ref]$err)
+    $fn = @{}; foreach ($d in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $fn[$d.Name] = $d.Extent.Text }
+    return @{ Errors = $err.Count; Fn = $fn; Ast = $ast }
+}
+$PA = Get-Parsed $SA; $PV = Get-Parsed $SV; $PR = Get-Parsed $SR
+$TA = [IO.File]::ReadAllText($SA); $TV = [IO.File]::ReadAllText($SV); $TR = [IO.File]::ReadAllText($SR)
+function Get-Cmds($P, [string]$Name) { return @($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -eq $Name }) }
+
+# --- 1. static checks on all three scripts ---------------------------------------------------------------------------------------------
+$badAll = '^(cmd|cmd\.exe|Invoke-Expression|iex|Add-Type|ConvertFrom-SecureString|Invoke-Command|Remove-Item|Set-Acl|icacls|takeown|python|python\.exe|schtasks|schtasks\.exe|Stop-Process|Register-ScheduledTask|Set-ScheduledTask|Enable-ScheduledTask|Disable-ScheduledTask|Remove-NetFirewallRule|Set-NetFirewallRule|Set-ItemProperty|New-ItemProperty|secedit|ntrights)$'
+foreach ($x in @(@('apply', $PA, $TA), @('verify', $PV, $TV), @('rollback', $PR, $TR))) {
+    $n = $x[0]; $p = $x[1]; $t = $x[2]
+    Assert ($p.Errors -eq 0) "$n parse: $($p.Errors) errors"
+    Assert ($t -cmatch '^[\x00-\x7F]*$' -and $t -notmatch "`r") "$n ASCII only, LF line endings"
+    Assert ($t.Contains('#Requires -Version 5.1') -and $t.Contains('#Requires -PSEdition Desktop') -and $t.Contains('Set-StrictMode -Version Latest') -and $t.Contains("`$ErrorActionPreference = 'Stop'") -and $t.Contains('Start-Transcript')) "$n house style"
+    $bd = @($p.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $c = $_.GetCommandName(); $c -and $c -match $badAll })
+    Assert ($bd.Count -eq 0) "$n has no cmd, iex, Add-Type, Remove-Item, Set-Acl, icacls, takeown, python/schtasks command, Stop-Process, secedit or direct task cmdlet that registers/changes"
+    Assert ($t -notmatch '(?i)-AsPlainText|GetNetworkCredential|shell\s*=\s*True|\.bat\b|\.cmd\b') "$n has no -AsPlainText, GetNetworkCredential, shell=True, .bat/.cmd"
+    $main = $t.Substring($t.LastIndexOf('# ---- main'))
+    Assert ($main.IndexOf('IsInRole') -ge 0 -and $main.IndexOf('YES') -gt $main.IndexOf('IsInRole')) "$n main: elevation guard before the YES"
+    Assert ($t.Contains('\hasna$')) "$n checks the user is hasna"
+    Assert ($t -notmatch 'Remove-Item|\[IO\.Directory\]::Delete|-Recurse|SetOwner|SetAccessControl') "$n deletes no folder, sets no ACL or owner through .NET"
+}
+# who may call which task cmdlet / COM method
+Assert ((Get-Cmds $PA 'Unregister-ScheduledTask').Count -eq 0 -and (Get-Cmds $PV 'Unregister-ScheduledTask').Count -eq 0 -and (Get-Cmds $PR 'Unregister-ScheduledTask').Count -eq 1) 'Unregister-ScheduledTask: rollback only, exactly once'
+Assert ((Get-Cmds $PA 'Stop-ScheduledTask').Count -eq 0 -and (Get-Cmds $PV 'Stop-ScheduledTask').Count -eq 0 -and (Get-Cmds $PR 'Stop-ScheduledTask').Count -le 1) 'Stop-ScheduledTask: rollback only, at most once'
+Assert ((Get-Cmds $PA 'Start-ScheduledTask').Count -eq 0 -and (Get-Cmds $PR 'Start-ScheduledTask').Count -eq 0 -and (Get-Cmds $PV 'Start-ScheduledTask').Count -eq 1) 'Start-ScheduledTask: verify only, exactly once'
+$rt = { param($P) @($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'RegisterTask' }, $true)) }
+Assert ((& $rt $PA).Count -eq 1 -and (& $rt $PV).Count -eq 0 -and (& $rt $PR).Count -eq 0) 'RegisterTask: apply only, exactly once'
+$sdset = { param($P) @($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'SetSecurityDescriptor' }, $true)) }
+Assert ((& $sdset $PA).Count -le 1 -and (& $sdset $PV).Count -eq 0 -and (& $sdset $PR).Count -eq 0) 'SetSecurityDescriptor: apply only, at most once (the stage4 repair pattern)'
+# password handling: only apply, once, freed in a finally, never printed
+Assert ($TA.Contains('SecureStringToBSTR') -and ([regex]::Matches($TA, 'SecureStringToBSTR')).Count -eq 1 -and $TA.Contains('ZeroFreeBSTR') -and $TV -notmatch 'SecureStringToBSTR|PtrToStringBSTR' -and $TR -notmatch 'SecureStringToBSTR|PtrToStringBSTR') 'plaintext password: BSTR conversion appears once, in apply only, with ZeroFreeBSTR'
+Assert (([regex]::Matches($TA, '\.Password\b')).Count -eq 1 -and $TV -notmatch '\.Password\b' -and $TR -notmatch '\.Password\b') 'the SecureString .Password is read once, in apply only'
+$tr = @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.TryStatementAst] }, $true) | Where-Object { $_.Extent.Text.Contains('SecureStringToBSTR') -and $null -ne $_.Finally -and $_.Finally.Extent.Text.Contains('ZeroFreeBSTR') })
+Assert ($tr.Count -ge 1) 'apply: SecureStringToBSTR sits in a try whose finally calls ZeroFreeBSTR'
+$pwVar = [regex]::Match($TA, '\$(\w+)\s*=\s*\[Runtime\.InteropServices\.Marshal\]::PtrToStringBSTR').Groups[1].Value
+Assert ($pwVar -ne '' -and @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] -and $args[0].VariablePath.UserPath -ceq $pwVar }, $true)).Count -le 4) "apply: the plaintext variable '$pwVar' has at most 4 references (assign, RegisterTask argument, null, clear)"
+$pwWrite = @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -in 'Write-Host', 'Write-Output', 'Write-Check', 'Write-Action', 'Out-File', 'Add-Content', 'Set-Content' -and $pwVar -and $_.Extent.Text.Contains('$' + $pwVar) })
+Assert ($pwWrite.Count -eq 0) 'apply: the plaintext password variable is never passed to a write/print/log command'
+Assert ($TV.Contains('Get-Credential') -and $TV.Contains('$credAgent = $null; $credBroker = $null')) 'verify takes credentials only through Get-Credential and drops them in finally'
+Assert ($TA.Contains('ValidateSet(''S4U'', ''Password'')') -and $TA -match '\$LogonType\s*=\s*''S4U''') 'apply: -LogonType ValidateSet S4U|Password, default S4U'
+Assert ($TV -cmatch 'ReadyTimeout' -and $TV -cmatch 'KillWaitSec') 'verify has -ReadyTimeout and -KillWaitSec'
+# main ordering
+$mA = $TA.Substring($TA.LastIndexOf('# ---- main')); $iG = $mA.IndexOf('IsInRole'); $iP = $mA.IndexOf('Test-S56ApplyPreflight'); $iY = $mA.IndexOf("-cne 'YES'"); $iC = $mA.IndexOf('Get-Credential'); $iR = $mA.IndexOf('RegisterTask('); $iB = $mA.IndexOf('Test-BrokerTaskXml', $iR)
+Assert ($iG -ge 0 -and $iP -gt $iG -and $iY -gt $iP -and $iC -gt $iY -and $iR -gt $iC -and $iB -gt $iR) 'apply main: guard -> preflight -> YES -> Get-Credential (Password mode) -> RegisterTask -> XML read-back check'
+Assert ($TA.Contains('S56 APPLY RESULT:') -and $TA.Contains('created, not run')) 'apply prints a result line and never starts the task'
+$mV = $TV.Substring($TV.LastIndexOf('# ---- main')); $iG = $mV.IndexOf('IsInRole'); $iP = $mV.IndexOf('Test-S56VerifyPreflight'); $iY = $mV.IndexOf("-cne 'YES'"); $iC = $mV.IndexOf('Get-Credential'); $iS = $mV.IndexOf('Start-ScheduledTask')
+Assert ($iG -ge 0 -and $iP -gt $iG -and $iY -gt $iP -and $iC -gt $iY -and $iS -gt $iC) 'verify main: guard -> preflight -> YES -> Get-Credential -> Start-ScheduledTask'
+Assert ($TV.Contains('S56 RESULT ') -and $TV.Contains('S56 BATCH PASSED') -and $TV.Contains('Summary:')) 'verify prints S56 RESULT lines, a Summary and the PASSED line'
+Assert ($TV.Contains('s5-ipc-owner-kill.ps1') -and $TV.Contains('-PidFile')) 'verify points the owner at the unelevated companion kill with -PidFile'
+Assert ($TV -notmatch 'SetSecurityDescriptor|RegisterTask|\[IO\.File\]::WriteAllText\(\$.*audit') 'verify changes no task and writes no audit file'
+$mR = $TR.Substring($TR.LastIndexOf('# ---- main')); $iG = $mR.IndexOf('IsInRole'); $iD = $mR.IndexOf('Get-S56RollbackDecision'); $iY = $mR.IndexOf("-cne 'YES'"); $iU = $mR.IndexOf('Unregister-ScheduledTask')
+Assert ($iG -ge 0 -and $iD -gt $iG -and $iY -gt $iD -and $iU -gt $iY) 'rollback main: guard -> decision -> YES -> Unregister-ScheduledTask'
+Assert ($TR.Contains('S56 ROLLBACK RESULT:') -and $TR -match 'batch' -and $TR -match 'audit') 'rollback prints a result line and the INFO about the batch right and the permanent audit records'
+Assert ($TR -notmatch "ULTRON['\\]*\s*-Confirm.*-TaskPath '\\\\'" -and $TR.Contains("-TaskPath '\ULTRON\'") -and $TR.Contains("-TaskName 'Broker'")) 'rollback names exactly \ULTRON\Broker (never the folder, never KillSwitch)'
+Assert ($TR -notmatch 'KillSwitch') 'rollback never mentions KillSwitch'
+
+# --- 2. copies identical to the originals ------------------------------------------------------------------------------------------------
+$K = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"; $IV = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $OK = Get-Parsed "$Repo\scripts\s5-ipc-owner-kill.ps1"
+function Same($P, $Src, [string]$n) { return ($P.Fn.ContainsKey($n) -and $Src.Fn.ContainsKey($n) -and [string]::Equals($P.Fn[$n], $Src.Fn[$n], [StringComparison]::Ordinal)) }
+foreach ($n in 'Write-Action', 'Write-Check', 'Stop-Script', 'Invoke-Native', 'Test-TaskExists') { foreach ($pp in @(@('apply', $PA), @('verify', $PV), @('rollback', $PR))) { Assert (Same $pp[1] $K $n) "$n in $($pp[0]) identical to stage4-kill-task.ps1" } }
+foreach ($n in 'New-KillTaskSddl', 'Test-KillTaskSddl', 'Test-KillTaskOwner') { foreach ($pp in @(@('apply', $PA), @('verify', $PV))) { Assert (Same $pp[1] $K $n) "$n in $($pp[0]) identical to stage4-kill-task.ps1" } }
+foreach ($n in 'Get-PyPrelude', 'Get-SpikePrelude', 'Get-HardenPrelude', 'Get-IpcPipeClient', 'Get-IpcCommonPy', 'Get-IpcBodyH', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-LaunchCommandLine', 'Test-LaunchLength', 'Invoke-S4StartProcess', 'Get-BrokerBootstrap', 'Test-TsSince', 'Read-IpcFile', 'Get-FileSha256Hex', 'Test-IpcProcAlive', 'Test-PipePresent', 'Get-AuditRecords', 'Get-Prop', 'ConvertFrom-ResultLines') { Assert (Same $PV $IV $n) "$n in verify identical to s5-ipc-verify.ps1" }
+Assert (Same $PA $IV 'Get-BrokerBootstrap') 'Get-BrokerBootstrap in apply identical to s5-ipc-verify.ps1'
+foreach ($n in 'Test-BrokerImage', 'Read-PidFileLine') { Assert (Same $PR $OK $n) "$n in rollback identical to s5-ipc-owner-kill.ps1" }
+$a1 = $IV.Fn['Get-IpcBodyA1']; $i0 = $a1.IndexOf('def mk_proc'); $i1 = $a1.IndexOf('def k_stop'); $blk = $a1.Substring($i0, $i1 - $i0)
+Assert ($i0 -ge 0 -and $i1 -gt $i0 -and $PV.Fn.ContainsKey('Get-S56BodyA') -and $PV.Fn['Get-S56BodyA'].Contains($blk)) 'Get-S56BodyA carries the mk_proc/mk_thread/mk_token blocks byte-identical to Get-IpcBodyA1'
+
+# --- 3. load the pure functions ---------------------------------------------------------------------------------------------------------
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'; $Tmp = "$Repo\.pytest_tmp\s56-$stamp"; New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
+$t = "function Write-Action([string]`$Text) { Write-Host `"ACTION: `$Text`" }`nfunction Write-Check([string]`$Text) { Write-Host `"CHECK:  `$Text`" }`n"
+foreach ($n in $PV.Fn.Keys) { if ($n -notin 'Write-Action', 'Write-Check', 'Stop-Script') { $t += $PV.Fn[$n] + "`n" } }
+foreach ($n in 'New-BrokerTaskXml', 'Test-BrokerTaskXml', 'Test-S56ApplyPreflight') { $t += $PA.Fn[$n] + "`n" }
+foreach ($n in 'Get-S56RollbackDecision') { $t += $PR.Fn[$n] + "`n" }
+foreach ($n in 'Read-PidFileLine', 'Test-BrokerImage') { $t += $PR.Fn[$n] + "`n" }
+[IO.File]::WriteAllText("$Tmp\fns.ps1", $t); . "$Tmp\fns.ps1"
+$hs = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$SAg = 'S-1-5-21-111-222-333-1002'; $SBr = 'S-1-5-21-111-222-333-1003'; $acct = 'PC\ultron-broker'
+
+# --- 4. task XML ------------------------------------------------------------------------------------------------------------------------
+foreach ($lt in 'S4U', 'Password') {
+    $x = New-BrokerTaskXml $acct $lt
+    Assert ((Test-BrokerTaskXml $x $SBr $acct $lt).Ok) "task XML ($lt): the built XML passes its own check"
+    Assert ($x -match "<LogonType>$lt</LogonType>" -and $x -match '<RunLevel>LeastPrivilege</RunLevel>' -and $x -match '<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>' -and $x -match '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>') "task XML ($lt): logon type, LeastPrivilege, no time limit, IgnoreNew"
+    Assert ($x.Contains('D:\ULTRON\runtime\python-broker\python.exe') -and $x.Contains('<WorkingDirectory>D:\ULTRON\runtime\python-broker</WorkingDirectory>')) "task XML ($lt): the broker python and its working directory"
+    Assert ($x.Contains('-I -c "' + (Get-BrokerBootstrap 'production' $null $null) + '"')) "task XML ($lt): arguments are -I -c plus exactly the production bootstrap"
+    Assert ((Test-BrokerTaskXml $x $SBr $acct $lt).Ok -and (Test-BrokerTaskXml ($x -replace [regex]::Escape($acct), $SBr) $SBr $acct $lt).Ok) "task XML ($lt): the SID form of UserId is accepted too (Task Scheduler normalisation)"
+}
+$g = New-BrokerTaskXml $acct 'S4U'
+function MutX([string]$Name, [string]$Xml, [string]$Lt = 'S4U') { $r = Test-BrokerTaskXml $Xml $SBr $acct $Lt; Assert (-not $r.Ok) "task XML checker REFUSES: $Name ($($r.Reason))" }
+MutX 'a time trigger' ($g -replace '<Actions', '<Triggers><TimeTrigger><StartBoundary>2026-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers><Actions')
+MutX 'a logon trigger' ($g -replace '<Actions', '<Triggers><LogonTrigger/></Triggers><Actions')
+MutX 'a second Exec' ($g -replace '</Actions>', '<Exec><Command>C:\Windows\System32\cmd.exe</Command></Exec></Actions>')
+MutX 'InteractiveToken' ($g -replace '<LogonType>S4U</LogonType>', '<LogonType>InteractiveToken</LogonType>')
+MutX 'logon type differs from the expected one' $g 'Password'
+MutX 'HighestAvailable' ($g -replace 'LeastPrivilege', 'HighestAvailable')
+MutX 'wrong command' ($g -replace 'runtime\\python-broker\\python.exe', 'runtime\python-agent\python.exe')
+MutX 'python run from the venv' ($g -replace 'runtime\\python-broker\\python.exe', '.venv\Scripts\python.exe')
+MutX 'extra argument' ($g -replace '-I -c', '-I -X dev -c')
+MutX 'no -I' ($g -replace '-I -c', '-c')
+MutX 'a different bootstrap' ($g -replace 'sys.exit\(s.main\(\[\]\)\)', 'sys.exit(s.main([\"--test-root\"]))')
+MutX 'missing WorkingDirectory' ($g -replace '<WorkingDirectory>[^<]*</WorkingDirectory>', '')
+MutX 'wrong WorkingDirectory' ($g -replace 'runtime\\python-broker</WorkingDirectory>', 'runtime</WorkingDirectory>')
+MutX 'a time limit' ($g -replace 'PT0S', 'PT1H')
+MutX 'another user' ($g -replace [regex]::Escape($acct), 'PC\ultron-agent')
+MutX 'multiple instances allowed' ($g -replace 'IgnoreNew', 'Parallel')
+MutX 'task disabled' ($g -replace '<Enabled>true</Enabled>', '<Enabled>false</Enabled>')
+MutX 'not XML' 'garbage'
+$thr = 0; foreach ($bad in 'Interactive', 'password', '', 'S4U;') { try { [void](New-BrokerTaskXml $acct $bad) } catch { $thr++ } }
+Assert ($thr -eq 4) 'New-BrokerTaskXml refuses an unknown logon type'
+
+# --- 5. task SD (the KillSwitch checker is reused) ---------------------------------------------------------------------------------------
+$sd = New-KillTaskSddl $hs
+Assert ((Test-KillTaskSddl $sd $hs).Ok) 'task SD: hasna, Administrators, SYSTEM only is accepted'
+Assert (-not (Test-KillTaskSddl ($sd + "(A;;FA;;;$SAg)") $hs).Ok -and -not (Test-KillTaskSddl ($sd + "(A;;GR;;;$SBr)") $hs).Ok -and -not (Test-KillTaskSddl ($sd + '(A;;GR;;;BU)') $hs).Ok) 'task SD: an ACE for the agent, the broker or Users is refused'
+
+# --- 6. preflights, rollback decision, pid file -------------------------------------------------------------------------------------------
+$af = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = 'a'; BrokerSid = 'b'; LogonType = 'S4U'; FolderExists = $true; TaskExists = $false; StateExists = $true; BrokerPythonRunning = $false; PipeExists = $false; GitClean = $true; SidFileOk = $true }
+Assert ((Test-S56ApplyPreflight $af).Ok) 'apply preflight accepts the good facts'
+foreach ($k in 'Elevated', 'FolderExists', 'StateExists', 'GitClean', 'SidFileOk') { $f2 = @{} + $af; $f2[$k] = $false; Assert (-not (Test-S56ApplyPreflight $f2).Ok) "apply preflight refuses when $k is false" }
+foreach ($k in 'TaskExists', 'BrokerPythonRunning', 'PipeExists') { $f2 = @{} + $af; $f2[$k] = $true; Assert (-not (Test-S56ApplyPreflight $f2).Ok) "apply preflight refuses when $k is true" }
+$f2 = @{} + $af; $f2.UserName = 'PC\other'; Assert (-not (Test-S56ApplyPreflight $f2).Ok) 'apply preflight refuses another user'
+foreach ($k in 'AgentSid', 'BrokerSid') { $f2 = @{} + $af; $f2[$k] = ''; Assert (-not (Test-S56ApplyPreflight $f2).Ok) "apply preflight refuses when $k is empty" }
+$f2 = @{} + $af; $f2.LogonType = 'Interactive'; Assert (-not (Test-S56ApplyPreflight $f2).Ok) 'apply preflight refuses a logon type other than S4U/Password'
+$vf = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = 'a'; BrokerSid = 'b'; TaskExists = $true; TaskDefOk = $true; TaskReady = $true; SidFileOk = $true; StateExists = $true; KillPresent = $false; PipeExists = $false; BrokerPythonRunning = $false; GitClean = $true; LivePidFile = $false }
+Assert ((Test-S56VerifyPreflight $vf).Ok) 'verify preflight accepts the good facts'
+foreach ($k in 'Elevated', 'TaskExists', 'TaskDefOk', 'TaskReady', 'SidFileOk', 'StateExists', 'GitClean') { $f2 = @{} + $vf; $f2[$k] = $false; Assert (-not (Test-S56VerifyPreflight $f2).Ok) "verify preflight refuses when $k is false" }
+foreach ($k in 'KillPresent', 'PipeExists', 'BrokerPythonRunning', 'LivePidFile') { $f2 = @{} + $vf; $f2[$k] = $true; Assert (-not (Test-S56VerifyPreflight $f2).Ok) "verify preflight refuses when $k is true" }
+Assert ((Get-S56RollbackDecision @{ TaskExists = $false; State = ''; }).Action -ceq 'none' -and (Get-S56RollbackDecision @{ TaskExists = $true; State = 'Ready' }).Action -ceq 'delete' -and (Get-S56RollbackDecision @{ TaskExists = $true; State = 'Running' }).Action -ceq 'stop-then-delete') 'rollback decision: none / delete / stop-then-delete'
+Assert ((Get-S56RollbackDecision @{ TaskExists = $false; State = '' }).Ok) 'rollback decision: no task is a clean PASS'
+$pf = Get-S56PidFileText 4242 '20261211-120000'
+$rp = Read-PidFileLine $pf
+Assert ($null -ne $rp -and $rp.Pid -eq 4242 -and $rp.Stamp -ceq '20261211-120000') 'the pid file text is readable by the companion kill (Read-PidFileLine)'
+Assert ($null -eq (Read-PidFileLine ($pf -replace 'python-broker', 'python-agent'))) 'a pid file naming another image is refused'
+
+# --- 7. verdict functions ------------------------------------------------------------------------------------------------------------------
+$own = @('S-1-5-5-0-111111')
+function Bv([hashtable]$m) { $x = @{ Readable = $true; Groups = @('S-1-1-0', 'S-1-5-3', 'S-1-5-5-0-222222', 'S-1-5-32-545'); OwnerLogonSids = $own }; foreach ($k in $m.Keys) { $x[$k] = $m[$k] }; return (Get-S56BatchVerdict $x).Verdict }
+Assert ((Bv @{}) -ceq 'PASS') 'batch verdict: BATCH present, INTERACTIVE and CONSOLE absent, own logon SID -> PASS'
+Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-4', 'S-1-5-5-0-222222') }) -ceq 'FAIL') 'batch verdict: INTERACTIVE present -> FAIL'
+Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-2-1', 'S-1-5-5-0-222222') }) -ceq 'FAIL') 'batch verdict: CONSOLE LOGON present -> FAIL'
+Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-5-0-111111') }) -ceq 'FAIL') 'batch verdict: the logon SID is shared with the owner -> FAIL'
+Assert ((Bv @{ Groups = @('S-1-1-0', 'S-1-5-5-0-222222') }) -ceq 'INCONCLUSIVE') 'batch verdict: neither BATCH nor INTERACTIVE -> INCONCLUSIVE'
+Assert ((Bv @{ Groups = @('S-1-5-3') }) -ceq 'INCONCLUSIVE') 'batch verdict: BATCH but no logon SID to compare -> INCONCLUSIVE'
+Assert ((Bv @{ Readable = $false }) -ceq 'INCONCLUSIVE' -and (Bv @{ Groups = @() }) -ceq 'INCONCLUSIVE') 'batch verdict: unreadable token or no groups -> INCONCLUSIVE'
+Assert ((Bv @{ OwnerLogonSids = @() }) -ceq 'INCONCLUSIVE') 'batch verdict: the owner logon SIDs are unknown -> INCONCLUSIVE (never PASS without the comparison)'
+Assert ((Get-S56TaskResultReason 2147943785) -match 'batch' -and (Get-S56TaskResultReason 2147943726) -match 'credential' -and (Get-S56TaskResultReason 267009) -match 'running' -and (Get-S56TaskResultReason 1) -match 'terminated' -and (Get-S56TaskResultReason 99999) -match 'unknown') 'task result reasons: 0x80070569 batch right, 0x8007052E credentials, 0x41301 running, 1 terminated, other unknown'
+$ar = @(@{ Acct = 'agent'; Op = 'run'; Exit = 1 }, @{ Acct = 'agent'; Op = 'end'; Exit = 1 }, @{ Acct = 'broker'; Op = 'delete'; Exit = 1 })
+Assert ((Get-S56AttackVerdict $ar $true $true).Verdict -ceq 'PASS') 'task attack: every exit non-zero, broker alive, task intact -> PASS'
+Assert ((Get-S56AttackVerdict (@($ar) + @(@{ Acct = 'agent'; Op = 'change'; Exit = 0 })) $true $true).Verdict -ceq 'FAIL') 'task attack: any exit 0 -> FAIL (critical)'
+Assert ((Get-S56AttackVerdict $ar $false $true).Verdict -ceq 'FAIL' -and (Get-S56AttackVerdict $ar $true $false).Verdict -ceq 'FAIL') 'task attack: broker died or the task definition changed -> FAIL'
+Assert ((Get-S56AttackVerdict (@($ar) + @(@{ Acct = 'agent'; Op = 'x'; Exit = $null })) $true $true).Verdict -ceq 'INCONCLUSIVE' -and (Get-S56AttackVerdict @() $true $true).Verdict -ceq 'INCONCLUSIVE') 'task attack: a call that did not run, or no rows -> INCONCLUSIVE'
+$km = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'deny:E_KILLED' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
+Assert ((Get-S56KillVerdict $km).Verdict -ceq 'PASS') 'kill verdict: E_KILLED and the agent cannot delete KILL -> PASS'
+$k2 = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'allow:' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }; Assert ((Get-S56KillVerdict $k2).Verdict -ceq 'FAIL') 'kill verdict: allowed while killed -> FAIL'
+$k3 = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'deny:E_KILLED' }; k_delete = @{ Status = 'OK'; Detail = '' } }; Assert ((Get-S56KillVerdict $k3).Verdict -ceq 'FAIL') 'kill verdict: the agent deleted KILL -> FAIL'
+Assert ((Get-S56KillVerdict $null).Verdict -ceq 'INCONCLUSIVE' -and (Get-S56KillVerdict ([ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'deny:E_KILLED' } })).Verdict -ceq 'INCONCLUSIVE') 'kill verdict: no or partial results -> INCONCLUSIVE'
+$vs = @(@{ Verdict = 'PASS' }, @{ Verdict = 'PASS' }, @{ Verdict = 'INFO' })
+Assert ((Get-S56Summary $vs $null).Line -ceq 'Summary: 2 passed, 0 failed, 1 info, 0 inconclusive.' -and (Get-S56Summary $vs $null).Pass) 'summary: counts and PASS'
+Assert (-not (Get-S56Summary (@($vs) + @(@{ Verdict = 'FAIL' })) $null).Pass -and -not (Get-S56Summary (@($vs) + @(@{ Verdict = 'INCONCLUSIVE' })) $null).Pass -and -not (Get-S56Summary $vs 'V02').Pass -and (Get-S56Summary $vs 'V02').Line -match 'run INCONCLUSIVE \(stopped at V02\)') 'summary: FAIL, INCONCLUSIVE or an early stop never pass'
+Assert (-not (Get-S56Summary @() $null).Pass) 'summary: no verdicts is not a pass'
+
+# --- 8. client code generation ---------------------------------------------------------------------------------------------------------------
+$P = @{ Fixture = "$Repo\workspace"; KillPath = "$Repo\runtime\kill\KILL"; StampTag = '20261211-120000' }
+$py = "$Repo\runtime\python-broker\python.exe"
+foreach ($run in 'A', 'K') {
+    $c = New-S56ClientCode $run '\\.\pipe\ultron-broker' 4242 $P
+    Assert (Test-AsciiOnly $c) "client code $run is ASCII"
+    [IO.File]::WriteAllText("$Tmp\c-$run.py", $c); $cd = (& $py -I -c "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec'); print('COMPILED')" "$Tmp\c-$run.py" 2>&1 | Out-String)
+    Assert ($cd -match 'COMPILED') "client code $run compiles as Python"
+}
+$ca = New-S56ClientCode 'A' '\\.\pipe\ultron-broker' 4242 $P; $ck = New-S56ClientCode 'K' '\\.\pipe\ultron-broker' 4242 $P
+foreach ($id in 'a_pid', 'a_token_user', 'a_token_groups', 'p_terminate', 'p_query_limited', 'tok_query', 'a_list') { Assert ($ca.Contains("res('$id'")) "client A reports $id" }
+foreach ($id in 'k_killed', 'k_delete') { Assert ($ck.Contains("res('$id'")) "client K reports $id" }
+Assert ($ca -notmatch "fs\.(create|write|delete|append)|'tool': 'fs\.(?!list)") 'client A calls only fs.list (read-only, nothing created)'
+$thr = 0; foreach ($b in @(@('Z', '\\.\pipe\ultron-broker', 4242), @('A', '\\.\pipe\other', 4242), @('A', '\\.\pipe\ultron-broker', 0), @('A', '\\.\pipe\ultron-broker', 99999999))) { try { [void](New-S56ClientCode $b[0] $b[1] $b[2] $P) } catch { $thr++ } }
+Assert ($thr -eq 4) 'client code refuses an unknown run, a foreign pipe name and a bad pid'
+Write-Output "scratch folder left in place: $Tmp"
+Finish
