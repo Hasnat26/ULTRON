@@ -20,7 +20,7 @@ Expect: no output at all. (If files are listed, stop and tell Claude.)
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test23-s4kill-offline.ps1 | Select-Object -Last 2
 ```
-Expect: last line `test23: 159 OK, 0 FAIL`.
+Expect: last line `test23: 161 OK, 0 FAIL`.
 
 ## Step 2: apply the scripts\ lock (admin window)
 ```powershell
@@ -36,7 +36,7 @@ Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionP
 ```
 Type `YES` when asked. (Step 3 is run twice in this guide: now, and again in step 5.) Expect lines `S4 RESULT ... PASS` for: v1-scripts-acl, v2-children-acl, v2-kill-sha256, v3-no-delete-D:\ULTRON, v3-no-delete-D:\, v3-deny-agent, v3-deny-broker, v4-kill-agent, v4-kill-broker; `INFO` for v4-kill-dacl, v5-task (task does not exist yet) and five lines `05-ACL-n ... NOT RUN`.
 Expect the end: `Summary: 9 passed, 0 failed, 7 info.` (exactly these counts before the task exists; `0 failed` is the important part) and the warning `THIS IS NOT THE STAGE 4 PASS`.
-Any `FAIL` line: STOP (especially `v2-kill-sha256` = kill.ps1 changed since it was pinned: do NOT create the task).
+If the last line says `INCOMPLETE`, the run stopped early: STOP. Any `FAIL` line: STOP (especially `v2-kill-sha256` = kill.ps1 changed since it was pinned: do NOT create the task).
 
 ## Step 4: create the on-demand task (admin window; it does NOT run it)
 Only if step 3 had 0 failed.

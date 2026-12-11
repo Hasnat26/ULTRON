@@ -17,7 +17,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offl
 | `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `AB24B02C02DFA0BC2F1D48C46D0A6A316E82CBC98B933630171A5F19F85C9EF2` | `test19 summary: 424 OK, 0 FAIL` |
 | `test20-s5-spike-offline.ps1` (written 2026-12-09, not a copy) | `2497A585F75F46D28764581317519D5B7CDA71123433A0C74D6242AE0902B155` | `test20: 142 OK, 0 FAIL` |
 | `test22-s5-ipc-offline.ps1` (written 2026-12-11, not a copy) | `4A570485A9962DDC8ABDE34B53317E4331C0ACE127063AAFAE4DE56EE1D9C763` | `test22: 233 OK, 0 FAIL` |
-| `test23-s4kill-offline.ps1` (written 2026-12-11, not a copy) | `21BE6A1AF3D8CA47459CA53528C6808224A1B2B1805146D01A7B9276F7873F80` | `test23: 159 OK, 0 FAIL` |
+| `test23-s4kill-offline.ps1` (written 2026-12-11, not a copy) | `83C039EA9A58FEF185A9AF9E11F8962CC047A007BF16CC634229913AD7FC4574` | `test23: 161 OK, 0 FAIL` |
 
 test20 covers `scripts\s5-pipe-spike.ps1` (guards, verdicts, generated Python compiles, length guard, copies of the S4
 shared block and launch helpers identical to s4-verify) and runs the real server/client pair as the current user on a
