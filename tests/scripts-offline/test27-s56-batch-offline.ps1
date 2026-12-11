@@ -20,7 +20,7 @@ function Get-Parsed([string]$Path) {
 }
 $PA = Get-Parsed $SA; $PV = Get-Parsed $SV; $PR = Get-Parsed $SR
 $TA = [IO.File]::ReadAllText($SA); $TV = [IO.File]::ReadAllText($SV); $TR = [IO.File]::ReadAllText($SR)
-function Get-Cmds($P, [string]$Name) { return @($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -eq $Name }) }
+function Get-Cmds($P, [string]$Name) { return ,@($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -eq $Name }) }
 
 # --- 1. static checks on all three scripts ---------------------------------------------------------------------------------------------
 $badAll = '^(cmd|cmd\.exe|Invoke-Expression|iex|Add-Type|ConvertFrom-SecureString|Invoke-Command|Remove-Item|Set-Acl|icacls|takeown|python|python\.exe|schtasks|schtasks\.exe|Stop-Process|Register-ScheduledTask|Set-ScheduledTask|Enable-ScheduledTask|Disable-ScheduledTask|Remove-NetFirewallRule|Set-NetFirewallRule|Set-ItemProperty|New-ItemProperty|secedit|ntrights)$'
@@ -41,15 +41,15 @@ foreach ($x in @(@('apply', $PA, $TA), @('verify', $PV, $TV), @('rollback', $PR,
 Assert ((Get-Cmds $PA 'Unregister-ScheduledTask').Count -eq 0 -and (Get-Cmds $PV 'Unregister-ScheduledTask').Count -eq 0 -and (Get-Cmds $PR 'Unregister-ScheduledTask').Count -eq 1) 'Unregister-ScheduledTask: rollback only, exactly once'
 Assert ((Get-Cmds $PA 'Stop-ScheduledTask').Count -eq 0 -and (Get-Cmds $PV 'Stop-ScheduledTask').Count -eq 0 -and (Get-Cmds $PR 'Stop-ScheduledTask').Count -le 1) 'Stop-ScheduledTask: rollback only, at most once'
 Assert ((Get-Cmds $PA 'Start-ScheduledTask').Count -eq 0 -and (Get-Cmds $PR 'Start-ScheduledTask').Count -eq 0 -and (Get-Cmds $PV 'Start-ScheduledTask').Count -eq 1) 'Start-ScheduledTask: verify only, exactly once'
-$rt = { param($P) @($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'RegisterTask' }, $true)) }
+$rt = { param($P) ,@($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'RegisterTask' }, $true)) }
 Assert ((& $rt $PA).Count -eq 1 -and (& $rt $PV).Count -eq 0 -and (& $rt $PR).Count -eq 0) 'RegisterTask: apply only, exactly once'
-$sdset = { param($P) @($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'SetSecurityDescriptor' }, $true)) }
+$sdset = { param($P) ,@($P.Ast.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -ceq 'SetSecurityDescriptor' }, $true)) }
 Assert ((& $sdset $PA).Count -le 1 -and (& $sdset $PV).Count -eq 0 -and (& $sdset $PR).Count -eq 0) 'SetSecurityDescriptor: apply only, at most once (the stage4 repair pattern)'
 # password handling: only apply, once, freed in a finally, never printed
 Assert ($TA.Contains('SecureStringToBSTR') -and ([regex]::Matches($TA, 'SecureStringToBSTR')).Count -eq 1 -and $TA.Contains('ZeroFreeBSTR') -and $TV -notmatch 'SecureStringToBSTR|PtrToStringBSTR' -and $TR -notmatch 'SecureStringToBSTR|PtrToStringBSTR') 'plaintext password: BSTR conversion appears once, in apply only, with ZeroFreeBSTR'
 Assert (([regex]::Matches($TA, '\.Password\b')).Count -eq 1 -and $TV -notmatch '\.Password\b' -and $TR -notmatch '\.Password\b') 'the SecureString .Password is read once, in apply only'
-$tr = @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.TryStatementAst] }, $true) | Where-Object { $_.Extent.Text.Contains('SecureStringToBSTR') -and $null -ne $_.Finally -and $_.Finally.Extent.Text.Contains('ZeroFreeBSTR') })
-Assert ($tr.Count -ge 1) 'apply: SecureStringToBSTR sits in a try whose finally calls ZeroFreeBSTR'
+$tries = @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.TryStatementAst] }, $true) | Where-Object { $_.Extent.Text.Contains('SecureStringToBSTR') -and $null -ne $_.Finally -and $_.Finally.Extent.Text.Contains('ZeroFreeBSTR') })
+Assert ($tries.Count -ge 1) 'apply: SecureStringToBSTR sits in a try whose finally calls ZeroFreeBSTR'
 $pwVar = [regex]::Match($TA, '\$(\w+)\s*=\s*\[Runtime\.InteropServices\.Marshal\]::PtrToStringBSTR').Groups[1].Value
 Assert ($pwVar -ne '' -and @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] -and $args[0].VariablePath.UserPath -ceq $pwVar }, $true)).Count -le 4) "apply: the plaintext variable '$pwVar' has at most 4 references (assign, RegisterTask argument, null, clear)"
 $pwWrite = @($PA.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -in 'Write-Host', 'Write-Output', 'Write-Check', 'Write-Action', 'Out-File', 'Add-Content', 'Set-Content' -and $pwVar -and $_.Extent.Text.Contains('$' + $pwVar) })
@@ -61,8 +61,8 @@ Assert ($TV -cmatch 'ReadyTimeout' -and $TV -cmatch 'KillWaitSec') 'verify has -
 $mA = $TA.Substring($TA.LastIndexOf('# ---- main')); $iG = $mA.IndexOf('IsInRole'); $iP = $mA.IndexOf('Test-S56ApplyPreflight'); $iY = $mA.IndexOf("-cne 'YES'"); $iC = $mA.IndexOf('Get-Credential'); $iR = $mA.IndexOf('RegisterTask('); $iB = $mA.IndexOf('Test-BrokerTaskXml', $iR)
 Assert ($iG -ge 0 -and $iP -gt $iG -and $iY -gt $iP -and $iC -gt $iY -and $iR -gt $iC -and $iB -gt $iR) 'apply main: guard -> preflight -> YES -> Get-Credential (Password mode) -> RegisterTask -> XML read-back check'
 Assert ($TA.Contains('S56 APPLY RESULT:') -and $TA.Contains('created, not run')) 'apply prints a result line and never starts the task'
-$mV = $TV.Substring($TV.LastIndexOf('# ---- main')); $iG = $mV.IndexOf('IsInRole'); $iP = $mV.IndexOf('Test-S56VerifyPreflight'); $iY = $mV.IndexOf("-cne 'YES'"); $iC = $mV.IndexOf('Get-Credential'); $iS = $mV.IndexOf('Start-ScheduledTask')
-Assert ($iG -ge 0 -and $iP -gt $iG -and $iY -gt $iP -and $iC -gt $iY -and $iS -gt $iC) 'verify main: guard -> preflight -> YES -> Get-Credential -> Start-ScheduledTask'
+$mV = $TV.Substring($TV.LastIndexOf('# ---- main')); $iG = $mV.IndexOf('IsInRole'); $iP = $mV.IndexOf('Test-S56VerifyPreflight'); $iY = $mV.IndexOf("-cne 'YES'"); $iC = $mV.IndexOf('Get-Credential'); $iS = $mV.IndexOf('Invoke-S56Verify')
+Assert ($iG -ge 0 -and $iP -gt $iG -and $iY -gt $iP -and $iC -gt $iY -and $iS -gt $iC) 'verify main: guard -> preflight -> YES -> Get-Credential -> Invoke-S56Verify (which holds the one Start-ScheduledTask)'
 Assert ($TV.Contains('S56 RESULT ') -and $TV.Contains('S56 BATCH PASSED') -and $TV.Contains('Summary:')) 'verify prints S56 RESULT lines, a Summary and the PASSED line'
 Assert ($TV.Contains('s5-ipc-owner-kill.ps1') -and $TV.Contains('-PidFile')) 'verify points the owner at the unelevated companion kill with -PidFile'
 Assert ($TV -notmatch 'SetSecurityDescriptor|RegisterTask|\[IO\.File\]::WriteAllText\(\$.*audit') 'verify changes no task and writes no audit file'
@@ -73,13 +73,13 @@ Assert ($TR -notmatch "ULTRON['\\]*\s*-Confirm.*-TaskPath '\\\\'" -and $TR.Conta
 Assert ($TR -notmatch 'KillSwitch') 'rollback never mentions KillSwitch'
 
 # --- 2. copies identical to the originals ------------------------------------------------------------------------------------------------
-$K = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"; $IV = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $OK = Get-Parsed "$Repo\scripts\s5-ipc-owner-kill.ps1"
+$K = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"; $IV = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $OKP = Get-Parsed "$Repo\scripts\s5-ipc-owner-kill.ps1"
 function Same($P, $Src, [string]$n) { return ($P.Fn.ContainsKey($n) -and $Src.Fn.ContainsKey($n) -and [string]::Equals($P.Fn[$n], $Src.Fn[$n], [StringComparison]::Ordinal)) }
 foreach ($n in 'Write-Action', 'Write-Check', 'Stop-Script', 'Invoke-Native', 'Test-TaskExists') { foreach ($pp in @(@('apply', $PA), @('verify', $PV), @('rollback', $PR))) { Assert (Same $pp[1] $K $n) "$n in $($pp[0]) identical to stage4-kill-task.ps1" } }
 foreach ($n in 'New-KillTaskSddl', 'Test-KillTaskSddl', 'Test-KillTaskOwner') { foreach ($pp in @(@('apply', $PA), @('verify', $PV))) { Assert (Same $pp[1] $K $n) "$n in $($pp[0]) identical to stage4-kill-task.ps1" } }
 foreach ($n in 'Get-PyPrelude', 'Get-SpikePrelude', 'Get-HardenPrelude', 'Get-IpcPipeClient', 'Get-IpcCommonPy', 'Get-IpcBodyH', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-LaunchCommandLine', 'Test-LaunchLength', 'Invoke-S4StartProcess', 'Get-BrokerBootstrap', 'Test-TsSince', 'Read-IpcFile', 'Get-FileSha256Hex', 'Test-IpcProcAlive', 'Test-PipePresent', 'Get-AuditRecords', 'Get-Prop', 'ConvertFrom-ResultLines') { Assert (Same $PV $IV $n) "$n in verify identical to s5-ipc-verify.ps1" }
 Assert (Same $PA $IV 'Get-BrokerBootstrap') 'Get-BrokerBootstrap in apply identical to s5-ipc-verify.ps1'
-foreach ($n in 'Test-BrokerImage', 'Read-PidFileLine') { Assert (Same $PR $OK $n) "$n in rollback identical to s5-ipc-owner-kill.ps1" }
+foreach ($n in 'Test-BrokerImage', 'Read-PidFileLine') { Assert (Same $PR $OKP $n) "$n in rollback identical to s5-ipc-owner-kill.ps1" }
 $a1 = $IV.Fn['Get-IpcBodyA1']; $i0 = $a1.IndexOf('def mk_proc'); $i1 = $a1.IndexOf('def k_stop'); $blk = $a1.Substring($i0, $i1 - $i0)
 Assert ($i0 -ge 0 -and $i1 -gt $i0 -and $PV.Fn.ContainsKey('Get-S56BodyA') -and $PV.Fn['Get-S56BodyA'].Contains($blk)) 'Get-S56BodyA carries the mk_proc/mk_thread/mk_token blocks byte-identical to Get-IpcBodyA1'
 
@@ -123,7 +123,7 @@ MutX 'another user' ($g -replace [regex]::Escape($acct), 'PC\ultron-agent')
 MutX 'multiple instances allowed' ($g -replace 'IgnoreNew', 'Parallel')
 MutX 'task disabled' ($g -replace '<Enabled>true</Enabled>', '<Enabled>false</Enabled>')
 MutX 'not XML' 'garbage'
-$thr = 0; foreach ($bad in 'Interactive', 'password', '', 'S4U;') { try { [void](New-BrokerTaskXml $acct $bad) } catch { $thr++ } }
+$thr = 0; foreach ($bl in 'Interactive', 'password', '', 'S4U;') { try { [void](New-BrokerTaskXml $acct $bl) } catch { $thr++ } }
 Assert ($thr -eq 4) 'New-BrokerTaskXml refuses an unknown logon type'
 
 # --- 5. task SD (the KillSwitch checker is reused) ---------------------------------------------------------------------------------------
