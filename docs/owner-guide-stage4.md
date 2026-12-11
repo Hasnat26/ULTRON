@@ -6,7 +6,9 @@ Every elevated step opens a new admin window (UAC: click Yes) and writes a trans
 Decisions already taken (DL-053): kill.ps1 is editable by unelevated `hasna` for now (hash is pinned instead; an admin-only copy is mandatory before G3); the ULTRON accounts cannot read or run the task; kill.ps1 disables the Broker/Engine tasks first.
 Nothing here starts a broker, the engine, or kill.ps1 itself. Stage 4 is NOT proven by these steps (05-ACL-1..5 are not built yet).
 
-**Note (2026-12-11):** a first run of step 2 (stamp 20261211-112035) stopped safely at its backup-format check and changed nothing: the check misread icacls' UTF-16 file. That is fixed and tested with a real icacls save. The orphan backup `backups\stage4-20261211-112035-scripts.acl` is harmless; just run step 2 again (it makes a new stamp; use the NEW stamp for any rollback).
+**STATUS 2026-12-11 (read this first):** step 2 (apply) is DONE: `S4 KILL APPLY RESULT: PASS`, stamp **20261211-112625** (use this stamp for any rollback). Skip step 2. Your first step 3 run showed 9 PASS 0 FAIL but skipped the task/NOT RUN lines (a bug in the verify script, now fixed and tested with the real commands): **run step 3 again**, then step 4, step 5. Steps 0 and 1 are optional re-checks.
+
+**Note:** a first run of step 2 (stamp 20261211-112035) stopped safely at its backup-format check and changed nothing: the check misread icacls' UTF-16 file. That is fixed and tested with a real icacls save. The orphan backup `backups\stage4-20261211-112035-scripts.acl` is harmless; just run step 2 again (it makes a new stamp; use the NEW stamp for any rollback).
 
 ## Step 0: tree is clean
 ```powershell
@@ -18,7 +20,7 @@ Expect: no output at all. (If files are listed, stop and tell Claude.)
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test23-s4kill-offline.ps1 | Select-Object -Last 2
 ```
-Expect: last line `test23: 139 OK, 0 FAIL`.
+Expect: last line `test23: 159 OK, 0 FAIL`.
 
 ## Step 2: apply the scripts\ lock (admin window)
 ```powershell
@@ -32,7 +34,7 @@ Also expect two CHECK lines saying `True`. If you see `FAIL`, `STOPPED` or anyth
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-verify.ps1'
 ```
-Type `YES` when asked. Expect lines `S4 RESULT ... PASS` for: v1-scripts-acl, v2-children-acl, v2-kill-sha256, v3-no-delete-D:\ULTRON, v3-no-delete-D:\, v3-deny-agent, v3-deny-broker, v4-kill-agent, v4-kill-broker; `INFO` for v4-kill-dacl, v5-task (task does not exist yet) and five lines `05-ACL-n ... NOT RUN`.
+Type `YES` when asked. (Step 3 is run twice in this guide: now, and again in step 5.) Expect lines `S4 RESULT ... PASS` for: v1-scripts-acl, v2-children-acl, v2-kill-sha256, v3-no-delete-D:\ULTRON, v3-no-delete-D:\, v3-deny-agent, v3-deny-broker, v4-kill-agent, v4-kill-broker; `INFO` for v4-kill-dacl, v5-task (task does not exist yet) and five lines `05-ACL-n ... NOT RUN`.
 Expect the end: `Summary: 9 passed, 0 failed, 7 info.` (exactly these counts before the task exists; `0 failed` is the important part) and the warning `THIS IS NOT THE STAGE 4 PASS`.
 Any `FAIL` line: STOP (especially `v2-kill-sha256` = kill.ps1 changed since it was pinned: do NOT create the task).
 
