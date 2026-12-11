@@ -44,7 +44,7 @@ Only if step 3 had 0 failed.
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-task.ps1'
 ```
 Expect: it prints the task XML, asks `Type YES (capitals) to create the task ULTRON\KillSwitch (it will NOT be run)`. Type `YES`.
-Expect at the end: `CHECK:  task read-back matches: True (exact)`, `CHECK:  task SD exact ... True (exact)` and `S4 KILL TASK RESULT: PASS (created, not run)`.
+(Step 4 is already DONE; this text is for reference.) Expect at the end: `CHECK:  task read-back matches: True (exact)`, a `CHECK:  task SD ...` line that is True (Windows may list an extra read ACE for hasna: that is fine) and `S4 KILL TASK RESULT: PASS (created, not run)`. If you ever run step 4 again with the task present, it only prints `check result: True (...)` and `S4 KILL TASK RESULT: PASS (task already existed; read-only check; not recreated)`.
 UNVERIFIED until now: the security-descriptor text Windows returns (a false FAIL is possible; it cannot be a false PASS). If the SD line says False, or the script stops after creating the task (error before the SD check), the task EXISTS with the default security: STOP and tell Claude; do not run the task. WARNING: step R restores the old scripts\ ACL as well as deleting the task (there is no task-only removal script), so it undoes step 2; Claude will tell you whether to use it.
 
 ## Step 5: verify again with the task present (admin window) <- DO THIS NEXT
