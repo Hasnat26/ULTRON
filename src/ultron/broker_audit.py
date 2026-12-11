@@ -137,6 +137,14 @@ def _native_append(path: str, data: bytes) -> bool:
         _CloseHandle(handle)
 
 
+def append_bytes(audit_path: Any, data: bytes) -> bool:
+    """Append already-encoded bytes through the same native append-only handle. False on any failure (caller fails closed)."""
+    try:
+        return _native_append(str(audit_path), data)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def append_record(audit_path: Path, record: dict[str, Any]) -> bool:
     """Append one JSON line and flush it to disk. Returns False on any failure (caller fails closed).
 

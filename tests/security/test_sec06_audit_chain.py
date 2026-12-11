@@ -22,6 +22,8 @@ import pytest
 from ultron import audit_chain as ac
 from ultron.audit_chain import AuditChain, ChainStateError, encode_record, verify
 
+from conftest import request  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts" / "verify-audit-chain.py"
 ZERO = "0" * 64
@@ -33,9 +35,9 @@ def rec(i, kind="call"):
 
 def make_chain(tmp_path, n=5, day="2026-12-11", with_state=True, name=None):
     audit = tmp_path / "audit"
-    audit.mkdir(exist_ok=True)
+    audit.mkdir(parents=True, exist_ok=True)
     state = tmp_path / "state" / "audit-chain.json"
-    state.parent.mkdir(exist_ok=True)
+    state.parent.mkdir(parents=True, exist_ok=True)
     chain = AuditChain(state, tmp_path / "state" / "audit-chain.lock")
     f = audit / (name or f"audit-{day}.jsonl")
     assert chain.append(f, rec(0, "broker_start")) is True
@@ -365,3 +367,141 @@ def test_cli_with_no_audit_files_is_unknown_not_pass(tmp_path):
     (tmp_path / "audit").mkdir()
     rc, out = run_cli("--audit-dir", tmp_path / "audit", "--state", tmp_path / "s.json", "--anchor", tmp_path / "a.json")
     assert rc == 3 and "RESULT UNKNOWN" in out
+
+
+# --- wired into the real Broker ---------------------------------------------------------------------------------------------------------------
+def _broker_with_chain(tmp_path):
+    from ultron.broker import Broker
+    ws = tmp_path / "workspace"; ws.mkdir()
+    (tmp_path / "audit").mkdir(); (tmp_path / "state").mkdir()
+    af = tmp_path / "audit" / "audit-2026-12-11.jsonl"
+    b = Broker(ws, af, tmp_path / "KILL", [])
+    b.audit_chain = AuditChain(tmp_path / "state" / "audit-chain.json", tmp_path / "state" / "audit-chain.lock")
+    return b, ws, af
+
+
+def test_real_broker_writes_chained_records_that_verify(tmp_path):
+    b, ws, af = _broker_with_chain(tmp_path)
+    assert b.append_audit(rec(0, "broker_start")) is True
+    for i in range(3):
+        r = b.handle(request("fs.create", {"path": str(ws / f"f{i}.txt"), "content": "a"}))
+        assert r["decision"] == "allow", r
+    b.audit_chain.close()
+    rep = verify([af], tmp_path / "state" / "audit-chain.json", None)
+    assert not [x for x in rep.findings if x["level"] == "FAIL"], rep.findings
+    assert len(lines(af)) == 4 and all(b'"chain"' in ln for ln in lines(af))
+
+
+def test_real_broker_denies_and_executes_nothing_when_the_chain_cannot_be_written(tmp_path, monkeypatch):
+    b, ws, af = _broker_with_chain(tmp_path)
+    assert b.append_audit(rec(0, "broker_start")) is True
+    monkeypatch.setattr(ac.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    target = ws / "should_not_exist.txt"
+    r = b.handle(request("fs.create", {"path": str(target), "content": "x"}))
+    assert r["decision"] == "deny" and r["reason_code"] == "E_AUDIT_UNAVAILABLE"
+    assert not target.exists()
+    b.audit_chain.close()
+
+
+# --- wired into the service startup (broker_service) --------------------------------------------------------------------------------------
+def test_service_with_runtime_state_writes_a_chained_broker_start_and_releases_the_lock(tmp_path):
+    from test_s53_service import Rec, run
+    r = Rec(tmp_path)
+    (tmp_path / "runtime" / "state").mkdir(parents=True)
+    assert run(r) == 0
+    af = tmp_path / "runtime" / "audit" / "audit-2026-12-11.jsonl"
+    first = json.loads(lines(af)[0])
+    assert first["type"] == "broker_start" and first["audit_chain"] == "on" and first["chain"]["seq"] == 0 and first["chain"]["genesis"] is True
+    assert r.records == []   # the plain appender was not used
+    rep = verify([af], tmp_path / "runtime" / "state" / "audit-chain.json", None)
+    assert not [x for x in rep.findings if x["level"] == "FAIL"], rep.findings
+    AuditChain(tmp_path / "runtime" / "state" / "audit-chain.json", tmp_path / "runtime" / "state" / "audit-chain.lock").close()
+
+
+def test_service_without_runtime_state_is_unchained_and_says_so(tmp_path):
+    from test_s53_service import Rec, run
+    r = Rec(tmp_path)
+    assert run(r) == 0
+    assert r.records[0]["audit_chain"] == "off" and "audit chain OFF" in r.err.getvalue()
+
+
+def test_service_refuses_to_start_on_a_corrupt_chain_state(tmp_path):
+    from test_s53_service import Rec, run
+    r = Rec(tmp_path)
+    st = tmp_path / "runtime" / "state"; st.mkdir(parents=True)
+    (st / "audit-chain.json").write_text("{broken")
+    assert run(r) == 2
+    assert "STARTUP FAIL audit_chain" in r.err.getvalue() and "pipe" not in r.calls
+
+
+# --- verifier QC round 1 (DL-061): state lag, loose fork rule, writer latch ---------------------------------------------------------------
+def test_state_more_than_one_behind_is_a_failure_not_info(tmp_path):
+    f, state, _ = make_chain(tmp_path, 6)
+    old = json.loads(lines(f)[2])
+    state.write_text(json.dumps({"seq": 2, "hash": old["hash"], "audit_id": old["audit_id"]}))
+    rep = verify([f], state, None)
+    assert rep.exit_code == 1 and "STATE_LAG" in codes(rep)
+
+
+def test_state_hash_that_is_not_the_recorded_hash_is_a_failure(tmp_path):
+    f, state, _ = make_chain(tmp_path, 4)
+    state.write_text(json.dumps({"seq": 2, "hash": "e" * 64}))
+    assert verify([f], state, None).exit_code == 1
+
+
+def test_forged_valid_appended_records_by_a_reader_are_caught_by_the_state(tmp_path):
+    f, state, _ = make_chain(tmp_path, 3)
+    last = json.loads(lines(f)[-1])
+    prev, seq = last["hash"], last["chain"]["seq"] + 1
+    with open(f, "ab") as fh:
+        for k in range(3):
+            line, prev = encode_record(rec(60 + k), seq + k, prev)
+            fh.write(line)
+    rep = verify([f], state, None)
+    assert rep.exit_code == 1 and "STATE_LAG" in codes(rep)
+
+
+def test_rolled_back_state_then_restart_is_a_failure_not_a_fork(tmp_path):
+    f, state, _ = make_chain(tmp_path, 6)
+    old = json.loads(lines(f)[2])
+    state.write_text(json.dumps({"seq": 2, "hash": old["hash"], "audit_id": old["audit_id"]}))
+    c2 = AuditChain(state, tmp_path / "state" / "audit-chain.lock")
+    assert c2.append(f, rec(70, "broker_start")) is True
+    c2.close()
+    rep = verify([f], state, None)
+    assert rep.exit_code == 1 and "RESTART_FORK" not in codes(rep)
+
+
+def test_exact_duplicate_of_a_broker_start_line_is_duplicate_seq(tmp_path):
+    f, state, _ = make_chain(tmp_path, 3)
+    ls = lines(f)
+    with open(f, "ab") as fh:
+        fh.write(ls[0] + b"\n")
+    rep = verify([f], state, None)
+    assert rep.exit_code == 1 and "RESTART_FORK" not in codes(rep)
+
+
+def test_chain_latches_closed_after_a_state_write_failure(tmp_path, monkeypatch):
+    audit = tmp_path / "audit"; audit.mkdir()
+    st = tmp_path / "state"; st.mkdir()
+    chain = AuditChain(st / "audit-chain.json", st / "audit-chain.lock")
+    f = audit / "audit-2026-12-11.jsonl"
+    assert chain.append(f, rec(0, "broker_start")) is True
+    real = ac.os.replace
+    monkeypatch.setattr(ac.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    assert chain.append(f, rec(1)) is False
+    monkeypatch.setattr(ac.os, "replace", real)
+    n = len(lines(f))
+    assert chain.append(f, rec(2)) is False and len(lines(f)) == n   # no more lines until the broker is restarted
+    chain.close()
+
+
+def test_bom_crlf_and_newest_file_deleted_without_state_never_pass(tmp_path):
+    f, state, _ = make_chain(tmp_path, 3)
+    f.write_bytes(b"\xef\xbb\xbf" + f.read_bytes())
+    assert verify([f], state, None).exit_code == 1
+    f2, state2, _ = make_chain(tmp_path / "c", 3)
+    state2.unlink(); f2.unlink()
+    f3 = tmp_path / "c" / "audit" / "audit-2026-12-12.jsonl"
+    f3.write_bytes(b"")
+    assert verify([f3], state2, tmp_path / "none.json").exit_code in (2, 3)

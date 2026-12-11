@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from ultron import broker_audit, broker_frames, broker_harden, broker_pipe
+from ultron import audit_chain, broker_audit, broker_frames, broker_harden, broker_pipe
 from ultron.broker import Broker, MIN_PYTHON
 
 REPO_ROOT = r"D:\ULTRON"
@@ -113,6 +113,7 @@ class Deps:
     lookup_sid: Callable[[str], tuple] = _lookup_sid
     harden: Callable[..., Any] = broker_harden.harden
     append_record: Callable[..., bool] = broker_audit.append_record
+    make_chain: Callable[..., Any] = audit_chain.AuditChain
     make_pipe: Callable[..., Any] = broker_pipe.PipeServer
     serve: Callable[..., int] = broker_frames.serve
     version_info: Any = field(default_factory=lambda: sys.version_info)
@@ -198,15 +199,25 @@ def _run(argv: list, d: Deps) -> int:
     if not all(os.path.isabs(p) for p in secrets):
         raise StartupError("secret_paths", "secret path not absolute")
     audit_path = DailyAuditPath(audit_dir, d.clock)
+    state_dir = os.path.join(root, "runtime", "state")
+    chain = None
+    if os.path.isdir(state_dir):   # DL-061: chained audit once the owner has created runtime\state; absent = unchained and said so
+        try:
+            chain = d.make_chain(os.path.join(state_dir, "audit-chain.json"), os.path.join(state_dir, "audit-chain.lock"))
+        except audit_chain.ChainStateError as exc:
+            raise StartupError("audit_chain", str(exc)) from None
     record = {"type": "broker_start", "audit_id": broker_audit.new_audit_id(), "ts": broker_audit.utc_now(), "decision": "allow",
-              "pid": os.getpid(), "sid": own, "mode": mode}
-    if d.append_record(audit_path, record) is not True:
+              "pid": os.getpid(), "sid": own, "mode": mode, "audit_chain": "on" if chain is not None else "off"}
+    if (chain.append(audit_path, record) if chain is not None else d.append_record(audit_path, record)) is not True:
         raise StartupError("audit", "cannot append the broker_start record")
     try:
         server_obj = d.make_pipe(pipe_name, client, server, expected)
     except Exception as exc:
         raise StartupError("pipe", f"cannot create the pipe: {type(exc).__name__}") from None
     broker = Broker(Path(ws), audit_path, Path(kill_dir) / "KILL", [Path(p) for p in secrets])
+    broker.audit_chain = chain
+    if chain is None:
+        d.stderr.write("ULTRON-BROKER WARNING audit chain OFF: runtime\\state does not exist\n")
     try:
         if test is not None:   # test mode only: stdin EOF stops the service
             stdin = d.stdin if d.stdin is not None else sys.stdin
@@ -215,6 +226,8 @@ def _run(argv: list, d: Deps) -> int:
         d.stdout.flush()
         d.serve(server_obj.accept, broker, broker_frames.DEFAULT_TIMEOUTS)
     finally:
+        if chain is not None:
+            chain.close()
         try:
             server_obj.stop()
             server_obj.close()

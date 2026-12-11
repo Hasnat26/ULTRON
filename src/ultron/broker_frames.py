@@ -238,13 +238,20 @@ def _replaced_record(audit_id: str, ref_audit_id: str, info: dict) -> dict:
     }
 
 
+def _append(broker: Any, record: dict) -> bool:
+    """One audit write: through the broker's chain when it has one (DL-061), else the plain append (test doubles, legacy)."""
+    fn = getattr(broker, "append_audit", None)
+    if callable(fn):
+        return fn(record)
+    return broker_audit.append_record(broker.audit_path, record)
+
+
 def _reject(transport: Any, broker: Any, timeouts: Timeouts, stage: str, error: str, reason: str, respond: bool,
             length: Optional[int] = None, received: Optional[int] = None, sha256: Optional[str] = None) -> dict:
     """One audit record (no request-derived text); then a deny response if `respond` and the record was written."""
     try:
         audit_id = broker_audit.new_audit_id()
-        written = broker_audit.append_record(broker.audit_path,
-                                             _frame_record(audit_id, reason, stage, error, length, received, sha256))
+        written = _append(broker, _frame_record(audit_id, reason, stage, error, length, received, sha256))
     except Exception:
         written = False
     if not written:
@@ -305,9 +312,8 @@ def _handle(transport: Any, broker: Any, timeouts: Timeouts) -> dict:
         # DL-050: the second linked record is appended BEFORE the replacement is sent; if that fails, send nothing
         # (the caller closes the connection) so an E_INTERNAL_ERROR frame never exists without its audit record.
         try:
-            written = broker_audit.append_record(
-                broker.audit_path,
-                _replaced_record(broker_audit.new_audit_id(), _str_or_empty(response, "audit_id"), info or {}))
+            written = _append(
+                broker, _replaced_record(broker_audit.new_audit_id(), _str_or_empty(response, "audit_id"), info or {}))
         except Exception:
             written = False
         if not written:

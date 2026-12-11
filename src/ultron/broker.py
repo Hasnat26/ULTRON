@@ -47,6 +47,13 @@ class Broker:
         self.kill_state_path = kill_state_path
         self.secret_paths = tuple(secret_paths)
         self._tasks = broker_taint.TaskTable()  # S5.4: in-memory, record-only; not a check or side effect
+        self.audit_chain: Any = None  # DL-061: set by the service to an AuditChain; None = unchained records (tests, legacy)
+
+    def append_audit(self, record: dict[str, Any]) -> bool:
+        """The one place a record reaches the audit file: chained when an AuditChain is attached. False = fail closed."""
+        if self.audit_chain is not None:
+            return self.audit_chain.append(self.audit_path, record) is True
+        return broker_audit.append_record(self.audit_path, record)
 
     # -- checks ---------------------------------------------------------------------------------------
 
@@ -191,7 +198,7 @@ class Broker:
 
         # Rule 3: audit BEFORE execution; if the write fails, deny and execute nothing.
         try:
-            written = broker_audit.append_record(self.audit_path, record)
+            written = self.append_audit(record)
         except Exception:
             written = False
         if not written:
