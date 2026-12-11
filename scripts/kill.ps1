@@ -6,9 +6,9 @@ Non-interactive on purpose: no prompt, no transcript, no git or hash check, no P
 Order (every step runs even if an earlier one failed; exit code 1 if any step failed):
   0. harden: module autoloading off, NetSecurity imported by absolute path
   1. write the KILL flag D:\ULTRON\runtime\kill\KILL (never created folder, never deleted flag); the broker then answers E_KILLED
+  1b. disable the scheduled tasks ULTRON\Broker and ULTRON\Engine if they exist (before the stop, so nothing restarts the processes)
   2. stop every process owned by <MACHINE>\ultron-agent or <MACHINE>\ultron-broker (the account is the ONLY selector), re-checked in rounds up to 4 s
   3. firewall: enable 'ULTRON kill: block broker outbound' if it exists; require ULTRON-S3-broker-block-out enabled and Block
-  4. disable the scheduled tasks ULTRON\Broker and ULTRON\Engine if they exist (so nothing restarts the processes)
   5. write D:\ULTRON\logs\kill-<stamp>.log (a log failure never undoes an action)
 Never deletes anything, never touches hasna's or SYSTEM's processes, never changes an ACL.
 #>
@@ -47,6 +47,12 @@ function Write-KillFlag([string]$Path, [string]$Line) {
     } catch { return "FAIL: $($_.Exception.Message)" }
 }
 
+function Test-OwnerResolution([object[]]$Procs) {
+    # false when no process reports an owner: then 'no targets' proves nothing
+    foreach ($p in @($Procs)) { if ($null -ne $p -and -not [string]::IsNullOrEmpty("$($p.UserName)")) { return $true } }
+    return $false
+}
+
 function Get-FirewallPlan([object[]]$Rules) {
     $kn = 'ULTRON kill: block broker outbound'; $bn = 'ULTRON-S3-broker-block-out'
     $enable = @(); $fail = @()
@@ -77,13 +83,26 @@ function Format-KillLog([hashtable]$I) {
 
 # ---- main ------------------------------------------------------------------------------------------------------------------
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$errors = @(); $flag = 'not run'; $fw = 'not run'; $seen = @{}; $survivors = @()
-try { Import-Module -Name 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules\NetSecurity\NetSecurity.psd1' -ErrorAction Stop } catch { $errors += "import NetSecurity: $($_.Exception.Message)" }
-try { [Diagnostics.Process]::EnterDebugMode() } catch { $errors += "EnterDebugMode (ignored): $($_.Exception.Message)" }
+$debugNote = ''; $errors = @(); $flag = 'not run'; $fw = 'not run'; $seen = @{}; $survivors = @()
+foreach ($m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'NetSecurity') {
+    try { Import-Module -Name "C:\Windows\System32\WindowsPowerShell\v1.0\Modules\$m\$m.psd1" -ErrorAction Stop } catch { $errors += "import $($m): $($_.Exception.Message)" }
+}
+try { [Diagnostics.Process]::EnterDebugMode() } catch { $debugNote = "EnterDebugMode failed (ignored): $($_.Exception.Message)" }
 
 # 1. flag first
 $flag = Write-KillFlag 'D:\ULTRON\runtime\kill\KILL' ("killed " + [DateTime]::UtcNow.ToString('o'))
 if ($flag -like 'FAIL*') { $errors += "flag: $flag" }
+
+# 1b. disable the scheduled tasks first, so nothing restarts the processes
+foreach ($tn in 'ULTRON\Broker', 'ULTRON\Engine') {
+    try {
+        & 'C:\Windows\System32\schtasks.exe' /query /tn $tn *> $null
+        if ($LASTEXITCODE -eq 0) {
+            & 'C:\Windows\System32\schtasks.exe' /change /tn $tn /disable *> $null
+            if ($LASTEXITCODE -ne 0) { $errors += "could not disable task $tn" }
+        }
+    } catch { $errors += "task $($tn): $($_.Exception.Message)" }
+}
 
 # 2. stop the processes of the two ULTRON accounts (account is the only selector)
 try {
@@ -93,6 +112,7 @@ try {
     do {
         $round++
         $procs = @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)
+        if ($round -eq 1 -and -not (Test-OwnerResolution $procs)) { $errors += 'owner resolution failed: no process reports a user name (not elevated?); NOT proof that nothing runs' }
         $targets = @(Select-KillTargets $procs $accounts)
         foreach ($p in $targets) {
             $seen[$p.Id] = $p
@@ -112,20 +132,10 @@ try {
     if ($plan.Ok) { $fw = "OK (enabled: $(@($plan.Enable) -join ','))" } else { $fw = "FAIL: $(@($plan.Fail) -join '; ')"; $errors += "firewall: $fw" }
 } catch { $fw = "FAIL: $($_.Exception.Message)"; $errors += "firewall: $fw" }
 
-# 4. stop the scheduled tasks from restarting anything
-foreach ($tn in 'ULTRON\Broker', 'ULTRON\Engine') {
-    try {
-        & 'C:\Windows\System32\schtasks.exe' /query /tn $tn *> $null
-        if ($LASTEXITCODE -eq 0) {
-            & 'C:\Windows\System32\schtasks.exe' /change /tn $tn /disable *> $null
-            if ($LASTEXITCODE -ne 0) { $errors += "could not disable task $tn" }
-        }
-    } catch { $errors += "task $($tn): $($_.Exception.Message)" }
-}
-
 # 5. log (never undoes anything)
 $sw.Stop()
 $text = Format-KillLog @{ Flag = $flag; Targets = @($seen.Values); Survivors = $survivors; Firewall = $fw; ElapsedMs = $sw.ElapsedMilliseconds; Errors = $errors }
+if ($debugNote) { $text += "$debugNote`n" }
 try { [IO.File]::WriteAllText(('D:\ULTRON\logs\kill-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'), $text) } catch { $errors += "log: $($_.Exception.Message)" }
 Write-Output $text
 if ($errors.Count -gt 0) { exit 1 }

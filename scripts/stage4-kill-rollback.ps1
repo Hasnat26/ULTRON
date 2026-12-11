@@ -38,6 +38,9 @@ try {
     if ($Stamp -eq '') { Stop-Script 'give -Stamp <yyyyMMdd-HHmmss> (the stamp printed by stage4-kill-apply.ps1)' }
     $acl = Join-Path $BackupDir "stage4-$Stamp-scripts.acl"
     if (-not (Test-Path -LiteralPath $acl -PathType Leaf)) { Stop-Script "backup not found: $acl" }
+    $lines = @([IO.File]::ReadAllText($acl) -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
+    $badL = @($lines | Where-Object { -not ($_.Trim().TrimStart([char]0xFEFF) -match '^(scripts(\\|$)|D:)') })
+    if ($lines.Count -lt 2 -or $badL.Count -gt 0) { Stop-Script "backup file content is not a scripts\ ACL save ($($badL.Count) foreign lines); nothing changed" }
     & $Schtasks /query /tn $TaskName *> $null
     $hasTask = ($LASTEXITCODE -eq 0)
     Write-Host "Plan: restore the saved ACL of scripts\ from $acl; delete task $TaskName (exists now: $hasTask). kill.ps1 and KILL are not touched."

@@ -17,6 +17,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offl
 | `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `AB24B02C02DFA0BC2F1D48C46D0A6A316E82CBC98B933630171A5F19F85C9EF2` | `test19 summary: 424 OK, 0 FAIL` |
 | `test20-s5-spike-offline.ps1` (written 2026-12-09, not a copy) | `2497A585F75F46D28764581317519D5B7CDA71123433A0C74D6242AE0902B155` | `test20: 142 OK, 0 FAIL` |
 | `test22-s5-ipc-offline.ps1` (written 2026-12-11, not a copy) | `4A570485A9962DDC8ABDE34B53317E4331C0ACE127063AAFAE4DE56EE1D9C763` | `test22: 233 OK, 0 FAIL` |
+| `test23-s4kill-offline.ps1` (written 2026-12-11, not a copy) | `66F413405A8B8BF0CF327C58EAE8415C942E145B67603D5DE9E59B3AC23FD2C1` | `test23: 105 OK, 0 FAIL` |
 
 test20 covers `scripts\s5-pipe-spike.ps1` (guards, verdicts, generated Python compiles, length guard, copies of the S4
 shared block and launch helpers identical to s4-verify) and runs the real server/client pair as the current user on a
@@ -40,3 +41,5 @@ every G0 case in-process against a temporary Broker, mutation test of the expect
 interpreters, the scripts started unelevated stop at `not elevated`, and a REAL end-to-end run of `Invoke-IpcVerify` as the current user in
 broker TEST MODE (throw-away pipe, root `.pytest_tmp\s55-offline-<stamp>\s55-<stamp>`, no -Credential): it is a logic check and negative
 control, not S5.5 evidence (agent = broker = hasna, so the identity checks must not pass). Scratch folders stay in `.pytest_tmp`.
+
+test23 covers Stage 4 `scripts\kill.ps1` and `scripts\stage4-kill-{apply,task,verify,rollback}.ps1` (design `docs\architecture\stage4-kill-design-v1.md`): AST scans, process-selection filter on fake lists, KILL flag in a temp folder, firewall plan on fake rules, SDDL builder/checker, task XML builder/checker, and the owner scripts started unelevated stop at `not elevated`. kill.ps1 itself is never executed there (it would write the real KILL).

@@ -43,14 +43,24 @@ $dots = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.Command
 Assert ($dots.Count -eq 0) 'kill.ps1: no dot-sourcing'
 $first = $kp.Ast.EndBlock.Statements | Select-Object -First 1
 Assert ($first -and $first.Extent.Text -match "^\`$PSModuleAutoLoadingPreference\s*=\s*'None'") 'kill.ps1: FIRST statement disables module autoloading (step 0)'
-Assert ($kraw -match 'Import-Module\s+.*C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\Modules\\NetSecurity') 'kill.ps1: imports NetSecurity by absolute system path'
 Assert ($kraw.Contains('D:\ULTRON\runtime\kill\KILL') -and $kraw.Contains('C:\Windows\System32\schtasks.exe') -and $kraw.Contains('D:\ULTRON\logs\kill-')) 'kill.ps1: absolute paths for KILL flag, schtasks.exe, log'
 $stops = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Stop-Process' }, $true))
 $inLoop = $true
-foreach ($s in $stops) { $par = $s.Parent; $f = $false; while ($par) { if ($par -is [Management.Automation.Language.ForEachStatementAst] -or $false) { $f = $true; break }; $par = $par.Parent }; if (-not $f) { $inLoop = $false } }
+foreach ($s in $stops) { $par = $s.Parent; $f = $false; while ($par) { if ($par -is [Management.Automation.Language.ForEachStatementAst] -and $par.Condition.Extent.Text -eq '$targets') { $f = $true; break }; $par = $par.Parent }; if (-not $f) { $inLoop = $false } }
 Assert ($stops.Count -ge 1 -and $inLoop) "kill.ps1: Stop-Process only inside a foreach over selected targets ($($stops.Count) call)"
 Assert ($kraw -notmatch '(?i)Get-Process\s+(-Name|python)|Stop-Process\s+-Name|taskkill') 'kill.ps1: never selects by process name (account is the only selector)'
-Assert ($kraw -match 'IncludeUserName') 'kill.ps1: enumerates with -IncludeUserName'
+Assert ($kraw -match 'IncludeUserName')
+$iFlag = $kraw.IndexOf('# 1. flag first'); $iTask = $kraw.IndexOf('# 1b. disable the scheduled tasks'); $iProc = $kraw.IndexOf('# 2. stop the processes'); $iFw = $kraw.IndexOf('# 3. firewall')
+Assert ($iFlag -gt 0 -and $iTask -gt $iFlag -and $iProc -gt $iTask -and $iFw -gt $iProc) 'kill.ps1: order flag -> disable tasks -> stop processes -> firewall'
+Assert ($kraw.Contains('Microsoft.PowerShell.Management') -and $kraw.Contains('Microsoft.PowerShell.Utility') -and $kraw.Contains("'NetSecurity'")) 'kill.ps1: imports Management, Utility, NetSecurity by absolute path (autoload is off)'
+Assert ($kraw -match 'owner resolution failed') 'kill.ps1: reports an error when no process reports an owner (empty result is not proof)'
+$rawApply = $RW.apply; $rawRb = $RW.rb
+Assert ($rawApply.Contains('"$ScriptsDir\*" /reset /t /c') -and $rawApply -notmatch '\$ScriptsDir /reset') 'apply: /reset only on scripts\* (children), never on scripts\ itself'
+Assert ($rawApply.Contains('/inheritance:r /grant:r "*${H}:(OI)(CI)F"') -and $rawApply.Contains("'*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'")) 'apply: grants hasna (by SID), Administrators, SYSTEM full control, inheritance removed'
+Assert ($rawApply.Contains('GetOwner') -and $RW.verify.Contains('GetOwner')) 'apply and verify check the OWNER too (owner keeps implicit WRITE_DAC)'
+Assert ($rawApply.Contains("-notmatch '^scripts") -or $rawApply.Contains("match '^scripts")) 'apply: validates the icacls /save file format before changing anything'
+Assert ($rawRb.Contains('/restore $acl /c') -and $rawRb.Contains("^(scripts")) 'rollback: restores onto D:\ULTRON from a validated backup file'
+Assert ($rawApply -match 'Stamp \$stamp' -and $rawApply -notmatch "-Stamp '") 'apply: failure messages carry the stamp' 'kill.ps1: enumerates with -IncludeUserName'
 # owner scripts: guard before YES before anything else
 foreach ($k in 'apply', 'task', 'verify', 'rb') {
     $r = $RW[$k]
@@ -69,7 +79,7 @@ function Import-Fns([hashtable]$Fn, [string[]]$Names, [string]$Tag) {
     foreach ($n in $Names) { if (-not $Fn.ContainsKey($n)) { Write-Output "FAIL  function missing: $n"; $script:bad++; continue }; $t += $Fn[$n] + "`n" }
     [IO.File]::WriteAllText($f, $t); return $f
 }
-. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog') 'kill')
+. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution') 'kill')
 
 # --- 2. Select-KillTargets: account is the only selector --------------------------------------------------------------------
 function New-Proc($Id, $User, $Path) { [pscustomobject]@{ Id = $Id; UserName = $User; Path = $Path } }
@@ -119,6 +129,9 @@ Assert (-not $plan.Ok) 'firewall: no broker block rule at all -> FAIL'
 $plan = Get-FirewallPlan @($S3, (New-Rule 'Some other rule' $false 'Block'), (New-Rule 'ULTRON-S3-agent-block-out' $false 'Block'))
 Assert ($plan.Ok -and @($plan.Enable).Count -eq 0) 'firewall: other rules (incl. disabled agent rule) are never touched'
 
+Assert ((Test-OwnerResolution @((New-Proc 1 $null 'x'), (New-Proc 2 '' 'y'))) -eq $false) 'owner resolution: all names empty -> false'
+Assert ((Test-OwnerResolution @((New-Proc 1 $null 'x'), (New-Proc 2 'PC\a' 'y'))) -eq $true -and (Test-OwnerResolution @()) -eq $false) 'owner resolution: one name -> true; empty list -> false'
+
 # --- 5. Format-KillLog ------------------------------------------------------------------------------------------------------
 $txt = Format-KillLog @{ Flag = 'created'; Targets = @($list[0]); Survivors = @(); Firewall = 'OK'; ElapsedMs = 1234; Errors = @() }
 Assert ($txt -match 'flag=created' -and $txt -match 'survivors=0' -and $txt -match '1234' -and $txt -match 'ultron-agent') 'log text names flag, survivors, elapsed ms and target owner'
@@ -143,6 +156,7 @@ Assert (-not (Test-KillAclSddl '' $H).Ok -and -not (Test-KillAclSddl 'garbage' $
 
 # --- 7. Task XML ------------------------------------------------------------------------------------------------------------
 . (Import-Fns $PA.task.Fn @('New-KillTaskXml', 'Test-KillTaskXml') 'task')
+Assert ($PA.verify.Fn.ContainsKey('Test-KillTaskXml') -and [string]::Equals($PA.verify.Fn['Test-KillTaskXml'], $PA.task.Fn['Test-KillTaskXml'], [StringComparison]::Ordinal)) 'verify: Test-KillTaskXml identical copy of task script'
 $x = New-KillTaskXml $H
 Assert ((Test-KillTaskXml $x $H).Ok) 'task XML builder output passes its own checker'
 Assert ($x -notmatch '<Triggers>' -and $x -match 'HighestAvailable' -and $x -match 'InteractiveToken' -and $x -match "<UserId>$H</UserId>") 'task XML: no trigger, HighestAvailable, InteractiveToken, UserId = SID'

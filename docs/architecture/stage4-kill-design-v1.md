@@ -7,7 +7,7 @@ Non-interactive: no prompt, no transcript, no git/hash check, no Add-Type, no pi
 1. Write `runtime\kill\KILL` (append a UTC line; existing file or folder = "present", not an error; never create `runtime\kill`; never delete KILL). First, because the broker denies every new call with E_KILLED within one request even if the process stop fails (FACT: broker.py `_killed`, absent = running, anything else = killed).
 2. Stop processes: target = process owner equals exactly `<COMPUTERNAME>\ultron-agent` or `\ultron-broker` (case-insensitive). The account is the only selector (never image name: python.exe belongs to hasna, Claude, pytest too). Null/empty owner, hasna, SYSTEM, lookalikes, other machines are never touched. Re-enumerate in rounds until none or 4.0 s; survivors = FAIL.
 3. Firewall: enable `ULTRON kill: block broker outbound` if it exists (FACT: it was never created); require `ULTRON-S3-broker-block-out` Enabled and Block, else FAIL; enable nothing else. After step 2 (NetSecurity calls are slow, ASSUMPTION).
-4. Disable tasks `ULTRON\Broker` and `ULTRON\Engine` if they exist (`C:\Windows\System32\schtasks.exe /change /disable`), so nothing restarts the processes. (Owner decision iii.)
+4. (built as step 1b, BEFORE the process stop, per verifier 2026-12-11: nothing may restart a killed process) Disable tasks `ULTRON\Broker` and `ULTRON\Engine` if they exist (`C:\Windows\System32\schtasks.exe /change /disable`), so nothing restarts the processes. (Owner decision iii.)
 5. Log `D:\ULTRON\logs\kill-<stamp>.log`; a log failure sets the exit code but never undoes an action (departure from "fail closed if audit fails": killing is the safe direction; owner decision iv).
 Idempotent: 2nd run = flag present, 0 targets.
 
@@ -33,3 +33,6 @@ Idempotent: 2nd run = flag present, 0 targets.
 - (ii) Agent/broker must not be able to run the task (recommended: no); UNVERIFIED how Task Scheduler ACLs behave. (iii) kill.ps1 disables the Broker/Engine tasks (recommended yes). (iv) log failure = exit code only. (v) 5 s target counts from the trigger, measured outside the script.
 - UNVERIFIED: Stop-Process on the (unhardened) agent without SeDebugPrivilege; `Get-Process -IncludeUserName` speed; batch logon. PID reuse between enumerate and stop is an accepted tiny race.
 - SEC-05 conditions (b) running call, (c) pending approval, (d) tool loop wait for G3; (a) idle and (e) hung broker are testable earlier.
+
+## 5. Verifier 2026-12-11 (PASS with gaps) and fixes
+Fixed: Management/Utility modules imported by path; empty owner enumeration now reports an error (`Test-OwnerResolution`); owner of scripts\ and children checked; icacls /save file format validated before and in rollback; verify reuses `Test-KillTaskXml`; tasks disabled before the stop; stamp in failure messages; EnterDebugMode failure no longer forces exit 1. Open: icacls /save-/restore pairing UNVERIFIED until the owner run; apply drops the inherited agent deny on scripts\ (agent then has no ACE: still no access, less defence in depth); verify exit 0 is Part A only.

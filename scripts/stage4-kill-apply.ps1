@@ -74,20 +74,27 @@ try {
     Write-Action "icacls $ScriptsDir /save $acl /t /c"
     & icacls.exe $ScriptsDir /save $acl /t /c | Out-Host
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $acl)) { Stop-Script 'ACL backup failed; nothing changed' }
+    $firstLine = (@([IO.File]::ReadAllText($acl) -split "`r?`n" | Where-Object { $_.Trim() -ne '' }) | Select-Object -First 1)
+    if ($null -eq $firstLine -or -not ($firstLine.Trim().TrimStart([char]0xFEFF) -match '^scripts(\\|$)')) { Stop-Script "backup file is not in the expected format (first line '$firstLine'); nothing changed" }
     Write-Action "icacls $ScriptsDir /inheritance:r /grant:r hasna, Administrators, SYSTEM (full)"
     & icacls.exe $ScriptsDir /inheritance:r /grant:r "*${H}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Host
-    if ($LASTEXITCODE -ne 0) { Stop-Script 'icacls grant failed; restore with stage4-kill-rollback.ps1 -Stamp ' }
+    if ($LASTEXITCODE -ne 0) { Stop-Script "icacls grant failed; restore with stage4-kill-rollback.ps1 -Stamp $stamp" }
     Write-Action "icacls $ScriptsDir\* /reset /t /c (children only)"
     & icacls.exe "$ScriptsDir\*" /reset /t /c | Out-Host
-    if ($LASTEXITCODE -ne 0) { Stop-Script 'icacls reset of children failed; restore with stage4-kill-rollback.ps1' }
+    if ($LASTEXITCODE -ne 0) { Stop-Script "icacls reset of children failed; restore with stage4-kill-rollback.ps1 -Stamp $stamp" }
     $sddl = (Get-Acl -LiteralPath $ScriptsDir).GetSecurityDescriptorSddlForm('Access')
     $t = Test-KillAclSddl $sddl $H
     Write-Check "read-back scripts\ DACL: $sddl"
     Write-Check "exact expected DACL: $($t.Ok) ($($t.Reason))"
     $okKids = $true
+    $ownSids = @($H, 'S-1-5-32-544', 'S-1-5-18')
+    $oSelf = (Get-Acl -LiteralPath $ScriptsDir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($ownSids -notcontains $oSelf) { $okKids = $false; Write-Check "scripts\ OWNER is $oSelf (not hasna/Administrators/SYSTEM)" }
     foreach ($f in Get-ChildItem -LiteralPath $ScriptsDir -Recurse -Force) {
         $sids = @((Get-Acl -LiteralPath $f.FullName).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)
-        $bad = @($sids | Where-Object { @($H, 'S-1-5-32-544', 'S-1-5-18') -notcontains $_ })
+        $bad = @($sids | Where-Object { $ownSids -notcontains $_ })
+        $o = (Get-Acl -LiteralPath $f.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($ownSids -notcontains $o) { $okKids = $false; Write-Check "CHILD $($f.FullName) OWNER is $o" }
         if ($bad.Count -gt 0) { $okKids = $false; Write-Check "CHILD $($f.FullName) has extra SIDs: $($bad -join ',')" }
     }
     Write-Check "every child lists only hasna, Administrators, SYSTEM: $okKids"

@@ -56,6 +56,23 @@ function Test-KillAclSddl([string]$Sddl, [string]$HasnaSid, [string]$BrokerSid =
 }
 # ---- end of shared functions -------------------------------------------------------------------------------------------
 
+# ---- copy of Test-KillTaskXml from stage4-kill-task.ps1 (test23 checks the copy is identical) ----
+function Test-KillTaskXml([string]$Xml, [string]$Sid) {
+    try { $x = [xml]$Xml } catch { return @{ Ok = $false; Reason = 'XML does not parse' } }
+    $n = { param($name) @($x.SelectNodes("//*[local-name()='$name']")) }
+    if (@(& $n 'Triggers').Count -ne 0) { return @{ Ok = $false; Reason = 'task has a Triggers element' } }
+    $ex = @(& $n 'Exec'); if ($ex.Count -ne 1) { return @{ Ok = $false; Reason = "Exec count is $($ex.Count), not 1" } }
+    $cmd = @(& $n 'Command'); $arg = @(& $n 'Arguments')
+    if ($cmd.Count -ne 1 -or $cmd[0].InnerText -cne 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe') { return @{ Ok = $false; Reason = 'command is not the absolute powershell.exe' } }
+    if ($arg.Count -ne 1 -or $arg[0].InnerText -cne '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File D:\ULTRON\scripts\kill.ps1') { return @{ Ok = $false; Reason = 'arguments differ from the expected kill.ps1 line' } }
+    $u = @(& $n 'UserId'); if ($u.Count -ne 1 -or $u[0].InnerText -cne $Sid) { return @{ Ok = $false; Reason = 'UserId is not the expected SID' } }
+    $l = @(& $n 'LogonType'); if ($l.Count -ne 1 -or $l[0].InnerText -cne 'InteractiveToken') { return @{ Ok = $false; Reason = 'LogonType is not InteractiveToken' } }
+    $r = @(& $n 'RunLevel'); if ($r.Count -ne 1 -or $r[0].InnerText -cne 'HighestAvailable') { return @{ Ok = $false; Reason = 'RunLevel is not HighestAvailable' } }
+    $t = @(& $n 'ExecutionTimeLimit'); if ($t.Count -ne 1 -or $t[0].InnerText -cne 'PT1M') { return @{ Ok = $false; Reason = 'ExecutionTimeLimit is not PT1M' } }
+    return @{ Ok = $true; Reason = 'exact' }
+}
+# ---- end of copy ----
+
 function Get-AceList([string]$Path) {
     $sd = New-Object Security.AccessControl.RawSecurityDescriptor((Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm('Access'))
     $o = @()
@@ -84,11 +101,16 @@ try {
     if ($t.Ok) { Write-Result 'PASS' 'v1-scripts-acl' 'scripts\ DACL is exactly hasna, Administrators, SYSTEM (protected)' } else { Write-Result 'FAIL' 'v1-scripts-acl' $t.Reason }
 
     $badKids = @()
+    $okOwn = @($H, 'S-1-5-32-544', 'S-1-5-18')
+    $os = (Get-Acl -LiteralPath $ScriptsDir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($okOwn -notcontains $os) { $badKids += "OWNER of scripts\ is $os" }
     foreach ($f in Get-ChildItem -LiteralPath $ScriptsDir -Recurse -Force) {
         $x = @(Get-AceList $f.FullName | Where-Object { @($H, 'S-1-5-32-544', 'S-1-5-18') -notcontains $_.Sid })
         if ($x.Count -gt 0) { $badKids += $f.FullName }
+        $oc = (Get-Acl -LiteralPath $f.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($okOwn -notcontains $oc) { $badKids += "OWNER of $($f.FullName) is $oc" }
     }
-    if ($badKids.Count -eq 0) { Write-Result 'PASS' 'v2-children-acl' 'every child of scripts\ lists only hasna, Administrators, SYSTEM' } else { Write-Result 'FAIL' 'v2-children-acl' ($badKids -join '; ') }
+    if ($badKids.Count -eq 0) { Write-Result 'PASS' 'v2-children-acl' 'scripts\ and every child: only hasna, Administrators, SYSTEM in the DACL, and owned by one of them' } else { Write-Result 'FAIL' 'v2-children-acl' ($badKids -join '; ') }
     $kp = "$ScriptsDir\kill.ps1"
     if (Test-Path -LiteralPath $kp) { Write-Result 'INFO' 'v2-kill-sha256' "$((Get-FileHash -LiteralPath $kp -Algorithm SHA256).Hash)" } else { Write-Result 'FAIL' 'v2-kill-sha256' 'kill.ps1 missing' }
 
@@ -115,8 +137,8 @@ try {
     & $Schtasks /query /tn 'ULTRON\KillSwitch' *> $null
     if ($LASTEXITCODE -eq 0) {
         $q = (& $Schtasks /query /tn 'ULTRON\KillSwitch' /xml | Out-String)
-        $ok = ($q -notmatch '<Triggers' -and $q -match 'HighestAvailable' -and $q.Contains('D:\ULTRON\scripts\kill.ps1'))
-        if ($ok) { Write-Result 'PASS' 'v5-task' 'task exists: no trigger, HighestAvailable, runs scripts\kill.ps1' } else { Write-Result 'FAIL' 'v5-task' 'task exists but differs from the design' }
+        $c = Test-KillTaskXml $q $H
+        if ($c.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the design exactly (no trigger, one action, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' $c.Reason }
     } else { Write-Result 'INFO' 'v5-task' 'task ULTRON\KillSwitch does not exist yet (created by stage4-kill-task.ps1)' }
 
     foreach ($c in '05-ACL-1', '05-ACL-2', '05-ACL-3', '05-ACL-4', '05-ACL-5') { Write-Result 'INFO' "$c" 'NOT RUN: owner-run part with -Credential launches / real broker is not built yet' }
@@ -125,6 +147,7 @@ try {
     Write-Host "$_" -ForegroundColor Red
 } finally {
     Write-Host ''
+    Write-Host "S4 KILL VERIFY PART A: $(if ($script:fail -eq 0) { 'no failures' } else { 'FAILURES' }). THIS IS NOT THE STAGE 4 PASS: 05-ACL-1..5 NOT RUN."
     Write-Host "Summary: $($script:pass) passed, $($script:fail) failed, $($script:info) info. (Part A only: 05-ACL-1..5 NOT RUN)"
     Stop-Transcript | Out-Null
 }
