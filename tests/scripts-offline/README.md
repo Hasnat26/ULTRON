@@ -16,6 +16,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offl
 | `test18-stage3a-classification.ps1` | `8A7240A6B034546AC85ABB3BD16FD9D9986F54C70B50E9B9AE3A19ACC460BF4F` | `test18 summary: 63 OK, 0 FAIL` |
 | `test19-s4-offline.ps1` (written 2026-12-09, not a copy) | `AB24B02C02DFA0BC2F1D48C46D0A6A316E82CBC98B933630171A5F19F85C9EF2` | `test19 summary: 424 OK, 0 FAIL` |
 | `test20-s5-spike-offline.ps1` (written 2026-12-09, not a copy) | `2497A585F75F46D28764581317519D5B7CDA71123433A0C74D6242AE0902B155` | `test20: 142 OK, 0 FAIL` |
+| `test22-s5-ipc-offline.ps1` (written 2026-12-11, not a copy) | `4A570485A9962DDC8ABDE34B53317E4331C0ACE127063AAFAE4DE56EE1D9C763` | `test22: 233 OK, 0 FAIL` |
 
 test20 covers `scripts\s5-pipe-spike.ps1` (guards, verdicts, generated Python compiles, length guard, copies of the S4
 shared block and launch helpers identical to s4-verify) and runs the real server/client pair as the current user on a
@@ -32,3 +33,10 @@ S4.0.2 (2026-12-09): section 8 tests the s4-verify Part B launcher: code through
 current user, no -Credential, no password), the 500-character command-line guard (the old -c base64 form is 6602
 characters), ASCII-only code, and simulated launchers (every start fails; run 163331 replayed; canary leak) that must
 reach the verdict lines without an exception. Its scratch files stay in `.pytest_tmp\s4-offline-<stamp>\partb`.
+test22 covers the S5.5 owner-run scripts `s5-sidfile.ps1`, `s5-sidfile-rollback.ps1`, `s5-ipc-verify.ps1`, `s5-ipc-owner-kill.ps1` and
+`tests\ipc\g0_cases.json`: pure guards and verdicts via the AST, shared copies identical (S4 block, launch helpers, spike/harden preludes,
+`tests\security\pipe_client.py`), SID file text accepted/rejected by the broker's own `parse_sid_file`, ACL guards, rollback plans, preflight,
+every G0 case in-process against a temporary Broker, mutation test of the expectation table, generated Python compiled with `-I` on both
+interpreters, the scripts started unelevated stop at `not elevated`, and a REAL end-to-end run of `Invoke-IpcVerify` as the current user in
+broker TEST MODE (throw-away pipe, root `.pytest_tmp\s55-offline-<stamp>\s55-<stamp>`, no -Credential): it is a logic check and negative
+control, not S5.5 evidence (agent = broker = hasna, so the identity checks must not pass). Scratch folders stay in `.pytest_tmp`.
