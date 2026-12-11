@@ -114,7 +114,11 @@ def test_chat_refusals_do_not_reach_the_engine(box, kw, code):
 def test_chat_bad_bodies(box):
     h = {"Content-Type": "application/json"}
     for body in (b"not json", b"[]", b'{"text": 5}', b'{"text": ""}', b'{"text": "a", "x": 1}', b'{"text": "' + b"a" * 5000 + b'"}'):
-        assert box.req("POST", "/chat", body, headers=h)[0] in (400, 413), body
+        try:
+            assert box.req("POST", "/chat", body, headers=h)[0] in (400, 413), body
+        except ConnectionError:
+            # the server may close an oversize upload before the client finished sending (race); still refused, checked below
+            assert len(body) > 4096, body
     assert box.engine.turns == []
 
 

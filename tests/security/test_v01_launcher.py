@@ -22,13 +22,20 @@ class R:
     pass
 
 
+def _ps51_env():
+    """Windows PowerShell 5.1 cannot load its Security module (Get-Acl) when the parent shell is PowerShell 7 and passes its
+    PSModulePath down; the real launcher is started from Windows PowerShell 5.1, so the test does the same (fails closed otherwise)."""
+    import os
+    return {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+
+
 def ps(script, *args, timeout=120):
     """Output goes to FILES: the launcher's children inherit pipes and would keep a pipe-reading parent waiting for them to end."""
     import tempfile
     d = REPO / ".pytest_tmp"
     d.mkdir(exist_ok=True)
     with tempfile.TemporaryFile(dir=d) as o, tempfile.TemporaryFile(dir=d) as e:
-        p = subprocess.run(PS + [str(REPO / "scripts" / script), *args], stdout=o, stderr=e, stdin=subprocess.DEVNULL, timeout=timeout)
+        p = subprocess.run(PS + [str(REPO / "scripts" / script), *args], stdout=o, stderr=e, stdin=subprocess.DEVNULL, timeout=timeout, env=_ps51_env())
         o.seek(0)
         e.seek(0)
         r = R()
