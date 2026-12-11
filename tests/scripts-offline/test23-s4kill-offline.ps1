@@ -187,6 +187,42 @@ Assert ($RW.verify -match "(?s)ExpectedKillSha256.{0,400}v2-kill-sha256") 'verif
 Assert ($kraw.Contains('LOG WRITE FAILED') -and $kraw -match '(?m)^if \(\$logFailed\) \{ Write-Host ''[^'']*'' -ForegroundColor Red \}$') 'kill.ps1: a failed log write is printed loudly (single Write-Host line, no exit/throw: only the exit code changes)'
 Assert ($RW.rb.Contains('ULTRON\KillSwitch') -and $RW.task.Contains("Stop-Script 'schtasks /create failed") ) 'task/rollback names the task'
 
+# --- 7c. icacls /save file format (real UTF-16LE output; a UTF-8 fixture hid this on the first owner run, 2026-12-11) -----------
+foreach ($k2 in 'apply', 'rb') { . (Import-Fns $PA[$k2].Fn @('Get-AclSaveText', 'Test-AclSaveFile') "aclsave-$k2") }
+Assert ($PA.apply.Fn.ContainsKey('Get-AclSaveText') -and $PA.rb.Fn.ContainsKey('Get-AclSaveText') -and [string]::Equals($PA.apply.Fn['Get-AclSaveText'], $PA.rb.Fn['Get-AclSaveText'], [StringComparison]::Ordinal) -and [string]::Equals($PA.apply.Fn['Test-AclSaveFile'], $PA.rb.Fn['Test-AclSaveFile'], [StringComparison]::Ordinal)) 'apply and rollback use identical Get-AclSaveText / Test-AclSaveFile'
+Assert (-not ($RW.apply -match 'ReadAllText\(\$acl\)') -and -not ($RW.rb -match 'ReadAllText\(\$acl\)')) 'apply and rollback no longer decode the .acl file with ReadAllText (wrong encoding)'
+$aclDir = "$Tmp\aclsave"; New-Item -ItemType Directory -Path "$aclDir\scripts\sub" -Force | Out-Null
+[IO.File]::WriteAllText("$aclDir\scripts\a.ps1", 'x'); [IO.File]::WriteAllText("$aclDir\scripts\sub\b.ps1", 'y')
+$realAcl = "$aclDir\real.acl"
+& "$env:SystemRoot\System32\icacls.exe" "$aclDir\scripts" /save $realAcl /t /c | Out-Null
+Assert ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $realAcl)) 'fixture: real icacls /save of a throwaway scripts folder worked'
+$rb0 = [IO.File]::ReadAllBytes($realAcl)
+Assert ($rb0.Length -gt 10 -and (($rb0[0] -eq 0xFF -and $rb0[1] -eq 0xFE) -or $rb0[1] -eq 0)) 'fixture: real icacls output is UTF-16LE (the format that broke the first owner run)'
+$tr = Test-AclSaveFile $realAcl
+Assert ($tr.Ok) "REAL icacls /save file accepted ($($tr.Reason); first line '$($tr.FirstLine)')"
+Assert ($tr.FirstLine -ceq 'scripts') 'first line decoded cleanly as "scripts" (no NULs, no BOM)'
+$txt = 'scripts' + "`r`n" + 'D:AI(A;OICI;FA;;;SY)' + "`r`n" + 'scripts\a.ps1' + "`r`n" + 'D:AI(A;;FA;;;SY)' + "`r`n"
+$f16 = "$aclDir\u16.acl"; [IO.File]::WriteAllBytes($f16, [Text.Encoding]::Unicode.GetBytes($txt))
+Assert ((Test-AclSaveFile $f16).Ok) 'UTF-16LE with NO BOM accepted'
+$f16b = "$aclDir\u16bom.acl"; [IO.File]::WriteAllBytes($f16b, [Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes($txt))
+Assert ((Test-AclSaveFile $f16b).Ok) 'UTF-16LE with BOM accepted'
+$f8 = "$aclDir\u8.acl"; [IO.File]::WriteAllBytes($f8, (New-Object Text.UTF8Encoding($false)).GetBytes($txt))
+Assert ((Test-AclSaveFile $f8).Ok) 'UTF-8 accepted (fallback)'
+$fbad = "$aclDir\bad.acl"; [IO.File]::WriteAllBytes($fbad, [Text.Encoding]::Unicode.GetBytes("evil\path`r`nD:AI(A;;FA;;;SY)`r`n"))
+Assert (-not (Test-AclSaveFile $fbad).Ok) 'a save of another folder (first line not scripts) is rejected'
+$fone = "$aclDir\one.acl"; [IO.File]::WriteAllBytes($fone, [Text.Encoding]::Unicode.GetBytes("scripts`r`n"))
+Assert (-not (Test-AclSaveFile $fone).Ok) 'a file with only one line is rejected'
+$fmix = "$aclDir\mix.acl"; [IO.File]::WriteAllBytes($fmix, [Text.Encoding]::Unicode.GetBytes($txt + "icacls /grant evil`r`n"))
+Assert (-not (Test-AclSaveFile $fmix).Ok) 'a foreign line inside the file is rejected'
+Assert (-not (Test-AclSaveFile "$aclDir\missing.acl").Ok -and -not (Test-AclSaveFile $aclDir).Ok) 'missing file / folder fails closed'
+$fgar = "$aclDir\gar.acl"; [IO.File]::WriteAllBytes($fgar, [byte[]](0, 1, 2, 3, 255, 254, 0, 0, 7))
+Assert (-not (Test-AclSaveFile $fgar).Ok) 'binary garbage fails closed'
+$fempty = "$aclDir\empty.acl"; [IO.File]::WriteAllBytes($fempty, [byte[]]@())
+Assert (-not (Test-AclSaveFile $fempty).Ok) 'empty file fails closed'
+Assert ($RW.apply -match '(?s)Test-AclSaveFile \$acl.{0,400}nothing changed' -and $RW.rb -match 'Test-AclSaveFile \$acl') 'apply and rollback call Test-AclSaveFile on the backup (apply before any change)'
+$iChk = $RW.apply.IndexOf('Test-AclSaveFile $acl'); $iChg = $RW.apply.IndexOf('/inheritance:r /grant:r "*')
+Assert ($iChk -gt 0 -and $iChg -gt $iChk) 'apply: backup format check comes BEFORE the first ACL change'
+
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
