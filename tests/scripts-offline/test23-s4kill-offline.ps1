@@ -78,7 +78,7 @@ function Import-Fns([hashtable]$Fn, [string[]]$Names, [string]$Tag) {
     foreach ($n in $Names) { if (-not $Fn.ContainsKey($n)) { Write-Output "FAIL  function missing: $n"; $script:bad++; continue }; $t += $Fn[$n] + "`n" }
     [IO.File]::WriteAllText($f, $t); return $f
 }
-. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution', 'Get-KillImages', 'ConvertTo-KillImagePath', 'Test-KillImage', 'Get-UnresolvedSuspects', 'Get-KillSurvivors') 'kill')
+. (Import-Fns $PA.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog', 'Test-OwnerResolution', 'Get-KillImages', 'ConvertTo-KillImagePath', 'Test-KillImage', 'Get-UnresolvedSuspects', 'Get-KillSurvivors', 'Get-EffectiveImages') 'kill')
 
 # --- 2. Select-KillTargets: account is the only selector --------------------------------------------------------------------
 function New-Proc($Id, $User, $Path) { [pscustomobject]@{ Id = $Id; UserName = $User; Path = $Path } }
@@ -374,5 +374,17 @@ Assert ($txt3 -match 'survivors=0' -and $txt3 -notmatch 'UNRESOLVED') 'log witho
 $rawKill = [IO.File]::ReadAllText("$Repo\scripts\kill.ps1")
 Assert ($rawKill.Contains("'CimCmdlets'") -and $rawKill.Contains('Win32_Process')) 'kill.ps1 reads image paths through Win32_Process (CimCmdlets imported by absolute path)'
 Assert ($rawKill -notmatch 'CommandLine') 'kill.ps1 never uses CommandLine (a process can rewrite it)'
+
+# --- 2c. verifier gaps (kill.ps1 fix review) -------------------------------------------------------------------------------------------------
+$allBlind = @((NP 1 '' $BP), (NP 2 '' $AP2), (NP 3 '' 'C:\Windows\System32\svchost.exe' 'svchost.exe'))
+Assert (@(Get-EffectiveImages $allBlind $IMG).Count -eq 0) 'G1: when NO process reports an owner the image selector is switched off (a hasna/SYSTEM process on the image must not be killed blind)'
+Assert (@(Get-EffectiveImages $mix $IMG).Count -eq 2) 'G1b: with at least one resolved owner the image selector stays on'
+function NL($Id, $User, $Path, $Listed) { $o = NP $Id $User $Path; $o | Add-Member -NotePropertyName OwnerListed -NotePropertyValue $Listed; $o }
+Assert (@(Select-KillTargets @((NL 70 '' $BP $false)) $acc $IMG).Count -eq 0) 'G2: a process missing from the owner listing (started between the two enumerations / pid reused) is not killed on the image alone'
+Assert (@(Select-KillTargets @((NL 71 '' $BP $true)) $acc $IMG).Count -eq 1) 'G2b: listed with an empty owner + exact image is still a target'
+Assert (@(Get-UnresolvedSuspects @((NL 70 '' $BP $false)) $acc $IMG).Count -eq 1) 'G2c: the unlisted python is a SUSPECT (exit 1, next round re-checks it)'
+$k3 = [IO.File]::ReadAllText("$Repo\scripts\kill.ps1")
+Assert ($k3 -match 'if \(\$_\.CreationDate\)' -and $k3 -match 'StartTime') 'G3: null CreationDate / StartTime is guarded in the snapshot'
+Assert ($k3 -notmatch 'the account is the ONLY selector') 'stale wording removed from kill.ps1'
 
 Finish
