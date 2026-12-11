@@ -17,6 +17,7 @@ from ultron.engine import Engine
 from ultron.models import OllamaModel, StubModel
 
 WORKSPACE = r"D:\ULTRON\workspace"
+_TEST_PIPE = re.compile(r"\\\\\.\\pipe\\ultron-test-[0-9a-f]{16}\Z")
 _OLLAMA = re.compile(r"ollama:([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\Z")
 
 
@@ -29,17 +30,27 @@ def make_model(spec: str):
     raise ValueError("model spec must be 'stub' or 'ollama:<model name>'")
 
 
-def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE):
+def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None):
     engine = Engine(broker or BrokerClient(), make_model(model_spec), workspace)
-    return ChatServer(engine, token), engine
+    return ChatServer(engine, token, on_stop), engine
 
 
-def main(token: str, model_spec: str = "stub") -> int:
+def _stop_soon() -> None:
+    threading.Timer(0.4, lambda: os._exit(0)).start()
+
+
+def main(token: str, model_spec: str = "stub", test_pipe: str | None = None, test_workspace: str | None = None) -> int:
     if not isinstance(token, str) or len(token) < 32:
         sys.stderr.write("ULTRON-ENGINE STARTUP FAIL token: missing or too short\n")
         return 2
     try:
-        srv, _ = build(token, model_spec)
+        if test_pipe is None:
+            broker, ws = None, WORKSPACE
+        else:   # test mode (offline tests only): a test pipe name and a workspace inside .pytest_tmp
+            if not _TEST_PIPE.match(test_pipe) or not test_workspace or ".pytest_tmp" not in test_workspace:
+                raise ValueError("test arguments refused")
+            broker, ws = BrokerClient(test_pipe), test_workspace
+        srv, _ = build(token, model_spec, broker, ws, _stop_soon)
         port = srv.start()
     except Exception as exc:   # noqa: BLE001
         sys.stderr.write("ULTRON-ENGINE STARTUP FAIL %s: %s\n" % (type(exc).__name__, re.sub(r"[^\x20-\x7e]", "?", str(exc))[:200]))

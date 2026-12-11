@@ -42,6 +42,15 @@
       .then(function () { busy = false; send.disabled = false; msg.focus(); });
   }
 
+  function stop() {
+    fetch("/stop", { method: "POST", headers: { "X-Ultron-Token": token }, cache: "no-store" })
+      .then(function () { add("t deny", "ULTRON engine stopped. Close this tab. (The broker is stopped by the run window or stop-ultron.ps1.)"); })
+      .catch(function () { add("t deny", "Could not reach ULTRON; it may already be stopped."); });
+    send.disabled = true;
+    busy = true;
+  }
+
+  document.getElementById("stop").addEventListener("click", stop);
   send.addEventListener("click", submit);
   msg.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { submit(); } });
   add("a", "ULTRON v0.1 ready. Type: list files, read <name>, create <name> with <text>.");

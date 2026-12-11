@@ -2,7 +2,8 @@
 
 Browser-facing rules are the orb gateway's (DL-055/056): exact Host, foreign Origin and cross-site fetch refused, per-start token
 compared with hmac.compare_digest, security headers (CSP etc.) on EVERY response, assets in memory and SHA-256 pinned (a mismatch
-refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /orb.js /orb.css, GET /state (token), POST /chat (token).
+refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /orb.js /orb.css, GET /state (token), POST /chat (token), POST /stop (token; only when the
+engine process gave an on_stop callback: the owner's way to end the engine).
 This module never imports the broker or the pipe: the engine object it is given is its only way to anything.
 """
 from __future__ import annotations
@@ -51,8 +52,9 @@ def _clean_reply(r) -> dict:
 
 
 class ChatServer:
-    def __init__(self, engine, token: str | None = None) -> None:
+    def __init__(self, engine, token: str | None = None, on_stop=None) -> None:
         self.engine = engine
+        self.on_stop = on_stop
         self.token = token or secrets.token_urlsafe(32)
         self.bound_host = "127.0.0.1"
         self.port = 0
@@ -131,6 +133,11 @@ class ChatServer:
                 if self.command not in ("GET", "HEAD", "POST"):
                     return self._send(405, allow="GET, HEAD, POST")
                 if self.command == "POST":
+                    if path == "/stop" and srv.on_stop is not None:
+                        if not self._authed():
+                            return self._send(401)
+                        srv.on_stop()   # only schedules the exit; the answer below is still sent
+                        return self._json(200, {"stopping": True})
                     if path != "/chat":
                         return self._send(405 if path in _ASSETS or path == "/state" else 404, allow="GET, HEAD")
                     return self._chat()

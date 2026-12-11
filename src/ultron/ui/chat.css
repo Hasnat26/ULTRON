@@ -10,3 +10,4 @@
 #msg { flex: 1; padding: 0.7rem; background: #0b0603; color: #ffd9a0; border: 1px solid #ff8a00; font: inherit; outline: none; }
 #send { padding: 0 1.2rem; background: #ff8a00; color: #050302; border: 0; font: inherit; font-weight: bold; cursor: pointer; }
 #send:disabled { background: #6b3a00; cursor: default; }
+#stop { padding: 0 1rem; background: #3a0a0a; color: #ff6b5e; border: 1px solid #ff3b30; font: inherit; cursor: pointer; }

@@ -183,3 +183,24 @@ def test_chat_server_does_not_import_the_broker_pipe_or_client():
     t = ast.parse((SRC / "chat_server.py").read_text())
     mods = {n.module for n in ast.walk(t) if isinstance(n, ast.ImportFrom) and n.module} | {a.name for n in ast.walk(t) if isinstance(n, ast.Import) for a in n.names}
     assert not any("broker" in (m or "") for m in mods), mods
+
+
+def test_stop_route_needs_token_and_calls_back_only_when_given():
+    hits = []
+    srv = ChatServer(FakeEngine(), token="t" * 43, on_stop=lambda: hits.append(1))
+    port = srv.start()
+    try:
+        def post(tok):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            h = {"X-Ultron-Token": tok} if tok else {}
+            c.request("POST", "/stop", headers=h)
+            return c.getresponse().status
+        assert post(None) == 401 and post("bad") == 401 and hits == []
+        assert post("t" * 43) == 200 and hits == [1]
+    finally:
+        srv.stop()
+    b = Box()
+    try:
+        assert b.req("POST", "/stop")[0] == 404
+    finally:
+        b.srv.stop()
