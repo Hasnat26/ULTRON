@@ -44,9 +44,13 @@ $pins = @{}
 foreach ($k in 'apply', 'verify') { $m = [regex]::Match($RW[$k], "\`$ExpectedKillSha256 = '([0-9A-F]{64})'"); $pins[$k] = if ($m.Success) { $m.Groups[1].Value } else { '' } }
 $real = (Get-FileHash -LiteralPath "$Repo\scripts\kill.ps1" -Algorithm SHA256).Hash
 $vk = [IO.File]::ReadAllText("$Repo\scripts\stage4-kill-verify.ps1"); $vm = [regex]::Match($vk, "\`$ExpectedKillSha256 = '([0-9A-F]{64})'")
+$rbm = [regex]::Match($RW.rb, "\` = '([0-9A-F]{64})'"); Assert ($rbm.Success -and $rbm.Groups[1].Value -ceq $real) 'rollback pin = SHA-256 of scripts\kill.ps1'
 Assert ($pins.apply -ceq $real -and $pins.verify -ceq $real -and $vm.Success -and $vm.Groups[1].Value -ceq $real) 'apply pin = verify pin = stage4-kill-verify pin = SHA-256 of scripts\kill.ps1'
 # shared copies identical
 $TK = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"
+$RB4 = Get-Parsed "$Repo\scripts\stage4-kill-rollback.ps1"
+Assert ([string]::Equals($PA.rb.Fn['Get-AclSaveText'], $RB4.Fn['Get-AclSaveText'], [StringComparison]::Ordinal)) 'rb : Get-AclSaveText identical to stage4-kill-rollback.ps1'
+Assert ([string]::Equals($PA.rb.Fn['Invoke-Native'], $TK.Fn['Invoke-Native'], [StringComparison]::Ordinal)) 'rb : Invoke-Native identical to stage4-kill-task.ps1'
 foreach ($k in 'apply', 'verify') { Assert ($PA[$k].Fn.ContainsKey('Invoke-Native') -and [string]::Equals($PA[$k].Fn['Invoke-Native'], $TK.Fn['Invoke-Native'], [StringComparison]::Ordinal)) "$k : Invoke-Native identical to stage4-kill-task.ps1" }
 foreach ($n in 'Test-KillCopySddl', 'Get-BytesSha256Hex', 'Test-KillCopyDest') { Assert ($PA.apply.Fn.ContainsKey($n) -and $PA.verify.Fn.ContainsKey($n) -and [string]::Equals($PA.apply.Fn[$n], $PA.verify.Fn[$n], [StringComparison]::Ordinal)) "$n identical in apply and verify" }
 Assert ($PA.rb.Fn.ContainsKey('Test-KillCopyDest') -and [string]::Equals($PA.rb.Fn['Test-KillCopyDest'], $PA.apply.Fn['Test-KillCopyDest'], [StringComparison]::Ordinal) -and [string]::Equals($PA.rb.Fn['Get-BytesSha256Hex'], $PA.apply.Fn['Get-BytesSha256Hex'], [StringComparison]::Ordinal)) 'rb : Test-KillCopyDest and Get-BytesSha256Hex identical to apply'
@@ -95,7 +99,7 @@ Assert (-not (Test-KillCopySddl ($goodDir + '(A;OICI;0x1200a9;;;BU)') $H 'Folder
 
 # --- Test-KillCopyDest ----------------------------------------------------------------------------------------------------------------
 foreach ($d in 'C:\Program Files\ULTRON', 'C:\Program Files\ULTRON-kill', 'C:\Windows\ULTRON') { Assert ((Test-KillCopyDest $d $Repo).Ok) "dest accepted: $d" }
-foreach ($d in '', 'ULTRON', '.\ULTRON', 'C:\', 'C:', 'C:\Program Files\..\Users\x', 'D:\ULTRON', 'D:\ULTRON\scripts', 'd:\ultron\runtime', 'C:\Program Files\ULTRON\', '\\server\share\x', 'C:\Program Files\ULTRON\a\b', 'C:\ProgramData\Claude\x', 'C:\Users\hasna\x', 'C:\Program Files\UL*ON', 'C:\Program Files\ULTRON:ads', 'D:\other') {
+foreach ($d in 'D:\ULTRON.\scripts', 'D:\ULTRON \logs', 'C:\Program Files\ULTRON.', 'C:\Program Files\ULTRON ', 'C:\Program Files.\ULTRON', '', 'ULTRON', '.\ULTRON', 'C:\', 'C:', 'C:\Program Files\..\Users\x', 'D:\ULTRON', 'D:\ULTRON\scripts', 'd:\ultron\runtime', 'C:\Program Files\ULTRON\', '\\server\share\x', 'C:\Program Files\ULTRON\a\b', 'C:\ProgramData\Claude\x', 'C:\Users\hasna\x', 'C:\Program Files\UL*ON', 'C:\Program Files\ULTRON:ads', 'D:\other') {
     Assert (-not (Test-KillCopyDest $d $Repo).Ok) "dest refused: '$d'"
 }
 
@@ -129,12 +133,13 @@ $threw = $false; try { Move-KillCopyInstall $d1 $st3 '20260101-000002' | Out-Nul
 Assert ($threw -and [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$d1\kill.ps1")) -eq "two`n") 'Move-KillCopyInstall refuses to overwrite an existing prev (same stamp) and keeps kill.ps1'
 
 # --- record round trip and rollback plan -----------------------------------------------------------------------------------------------
+$script:ExpectedKillSha256 = $pin
 $rec = @{ Stamp = '20260101-000002'; Dest = 'C:\Program Files\ULTRON'; Created = '1'; FileExisted = '0'; Prev = ''; Staging = 'kill.ps1.staging-20260101-000002'; Sha256 = $pin; AclBackup = '' }
 $txt = Format-KillCopyRecord $rec
 Assert ($txt -cmatch '^[\x00-\x7F]*$' -and $txt -notmatch "`r" -and $txt.EndsWith("`n")) 'record: ASCII, LF'
 $back = ConvertFrom-KillCopyRecord $txt $Repo
 Assert ($back.Ok -and $back.Rec.Dest -ceq $rec.Dest -and $back.Rec.Created -ceq '1' -and $back.Rec.Sha256 -ceq $pin -and $back.Rec.Stamp -ceq $rec.Stamp) 'record round trip'
-foreach ($mut in @(@('dest=C:\Program Files\ULTRON', 'dest=D:\ULTRON\scripts'), @('dest=C:\Program Files\ULTRON', 'dest=C:\Users\hasna'), @('staging=kill.ps1.staging-20260101-000002', 'staging=..\evil.ps1'), @('sha256=' + $pin, 'sha256=xyz'), @('stamp=20260101-000002', 'stamp=bad'), @('created=1', 'created=2'))) {
+foreach ($mut in @(@('dest=C:\Program Files\ULTRON', 'dest=D:\ULTRON\scripts'), @('dest=C:\Program Files\ULTRON', 'dest=C:\Users'), @('staging=kill.ps1.staging-20260101-000002', 'staging=..\evil.ps1'), @(('sha256=' + $pin), 'sha256=xyz'), @('stamp=20260101-000002', 'stamp=bad'), @('created=1', 'created=2'))) {
     Assert (-not (ConvertFrom-KillCopyRecord $txt.Replace($mut[0], $mut[1]) $Repo).Ok) "record refused: $($mut[1])"
 }
 Assert (-not (ConvertFrom-KillCopyRecord ($txt + "extra=1`n") $Repo).Ok -and -not (ConvertFrom-KillCopyRecord '' $Repo).Ok) 'record refused: unknown key, empty'
@@ -142,7 +147,7 @@ $rec2 = @{} + $rec; $rec2.Prev = 'kill.ps1.prev-20260101-000002'; $rec2.Created 
 Assert ((ConvertFrom-KillCopyRecord (Format-KillCopyRecord $rec2) $Repo).Ok) 'record with a prev name accepted'
 $p = Get-KillCopyRollbackPlan $rec @{ FileHash = $pin; PrevExists = $false; StagingExists = $false }
 Assert ($p.Ok -and $p.DeleteFile -and -not $p.RestorePrev -and -not $p.DeleteStaging) 'rollback plan: first install -> delete our file only'
-$p = Get-KillCopyRollbackPlan $rec2 @{ FileHash = $pin; PrevExists = $true; StagingExists = $true }
+$p = Get-KillCopyRollbackPlan $rec2 @{ FileHash = $pin; PrevExists = $true; StagingExists = $true; StagingHash = $pin }
 Assert ($p.Ok -and $p.DeleteFile -and $p.RestorePrev -and $p.DeleteStaging) 'rollback plan: update -> delete ours, restore prev, delete staging'
 $p = Get-KillCopyRollbackPlan $rec @{ FileHash = ('C' * 64); PrevExists = $false; StagingExists = $false }
 Assert (-not $p.Ok -and -not $p.DeleteFile) 'rollback plan: file content is not what apply installed -> STOP, delete nothing'
@@ -150,6 +155,31 @@ $p = Get-KillCopyRollbackPlan $rec2 @{ FileHash = $pin; PrevExists = $false; Sta
 Assert (-not $p.Ok) 'rollback plan: record says prev exists but it is gone -> STOP'
 $p = Get-KillCopyRollbackPlan $rec @{ FileHash = ''; PrevExists = $false; StagingExists = $false }
 Assert ($p.Ok -and -not $p.DeleteFile) 'rollback plan: file already absent -> nothing to delete'
+$p = Get-KillCopyRollbackPlan $rec2 @{ FileHash = $pin; PrevExists = $true; StagingExists = $true; StagingHash = ('D' * 64) }
+Assert (-not $p.Ok -and -not $p.DeleteStaging) 'rollback plan: staging file with other bytes -> STOP, nothing deleted'
+$aclGood = "scripts\
+" + 'x'
+$goodAcl = "ULTRON
+D:PAI(A;OICI;FA;;;BA)
+ULTRON\kill.ps1
+D:PAI(A;;FA;;;BA)
+ULTRON\kill.ps1.prev-20260101-000002
+D:AI(A;;FA;;;BA)
+"
+Assert ((Test-KillCopyAclSave $goodAcl 'ULTRON').Ok) 'acl save: accepted (leaf, kill.ps1, kill.ps1.prev-*)'
+foreach ($badAcl in @("ULTRON
+D:P(A;;FA;;;BA)
+Other\x
+D:P(A;;FA;;;BA)
+", "Foo
+D:P(A;;FA;;;BA)
+", "ULTRON
+ULTRON\evil.dll
+D:P(A;;FA;;;BA)
+", "ULTRON\sub\kill.ps1
+D:P(A;;FA;;;BA)
+", "ULTRON
+", '')) { Assert (-not (Test-KillCopyAclSave $badAcl 'ULTRON').Ok) 'acl save refused: forged/foreign/empty content' }
 Assert ((Test-KillCopyFolderRemovable $rec 0) -and -not (Test-KillCopyFolderRemovable $rec 1) -and -not (Test-KillCopyFolderRemovable $rec2 0)) 'folder removable only if apply created it and it is empty'
 
 # --- owner scripts started unelevated stop at the guard -------------------------------------------------------------------------------
