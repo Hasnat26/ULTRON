@@ -66,7 +66,7 @@ Expect: no output.
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test25-s4e2e-offline.ps1 | Select-Object -Last 1
 ```
-Expect: `test25: 103 OK, 0 FAIL` (test23 `196 OK`, test24 `121 OK`).
+Expect: `test25: 103 OK, 0 FAIL` (test23 `196 OK`, test24 `124 OK`).
 ```powershell
 Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\stage4-kill-verify.ps1'
 ```

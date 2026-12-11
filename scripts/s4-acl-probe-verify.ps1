@@ -222,7 +222,7 @@ except Exception as e:
     out('whoami-sid', 'ERROR', 'exc=%s' % type(e).__name__)
 
 if ACCT == 'agent':
-    acc('ctl-positive', P_WORKSPACE, 0x1, 3, 0x02000000)
+    acc('ctl-positive', sys.executable, 0x1, 3, 0)
     acc('ctl-missing', P_WORKSPACE + '\\s4probe-missing-' + NONCE, 0x1, 3, 0)
 else:
     acc('ctl-positive', P_KILLFLAG, 0x1, 3, 0)
@@ -302,7 +302,7 @@ function Compare-ProbeState($Before, $After) {
     $d = @()
     $keys = @(@($Before.Keys) + @($After.Keys) | Select-Object -Unique)
     foreach ($k in $keys) {
-        $b = $null; $a = $null; if ($Before.ContainsKey($k)) { $b = "$($Before[$k])" }; if ($After.ContainsKey($k)) { $a = "$($After[$k])" }
+        $b = $null; $a = $null; if ($Before.Contains($k)) { $b = "$($Before[$k])" }; if ($After.Contains($k)) { $a = "$($After[$k])" }
         if ($null -eq $b -or $null -eq $a -or $b -cne $a) { $d += $k }
     }
     return $d
@@ -344,12 +344,16 @@ function Read-ProbeFile([string]$Path) {
 function Get-StreamNames([string]$Path) {
     try { return (@(Get-Item -LiteralPath $Path -Stream * -Force | ForEach-Object { $_.Stream } | Sort-Object) -join ',') } catch { return "unreadable: $($_.Exception.Message)" }
 }
+# One line per file or folder under $Dir (folders have no Length: they show 'dir'); throws if the folder cannot be listed.
+function Get-ChildrenSummary([string]$Dir) {
+    return (@(Get-ChildItem -LiteralPath $Dir -Recurse -Force | ForEach-Object { "$($_.FullName)|$(if ($_.PSIsContainer) { 'dir' } else { $_.Length })|$($_.LastWriteTimeUtc.Ticks)" } | Sort-Object) -join ';')
+}
 # The owner-side state that the probes must not change. Never throws: an unreadable item is recorded as text (a difference later shows it).
 function Get-ProbeState([string]$Task) {
     $s = [ordered]@{}
     try { $s.KillSha = Get-FileSha256Hex $KillPs1 } catch { $s.KillSha = "unreadable: $($_.Exception.Message)" }
     try { $s.Sddl = (Get-Acl -LiteralPath $ScriptsDir).GetSecurityDescriptorSddlForm('Owner,Access') + '|' + (Get-Acl -LiteralPath $KillPs1).GetSecurityDescriptorSddlForm('Owner,Access') + '|' + (Get-Acl -LiteralPath $KillDir).GetSecurityDescriptorSddlForm('Owner,Access') } catch { $s.Sddl = "unreadable: $($_.Exception.Message)" }
-    try { $s.Children = (@(Get-ChildItem -LiteralPath $ScriptsDir -Recurse -Force | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" } | Sort-Object) -join ';') } catch { $s.Children = "unreadable: $($_.Exception.Message)" }
+    try { $s.Children = Get-ChildrenSummary $ScriptsDir } catch { $s.Children = "unreadable: $($_.Exception.Message)" }
     $s.Streams = (Get-StreamNames $KillPs1) + '|' + (Get-StreamNames $ScriptsDir)
     $s.KillDirList = try { (@(Get-ChildItem -LiteralPath $KillDir -Force | ForEach-Object { $_.Name } | Sort-Object) -join ',') } catch { "unreadable: $($_.Exception.Message)" }
     if (Test-Path -LiteralPath $KillFlag -PathType Leaf) { try { $s.FlagSha = Get-FileSha256Hex $KillFlag } catch { $s.FlagSha = "unreadable: $($_.Exception.Message)" } } else { $s.FlagSha = 'absent' }
