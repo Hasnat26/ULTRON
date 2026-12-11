@@ -62,8 +62,8 @@ function Get-SidMachine([string]$S) { if ($S -cmatch '^S-1-5-21-([0-9]+-[0-9]+-[
 # Text of the file: exactly the three lines the broker parser accepts (broker_service.parse_sid_file). Throws on bad SIDs.
 function New-SidFileText([string]$BrokerSid, [string]$AgentSid, [string]$OwnerSid) {
     foreach ($s in $BrokerSid, $AgentSid, $OwnerSid) { if (-not (Test-SidText $s)) { throw "not a local account SID: '$s'" } }
-    if ((@($BrokerSid, $AgentSid, $OwnerSid) | Select-Object -Unique).Count -ne 3) { throw 'the three SIDs must be distinct' }
-    if ((@($BrokerSid, $AgentSid, $OwnerSid | ForEach-Object { Get-SidMachine $_ }) | Select-Object -Unique).Count -ne 1) { throw 'the three SIDs must come from one machine' }
+    if (@(@($BrokerSid, $AgentSid, $OwnerSid) | Select-Object -Unique).Count -ne 3) { throw 'the three SIDs must be distinct' }
+    if (@(@($BrokerSid, $AgentSid, $OwnerSid) | ForEach-Object { Get-SidMachine $_ } | Select-Object -Unique).Count -ne 1) { throw 'the three SIDs must come from one machine' }
     return "broker=$BrokerSid`nagent=$AgentSid`nowner=$OwnerSid`n"
 }
 # Pure mirror of broker_service.parse_sid_file: @{ Ok; Reason }. (test22 compares both parsers on the same inputs.)
@@ -80,7 +80,7 @@ function Test-SidFileText([string]$Text) {
         if (@('broker', 'agent', 'owner') -cnotcontains $k -or $seen.ContainsKey($k) -or -not (Test-SidText $v)) { return @{ Ok = $false; Reason = 'bad line' } }
         $seen[$k] = $v
     }
-    if ((@($seen.Values) | Select-Object -Unique).Count -ne 3 -or (@($seen.Values | ForEach-Object { Get-SidMachine $_ }) | Select-Object -Unique).Count -ne 1) { return @{ Ok = $false; Reason = 'SIDs not distinct or not from one machine' } }
+    if (@(@($seen.Values) | Select-Object -Unique).Count -ne 3 -or @(@($seen.Values) | ForEach-Object { Get-SidMachine $_ } | Select-Object -Unique).Count -ne 1) { return @{ Ok = $false; Reason = 'SIDs not distinct or not from one machine' } }
     return @{ Ok = $true; Reason = '' }
 }
 function New-SidFileSddl([string]$OwnerSid, [string]$BrokerSid) {

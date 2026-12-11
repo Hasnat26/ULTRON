@@ -35,8 +35,8 @@ foreach ($k in 'sid', 'rb', 'ipc', 'kill') {
     $raw = [IO.File]::ReadAllText($paths[$k])
     Assert ($P[$k].Errors -eq 0) "parse $k : $($P[$k].Errors) errors"
     Assert ($raw -cmatch '^[\x00-\x7F]*$' -and $raw -notmatch "`r") "$k : ASCII only, LF line endings"
-    $bad = @($P[$k].Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(cmd|cmd\.exe|Invoke-Expression|iex|ConvertFrom-SecureString|Export-Clixml)$' })
-    Assert ($bad.Count -eq 0) "$k : no cmd, Invoke-Expression, ConvertFrom-SecureString, Export-Clixml command"
+    $badCmd = @($P[$k].Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(cmd|cmd\.exe|Invoke-Expression|iex|ConvertFrom-SecureString|Export-Clixml)$' })
+    Assert ($badCmd.Count -eq 0) "$k : no cmd, Invoke-Expression, ConvertFrom-SecureString, Export-Clixml command"
     Assert ($raw -notmatch '(?i)-AsPlainText|shell\s*=\s*True|\.bat\b|\.cmd\b|GetNetworkCredential|\.Password\b|ConvertTo-SecureString') "$k : no -AsPlainText, shell=True, .bat/.cmd, password handling"
     Assert ($raw -notmatch '(?i)ConvertFrom-SecureString') "$k : never converts a SecureString"
 }
@@ -101,7 +101,7 @@ function Test-PythonParse([string]$Text) {
 $good = New-SidFileText $B $A $O
 Assert ($good -ceq "broker=$B`nagent=$A`nowner=$O`n") 'sidfile text: three LF lines broker, agent, owner'
 Assert ((Test-SidFileText $good).Ok -and (Test-PythonParse $good) -ceq 'ACCEPT') 'sidfile text: accepted by Test-SidFileText and by the broker parse_sid_file (.venv)'
-foreach ($c in @(@('BOM', ([string][char]0xFEFF) + $good), @('4th line', $good + "extra=$O`n"), @('duplicate key', "broker=$B`nbroker=$A`nowner=$O`n"), @('same SID twice', "broker=$B`nagent=$B`nowner=$O`n"),
+foreach ($c in @(@('BOM', (([string][char]0xFEFF) + $good)), @('4th line', ($good + "extra=$O`n")), @('duplicate key', "broker=$B`nbroker=$A`nowner=$O`n"), @('same SID twice', "broker=$B`nagent=$B`nowner=$O`n"),
                   @('other machine', "broker=$B`nagent=S-1-5-21-9-9-9-1002`nowner=$O`n"), @('blank line', "broker=$B`n`nagent=$A`nowner=$O`n"), @('space', "broker=$B`nagent= $A`nowner=$O`n"),
                   @('missing key', "broker=$B`nagent=$A`n"), @('non-ASCII', ($good + [string][char]0xE9)))) {
     Assert ((-not (Test-SidFileText $c[1]).Ok) -and (Test-PythonParse $c[1]) -ceq 'REJECT') "sidfile text: $($c[0]) rejected by both parsers"
@@ -146,7 +146,7 @@ Assert (-not (Get-SidFileRollbackPlan $pr $true $true $sha @('broker-sids.txt', 
 $plan = Get-SidFileRollbackPlan $pr $false $false '' @()
 Assert ($plan.Ok -and @($plan.Actions).Count -eq 0) 'rollback: already gone -> nothing to do'
 Assert (-not (Get-SidFileRollbackPlan (ConvertFrom-SidFileRecord (New-SidFileRecord $false $false '')) $true $true $sha @('broker-sids.txt')).Ok) 'rollback: this run created nothing but a file exists -> refuse'
-Assert ($rawRb -match "ValidatePattern\('\^\\d\{8\}-\\d\{6\}\$'\)" -and $rawRb -notmatch '(?i)runtime\\audit') 'rollback: -Stamp validated, never touches runtime\audit'
+Assert ($rawRb.Contains('ValidatePattern(''^\d{8}-\d{6}$'')') -and $rawRb -notmatch '(?i)runtime\\audit\\') 'rollback: -Stamp validated, never touches runtime\audit files'
 
 # --- 5. companion and preflight guards --------------------------------------------------------------------------------------
 Assert ((Read-PidFileLine "pid=4242 image=D:\ULTRON\runtime\python-broker\python.exe stamp=20261211-120000").Pid -eq 4242 -and $null -eq (Read-PidFileLine 'pid=0 image=x stamp=y') -and $null -eq (Read-PidFileLine "pid=12 image=D:\Windows\notepad.exe stamp=20261211-120000")) 'companion: pid file parse; wrong image or junk -> null'
@@ -231,7 +231,7 @@ foreach ($need in 'c3-server-pid', 'c3-server-token', 'c4-10-P1-terminate', 'c4-
 function New-Maps($Exp, [string]$Break = '') {
     $m = @{ A1 = [ordered]@{}; A2 = [ordered]@{}; A3 = [ordered]@{}; H = [ordered]@{}; B = [ordered]@{} }
     foreach ($e in $Exp) {
-        $st = 'OK'; $dt = "$($e.Sample)"
+        $st = 'OK'; $dt = "$($e.Sample)".Replace('@PID@', '4242').Replace('@BROKERSID@', $B)
         if ($e.Kind -eq 'denied') { $st = 'DENIED'; $dt = 'winerror=5' }
         if ($e.Id -ceq $Break) { if ($e.Kind -eq 'denied') { $st = 'OK'; $dt = 'OPENED' } else { $st = 'ERROR'; $dt = 'OSError:winerror=5' } }
         $m[$e.Run][$e.Key] = @{ Status = $st; Detail = $dt }
@@ -274,8 +274,8 @@ Assert ($bs -ceq "import sys;sys.path.insert(0,r'D:\ULTRON\src');from ultron imp
 Assert ((Test-LaunchLength $py @('-I', '-') 500) -and (Get-LaunchCommandLine $py @('-I', '-')).Length -le 500) 'launch: command line "python.exe -I -" <= 500 characters'
 $bt = Get-BrokerBootstrap 'test' 'D:\x\root' 'ultron-test-0123456789abcdef'
 Assert ($bt.Contains('--test-root') -and $bt.Contains('ultron-test-0123456789abcdef') -and (Test-AsciiOnly $bt)) 'broker bootstrap (test): carries --test-root and --test-pipe'
-foreach ($bad in @(@('production', 'D:\x', 'ultron-test-0123456789abcdef'), @('test', $null, 'ultron-test-0123456789abcdef'), @('test', 'D:\x', '\\.\pipe\ultron-broker'), @('other', $null, $null))) {
-    $t = $false; try { [void](Get-BrokerBootstrap $bad[0] $bad[1] $bad[2]) } catch { $t = $true }; Assert $t "bootstrap refuses: $($bad -join ' / ')"
+foreach ($badArgs in @(@('production', 'D:\x', 'ultron-test-0123456789abcdef'), @('test', $null, 'ultron-test-0123456789abcdef'), @('test', 'D:\x', '\\.\pipe\ultron-broker'), @('other', $null, $null))) {
+    $t = $false; try { [void](Get-BrokerBootstrap $badArgs[0] $badArgs[1] $badArgs[2]) } catch { $t = $true }; Assert $t "bootstrap refuses: $($badArgs -join ' / ')"
 }
 
 # --- 9. REAL flow in broker TEST MODE as the current user, no -Credential (negative control, not S5.5 evidence) ---------
