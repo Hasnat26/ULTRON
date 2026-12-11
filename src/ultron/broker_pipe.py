@@ -85,6 +85,18 @@ def _exit(code: int) -> None:   # injectable in tests
     os._exit(code)
 
 
+_WAIT_FAILED = 0xFFFFFFFF
+
+
+def _wait_event(event, ms: int) -> int:   # injectable in tests
+    return _k.WaitForSingleObject(event, ms)
+
+
+def _overlapped_ok(handle, ov) -> bool:   # injectable in tests: result of a completed overlapped operation
+    n = ctypes.c_uint32(0)
+    return bool(_k.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(n), False))
+
+
 def _err(what: str, code: Optional[int] = None) -> OSError:
     return OSError(0, what, None, ctypes.get_last_error() if code is None else code)
 
@@ -172,9 +184,13 @@ def _io(handle, event, write: bool, address: int, size: int, deadline: float) ->
         if e != _ERROR_IO_PENDING:
             return _CLOSED, 0
         ms = max(0, int((deadline - time.monotonic()) * 1000))
-        if _k.WaitForSingleObject(event, ms) != _WAIT_OBJECT_0:
+        w = _wait_event(event, ms)
+        if w != _WAIT_OBJECT_0:
             _k.CancelIoEx(handle, ctypes.byref(ov))
             _k.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(n), True)   # always await before freeing
+            if w == _WAIT_FAILED:   # the event itself is broken: the cancel above may not have been awaited; fail closed
+                _exit(4)
+                raise OSError(0, "WaitForSingleObject failed", None, 0)
             return _TIMEOUT, n.value
         if not _k.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(n), False):
             return _CLOSED, n.value
@@ -188,6 +204,7 @@ class PipeTransport:
         self._s = server
         self._checked = False
         self._wrote = False
+        self._closed = False
 
     def read_exact(self, n: int, timeout: float) -> bytes:
         deadline = time.monotonic() + timeout
@@ -230,12 +247,16 @@ class PipeTransport:
     def close(self) -> None:
         """Linger so the client can read what was written (DisconnectNamedPipe discards unread data), then disconnect.
         The handle itself stays open for the server's life."""
+        if self._closed:
+            return
+        self._closed = True
         try:
             if self._wrote:   # nothing to protect when nothing was written (refused or failed connection)
                 one = ctypes.create_string_buffer(1)
                 _io(self._s._h, self._s._event, False, ctypes.addressof(one), 1, time.monotonic() + LINGER_SECONDS)
         finally:
             _k.DisconnectNamedPipe(self._s._h)
+            self._s._release()
 
 
 class PipeServer:
@@ -252,6 +273,8 @@ class PipeServer:
         self._h = None
         self._event = None
         self.handle_closes = 0
+        self._live = 0
+        self._lock = threading.Lock()
         psd = ctypes.c_void_p()
         if not _a.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(psd), None):
             raise _err("ConvertStringSecurityDescriptorToSecurityDescriptorW")
@@ -275,7 +298,24 @@ class PipeServer:
     def stop(self) -> None:
         self._stop.set()
 
+    def _release(self) -> None:
+        with self._lock:
+            self._live -= 1
+
     def accept(self) -> Optional[PipeTransport]:
+        """A transport counts as live until its close(); close() of the server refuses while one is live."""
+        with self._lock:
+            self._live += 1
+        try:
+            t = self._accept()
+        except BaseException:
+            self._release()
+            raise
+        if t is None:
+            self._release()
+        return t
+
+    def _accept(self) -> Optional[PipeTransport]:
         while True:
             if self._stop.is_set() or self._h is None:
                 return None
@@ -293,21 +333,31 @@ class PipeServer:
             if e != _ERROR_IO_PENDING:
                 raise _err("ConnectNamedPipe", e)
             while True:
-                if _k.WaitForSingleObject(self._event, ACCEPT_SLICE_MS) == _WAIT_OBJECT_0:
-                    n = ctypes.c_uint32(0)
-                    if _k.GetOverlappedResult(self._h, ctypes.byref(ov), ctypes.byref(n), False):
+                w = _wait_event(self._event, ACCEPT_SLICE_MS)
+                if w == _WAIT_OBJECT_0:
+                    if _overlapped_ok(self._h, ov):
                         return PipeTransport(self)
                     raise _err("ConnectNamedPipe result")
+                if w == _WAIT_FAILED:
+                    _k.CancelIoEx(self._h, ctypes.byref(ov))
+                    _k.GetOverlappedResult(self._h, ctypes.byref(ov), ctypes.byref(ctypes.c_uint32(0)), True)
+                    _exit(4)
+                    raise OSError(0, "WaitForSingleObject failed", None, 0)
                 if self._stop.is_set():
                     _k.CancelIoEx(self._h, ctypes.byref(ov))
                     _k.GetOverlappedResult(self._h, ctypes.byref(ov), ctypes.byref(ctypes.c_uint32(0)), True)
                     return None
 
     def close(self) -> None:
-        """Shutdown only: the one CloseHandle of the pipe (the name is free afterwards) and of the event."""
+        """Shutdown only: the one CloseHandle of the pipe (the name is free afterwards) and of the event. Refuses
+        (RuntimeError) while an accept() is pending or a transport is open: stop(), let the loop end, then close()."""
         self._stop.set()
-        h, ev, self._h, self._event = self._h, self._event, None, None
+        with self._lock:
+            if self._live > 0:
+                raise RuntimeError("pipe server in use")
+            h, ev, self._h, self._event = self._h, self._event, None, None
         if h is not None:
+            self.handle_closes += 1
             _k.CloseHandle(h)
         if ev is not None:
             _k.CloseHandle(ev)

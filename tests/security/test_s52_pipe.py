@@ -339,7 +339,9 @@ def test_stop_ends_a_pending_accept_quickly(me):
 def test_wait_failed_in_io_is_fatal(running, sandbox, monkeypatch):
     exits: list[int] = []
     monkeypatch.setattr(bp, "_exit", lambda code: exits.append(code))
-    monkeypatch.setattr(bp, "_wait_event", lambda event, ms: 0xFFFFFFFF)   # WAIT_FAILED
+    real = bp._wait_event
+    # WAIT_FAILED on the I/O waits only (accept slices use ACCEPT_SLICE_MS and keep working)
+    monkeypatch.setattr(bp, "_wait_event", lambda event, ms: real(event, ms) if ms == bp.ACCEPT_SLICE_MS else 0xFFFFFFFF)
     r = running()
     h = pc.connect(r.name)
     try:
