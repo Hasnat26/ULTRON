@@ -1,0 +1,165 @@
+# Offline tests for Stage 4 (kill switch): scripts\kill.ps1, scripts\stage4-kill-apply.ps1, -task.ps1, -verify.ps1, -rollback.ps1.
+# Design: docs\architecture\stage4-kill-design-v1.md. No elevation, no ULTRON account, no password, no ACL/task/firewall change,
+# nothing outside D:\ULTRON. kill.ps1 itself is NEVER executed here (it would write the real runtime\kill\KILL): only its
+# functions are loaded through the AST. Scratch: .pytest_tmp\s4kill-<stamp>\ (git-ignored, left in place). Run unelevated:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\tests\scripts-offline\test23-s4kill-offline.ps1
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$Repo = 'D:\ULTRON'
+$script:ok = 0; $script:bad = 0
+function Assert([bool]$Cond, [string]$Name) {
+    if ($Cond) { $script:ok++; Write-Output "OK    $Name" } else { $script:bad++; Write-Output "FAIL  $Name" }
+}
+function Finish { Write-Output ''; Write-Output "test23: $($script:ok) OK, $($script:bad) FAIL"; if ($script:bad -gt 0) { exit 1 }; exit 0 }
+
+$paths = @{ kill = "$Repo\scripts\kill.ps1"; apply = "$Repo\scripts\stage4-kill-apply.ps1"; task = "$Repo\scripts\stage4-kill-task.ps1"
+            verify = "$Repo\scripts\stage4-kill-verify.ps1"; rb = "$Repo\scripts\stage4-kill-rollback.ps1" }
+$missing = 0
+foreach ($k in $paths.Keys) { $e = Test-Path -LiteralPath $paths[$k]; if (-not $e) { $missing++ }; Assert $e "exists: $($paths[$k])" }
+if ($missing -gt 0) { Finish }
+
+# --- 1. parse, ASCII, forbidden constructs (AST) --------------------------------------------------------------------------
+function Get-Parsed([string]$Path) {
+    $tok = $null; $err = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tok, [ref]$err)
+    $fn = @{}; foreach ($d in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $fn[$d.Name] = $d.Extent.Text }
+    return @{ Errors = $err.Count; Fn = $fn; Ast = $ast }
+}
+$P = @{}; $R = @{}
+foreach ($k in $paths.Keys) {
+    $P[$k] = Get-Parsed $paths[$k]; $R[$k] = [IO.File]::ReadAllText($paths[$k])
+    Assert ($P[$k].Errors -eq 0) "parse $k : $($P[$k].Errors) errors"
+    Assert ($R[$k] -cmatch '^[\x00-\x7F]*$' -and $R[$k] -notmatch "`r") "$k : ASCII only, LF line endings"
+    $bad = @($P[$k].Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(cmd|cmd\.exe|Invoke-Expression|iex|Add-Type|ConvertFrom-SecureString|Invoke-Command|Remove-NetFirewallRule|Remove-Item|python|python\.exe)$' })
+    Assert ($bad.Count -eq 0) "$k : no cmd, iex, Add-Type, ConvertFrom-SecureString, Remove-Item, Remove-NetFirewallRule, python"
+    Assert ($R[$k] -notmatch '(?i)-AsPlainText|shell\s*=\s*True|\.bat\b|\.cmd\b|GetNetworkCredential|\.Password\b|\\\\\.\\pipe') "$k : no -AsPlainText, shell=True, .bat/.cmd, password handling, pipe"
+}
+# kill.ps1 specifics
+$kraw = $R.kill; $kp = $P.kill
+Assert ($kp.Ast.ParamBlock -eq $null) 'kill.ps1: no param() block (nothing can redirect paths)'
+$noPrompt = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | Where-Object { $n = $_.GetCommandName(); $n -and $n -match '^(Read-Host|Get-Credential|Start-Process|Start-Transcript|Out-GridView|Set-ExecutionPolicy)$' })
+Assert ($noPrompt.Count -eq 0) 'kill.ps1: no Read-Host, Get-Credential, Start-Process, Start-Transcript (non-interactive, no child launcher)'
+$dots = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].InvocationOperator -eq 'Dot' }, $true))
+Assert ($dots.Count -eq 0) 'kill.ps1: no dot-sourcing'
+$first = $kp.Ast.EndBlock.Statements | Select-Object -First 1
+Assert ($first -and $first.Extent.Text -match "^\`$PSModuleAutoLoadingPreference\s*=\s*'None'") 'kill.ps1: FIRST statement disables module autoloading (step 0)'
+Assert ($kraw -match 'Import-Module\s+.*C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\Modules\\NetSecurity') 'kill.ps1: imports NetSecurity by absolute system path'
+Assert ($kraw.Contains('D:\ULTRON\runtime\kill\KILL') -and $kraw.Contains('C:\Windows\System32\schtasks.exe') -and $kraw.Contains('D:\ULTRON\logs\kill-')) 'kill.ps1: absolute paths for KILL flag, schtasks.exe, log'
+$stops = @($kp.Ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Stop-Process' }, $true))
+$inLoop = $true
+foreach ($s in $stops) { $p = $s.Parent; $f = $false; while ($p) { if ($p -is [Management.Automation.Language.ForEachStatementAst] -or $p -is [Management.Automation.Language.CommandAst] -and $false) { $f = $true; break }; $p = $p.Parent }; if (-not $f) { $inLoop = $false } }
+Assert ($stops.Count -ge 1 -and $inLoop) "kill.ps1: Stop-Process only inside a foreach over selected targets ($($stops.Count) call)"
+Assert ($kraw -notmatch '(?i)Get-Process\s+(-Name|python)|Stop-Process\s+-Name|taskkill') 'kill.ps1: never selects by process name (account is the only selector)'
+Assert ($kraw -match 'IncludeUserName') 'kill.ps1: enumerates with -IncludeUserName'
+# owner scripts: guard before YES before anything else
+foreach ($k in 'apply', 'task', 'verify', 'rb') {
+    $r = $R[$k]
+    Assert ($r.Contains('#Requires -Version 5.1') -and $r.Contains('Set-StrictMode -Version Latest') -and $r.Contains("`$ErrorActionPreference = 'Stop'") -and $r.Contains('Start-Transcript')) "$k : house style (Requires, StrictMode, EAP Stop, transcript)"
+    $main = $r.Substring($r.LastIndexOf('# ---- main'))
+    $iG = $main.IndexOf('IsInRole'); $iY = $main.IndexOf("-cne 'YES'")
+    Assert ($iG -ge 0 -and $iY -gt $iG) "$k : main: elevation guard before the YES prompt"
+    Assert ($r -notmatch 'Get-Credential') "$k : never asks for a password"
+}
+
+# --- load functions ---------------------------------------------------------------------------------------------------------
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Tmp = "$Repo\.pytest_tmp\s4kill-$stamp"; New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
+function Import-Fns([hashtable]$Fn, [string[]]$Names, [string]$Tag) {
+    $f = "$Tmp\fns-$Tag.ps1"; $t = ''
+    foreach ($n in $Names) { if (-not $Fn.ContainsKey($n)) { Write-Output "FAIL  function missing: $n"; $script:bad++; continue }; $t += $Fn[$n] + "`n" }
+    [IO.File]::WriteAllText($f, $t); . $f
+}
+Import-Fns $P.kill.Fn @('Select-KillTargets', 'Write-KillFlag', 'Get-FirewallPlan', 'Format-KillLog') 'kill'
+
+# --- 2. Select-KillTargets: account is the only selector --------------------------------------------------------------------
+function New-Proc($Id, $User, $Path) { [pscustomobject]@{ Id = $Id; UserName = $User; Path = $Path } }
+$acc = @('PC\ultron-agent', 'PC\ultron-broker')
+$list = @(
+    (New-Proc 1 'PC\ultron-agent' 'D:\ULTRON\runtime\python-agent\python.exe'),
+    (New-Proc 2 'PC\ultron-broker' 'D:\ULTRON\runtime\python-broker\python.exe'),
+    (New-Proc 3 'pc\ULTRON-BROKER' 'C:\Windows\System32\conhost.exe'),
+    (New-Proc 4 'PC\hasna' 'D:\ULTRON\runtime\python-broker\python.exe'),
+    (New-Proc 5 'PC\hasna' 'C:\Program Files\Claude\claude.exe'),
+    (New-Proc 6 'NT AUTHORITY\SYSTEM' 'C:\Windows\System32\svchost.exe'),
+    (New-Proc 7 $null 'C:\x.exe'),
+    (New-Proc 8 'OTHERPC\ultron-agent' 'C:\x.exe'),
+    (New-Proc 9 'PC\ultron-agent2' 'C:\x.exe'),
+    (New-Proc 10 '' 'C:\x.exe'),
+    (New-Proc 11 'PC\ultron-agent ' 'C:\x.exe')
+)
+$sel = @(Select-KillTargets $list $acc | ForEach-Object { $_.Id })
+Assert (($sel -join ',') -eq '1,2,3') "targets = agent and broker processes of ANY image, case-insensitive (got $($sel -join ','))"
+Assert (@(Select-KillTargets $list $acc | Where-Object { $_.Id -in 4, 5, 6, 7, 8, 9, 10, 11 }).Count -eq 0) 'never selects hasna (even runtime python), SYSTEM, null/empty owner, other machine, lookalike names'
+Assert (@(Select-KillTargets @() $acc).Count -eq 0) 'empty list -> 0 targets'
+Assert (@(Select-KillTargets $list @()).Count -eq 0) 'empty account list -> 0 targets (fails safe)'
+
+# --- 3. Write-KillFlag ------------------------------------------------------------------------------------------------------
+$d = "$Tmp\kill"; New-Item -ItemType Directory -Path $d | Out-Null
+Assert ((Write-KillFlag "$d\KILL" 'run1') -eq 'created' -and (Test-Path "$d\KILL" -PathType Leaf)) 'flag: absent -> created'
+Assert ((Write-KillFlag "$d\KILL" 'run2') -eq 'present') 'flag: present file -> present (idempotent)'
+Assert (([IO.File]::ReadAllText("$d\KILL")) -match 'run1' -and ([IO.File]::ReadAllText("$d\KILL")) -match 'run2') 'flag: existing content kept, new line appended'
+$d2 = "$Tmp\kill2"; New-Item -ItemType Directory -Path "$d2\KILL" -Force | Out-Null
+Assert ((Write-KillFlag "$d2\KILL" 'x') -eq 'present') 'flag: KILL is a folder -> present (broker treats any entry as killed)'
+$r = Write-KillFlag "$Tmp\nodir\KILL" 'x'
+Assert ($r -like 'FAIL*' -and -not (Test-Path "$Tmp\nodir")) 'flag: parent folder missing -> FAIL and the folder is NOT created'
+
+# --- 4. Get-FirewallPlan ----------------------------------------------------------------------------------------------------
+function New-Rule($N, $E, $A) { [pscustomobject]@{ DisplayName = $N; Enabled = $E; Action = $A } }
+$S3 = New-Rule 'ULTRON-S3-broker-block-out' $true 'Block'
+$plan = Get-FirewallPlan @($S3, (New-Rule 'ULTRON-S3-agent-block-out' $true 'Block'))
+Assert ($plan.Ok -and @($plan.Enable).Count -eq 0 -and @($plan.Fail).Count -eq 0) 'firewall: kill rule absent, S3 broker rule enabled+Block -> OK, nothing to enable'
+$plan = Get-FirewallPlan @($S3, (New-Rule 'ULTRON kill: block broker outbound' $false 'Block'))
+Assert ($plan.Ok -and (@($plan.Enable) -join '|') -eq 'ULTRON kill: block broker outbound') 'firewall: kill rule present and disabled -> enable exactly that rule'
+$plan = Get-FirewallPlan @((New-Rule 'ULTRON-S3-broker-block-out' $false 'Block'))
+Assert (-not $plan.Ok -and @($plan.Fail).Count -ge 1 -and @($plan.Enable).Count -eq 0) 'firewall: S3 broker rule disabled -> FAIL (never auto-enabled)'
+$plan = Get-FirewallPlan @((New-Rule 'ULTRON-S3-broker-block-out' $true 'Allow'))
+Assert (-not $plan.Ok) 'firewall: S3 broker rule action Allow -> FAIL'
+$plan = Get-FirewallPlan @()
+Assert (-not $plan.Ok) 'firewall: no broker block rule at all -> FAIL'
+$plan = Get-FirewallPlan @($S3, (New-Rule 'Some other rule' $false 'Block'), (New-Rule 'ULTRON-S3-agent-block-out' $false 'Block'))
+Assert ($plan.Ok -and @($plan.Enable).Count -eq 0) 'firewall: other rules (incl. disabled agent rule) are never touched'
+
+# --- 5. Format-KillLog ------------------------------------------------------------------------------------------------------
+$txt = Format-KillLog @{ Flag = 'created'; Targets = @($list[0]); Survivors = @(); Firewall = 'OK'; ElapsedMs = 1234; Errors = @() }
+Assert ($txt -match 'flag=created' -and $txt -match 'survivors=0' -and $txt -match '1234' -and $txt -match 'ultron-agent') 'log text names flag, survivors, elapsed ms and target owner'
+
+# --- 6. SDDL builder/checker (apply, copy in verify) ------------------------------------------------------------------------
+Import-Fns $P.apply.Fn @('New-KillAclSddl', 'Test-KillAclSddl') 'apply'
+foreach ($n in 'New-KillAclSddl', 'Test-KillAclSddl') { Assert ($P.verify.Fn.ContainsKey($n) -and [string]::Equals($P.verify.Fn[$n], $P.apply.Fn[$n], [StringComparison]::Ordinal)) "verify: $n identical copy of apply" }
+$H = 'S-1-5-21-111-222-333-1001'; $A = 'S-1-5-21-111-222-333-1002'; $B = 'S-1-5-21-111-222-333-1003'
+$good = New-KillAclSddl $H
+Assert ($good -eq "D:PAI(A;OICI;FA;;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)") 'scripts\ SDDL builder: exact string (hasna, BA, SY full; protected)'
+Assert ((Test-KillAclSddl $good $H).Ok) 'checker accepts the builder output'
+Assert ((Test-KillAclSddl (New-KillAclSddl $H $B) $H $B).Ok) 'checker accepts runtime\kill form (broker read ACE)'
+Assert (-not (Test-KillAclSddl $good.Replace('D:PAI', 'D:AI') $H).Ok) 'checker rejects an unprotected DACL (P flag missing)'
+foreach ($x in @("(A;OICI;FA;;;$A)", "(A;OICI;FA;;;$B)", '(A;OICI;FA;;;WD)', '(A;OICI;FA;;;BU)', '(A;OICI;FA;;;AU)', '(A;OICI;FA;;;CO)', '(A;OICI;FA;;;IU)', "(A;OICI;FR;;;$B)")) {
+    Assert (-not (Test-KillAclSddl ($good + $x) $H).Ok) "checker rejects extra ACE $x"
+}
+Assert (-not (Test-KillAclSddl "D:PAI(A;OICIID;FA;;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)" $H).Ok) 'checker rejects an inherited ACE'
+Assert (-not (Test-KillAclSddl "D:PAI(A;OICI;0x1200a9;;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)" $H).Ok) 'checker rejects a weaker mask for hasna'
+Assert (-not (Test-KillAclSddl "D:PAI(A;OICI;FA;;;$H)(A;OICI;FA;;;BA)" $H).Ok) 'checker rejects a missing SYSTEM ACE'
+Assert (-not (Test-KillAclSddl "D:PAI(D;OICI;FA;;;$A)(A;OICI;FA;;;$H)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)" $H).Ok) 'checker rejects a deny ACE (exact set only)'
+Assert (-not (Test-KillAclSddl '' $H).Ok -and -not (Test-KillAclSddl 'garbage' $H).Ok) 'checker fails closed on empty/garbage'
+
+# --- 7. Task XML ------------------------------------------------------------------------------------------------------------
+Import-Fns $P.task.Fn @('New-KillTaskXml', 'Test-KillTaskXml') 'task'
+$x = New-KillTaskXml $H
+Assert ((Test-KillTaskXml $x $H).Ok) 'task XML builder output passes its own checker'
+Assert ($x -notmatch '<Triggers>' -and $x -match 'HighestAvailable' -and $x -match 'InteractiveToken' -and $x -match "<UserId>$H</UserId>") 'task XML: no trigger, HighestAvailable, InteractiveToken, UserId = SID'
+Assert ($x.Contains('C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe') -and $x.Contains('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File D:\ULTRON\scripts\kill.ps1') -and $x -match 'PT1M') 'task XML: absolute powershell, exact arguments, 1 minute limit'
+Assert (-not (Test-KillTaskXml ($x -replace '</Actions>', '<Exec><Command>x</Command></Exec></Actions>') $H).Ok) 'task XML checker rejects a second action'
+Assert (-not (Test-KillTaskXml ($x -replace '<Settings>', '<Triggers><TimeTrigger><StartBoundary>2026-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers><Settings>') $H).Ok) 'task XML checker rejects a trigger'
+Assert (-not (Test-KillTaskXml ($x -replace 'kill\.ps1', 'other.ps1') $H).Ok) 'task XML checker rejects a different script'
+Assert (-not (Test-KillTaskXml ($x -replace 'HighestAvailable', 'LeastPrivilege') $H).Ok) 'task XML checker rejects a non-elevated run level'
+Assert (-not (Test-KillTaskXml $x 'S-1-5-21-9-9-9-1001').Ok) 'task XML checker rejects another user SID'
+Assert (-not (Test-KillTaskXml 'not xml' $H).Ok) 'task XML checker fails closed on garbage'
+
+# --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
+$me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    foreach ($k in 'apply', 'task', 'verify', 'rb') {
+        $out = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $paths[$k] 2>&1 | Out-String
+        Assert ($LASTEXITCODE -ne 0 -and $out -match 'not elevated') "$k : started unelevated stops at 'not elevated' (exit $LASTEXITCODE)"
+    }
+} else { Write-Output 'SKIP  guard run: this test run is elevated' }
+Finish
