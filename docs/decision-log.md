@@ -154,3 +154,10 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Not decided (still open, needed before any gateway code):** (c) account that runs the gateway and whether FastAPI/uvicorn may be used inside runtime\python-agent (nothing is installed without the owner's approval); (d) KILL banner when the gateway cannot reach the engine (architect: yes); (e) whether this gateway closes 09-G0 or the full chat UI is awaited.
 - **Out of scope, unchanged:** webcam gestures, voice, device control, any chat text in the orb.
 - **Undo:** a new DL entry.
+
+## DL-056 (2026-12-11): orb gateway open questions c-e decided - APPROVED by owner 2026-12-11 (chat: "go as per your advice: I approve all")
+- **(c)** The gateway runs as `ultron-agent`; FastAPI and uvicorn (pinned in requirements.txt) are APPROVED for use. FACT: they exist in `.venv` (fastapi 0.165.2, uvicorn 0.56.0) and are ABSENT from `runtime\python-agent` and `runtime\python-broker`. No install into the locked runtime folders is done or implied: that needs a separate owner-run, ACL-aware step, written when the gateway is ready for it. Tests run under `.venv` (and under `runtime\python-broker` with PYTHONPATH to the .venv site-packages, as for the other suites).
+- **(d)** The KILL banner is also shown when the gateway cannot reach the engine (fail closed).
+- **(e)** This gateway closes G0 case 09-G0 (unauthenticated request rejected, tested against a real uvicorn instance on 127.0.0.1 inside the test, nothing outside D:\ULTRON). The full chat UI is not awaited.
+- **Order:** failing tests first (tests\security\test_gw_sec09.py, test_gw_plaintext.py), then `src\ultron\gateway.py`, then the Canvas2D assets after the owner signs G0 (DL-055). The skipped stub test_sec09_gateway_min.py is replaced by the real 09-G0 test.
+- **Undo:** a new DL entry.
