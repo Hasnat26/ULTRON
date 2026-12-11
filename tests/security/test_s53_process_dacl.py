@@ -156,6 +156,17 @@ def test_each_stage_failure_raises_and_stops(monkeypatch, fail_at):
     assert calls == STAGES[: fail_at + 1]
 
 
+def test_harden_error_names_the_stage_and_winerror(monkeypatch):
+    def boom(*a, **k):
+        raise OSError(0, "x", None, 5)
+    monkeypatch.setattr(bh, "_harden_token_object", boom)
+    monkeypatch.setattr(bh, "_harden_threads", lambda *a: 1)
+    monkeypatch.setattr(bh, "_harden_token_default", lambda *a: None)
+    with pytest.raises(bh.HardenError) as ei:
+        bh.harden(B, O, A)
+    assert "token_object" in str(ei.value) and "winerror=5" in str(ei.value)
+
+
 def test_zero_threads_is_a_failure(monkeypatch):
     monkeypatch.setattr(bh, "thread_ids", lambda pid: [])
     with pytest.raises(bh.HardenError):

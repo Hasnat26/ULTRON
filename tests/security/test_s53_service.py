@@ -75,6 +75,7 @@ class Rec:
         self.harden_exc = None
         self.lookup = lambda sid: {B: ("ultron-broker", 1), A: ("ultron-agent", 1), O: ("hasna", 1)}[sid]
         self.sidtext = GOODFILE if files is None else files
+        self.sid_missing = False
         self.version = (3, 14, 0)
         self.pipe_exc = None
         self.served = 0
@@ -88,6 +89,8 @@ class Rec:
 
         def read_sid_file(path):
             r.calls.append("sid_file")
+            if r.sid_missing:
+                raise bs.StartupError("sid_file_missing", "no SID file")
             return r.sidtext
 
         def lookup(sid):
@@ -224,13 +227,47 @@ def test_test_mode_arguments(tmp_path):
         assert "pipe" not in r2.calls and "serve" not in r2.calls
 
 
-def test_test_mode_uses_own_sid_and_skips_harden_and_tolerates_a_bad_sid_file(tmp_path):
+TESTARGS = ["--test-pipe", "ultron-test-0123456789abcdef"]
+
+
+def test_test_mode_needs_a_missing_sid_file_and_uses_own_sid_without_harden(tmp_path):
     r = Rec(tmp_path, own=O)
-    r.sidtext = "garbage"
-    assert run(r, ["--test-root", str(tmp_path), "--test-pipe", "ultron-test-0123456789abcdef"]) == 0
-    assert "harden" not in r.calls and "lookup" not in r.calls
+    r.sid_missing = True
+    assert run(r, ["--test-root", str(tmp_path)] + TESTARGS) == 0
+    assert "harden" not in r.calls
     (name, client, server, expected), = r.pipes
-    assert name == r"\\.\pipe\ultron-test-0123456789abcdef" and client == server == expected == O
+    assert name == "\\\\.\\pipe\\ultron-test-0123456789abcdef" and client == server == expected == O
+
+
+def test_test_mode_fails_closed_on_an_unreadable_or_garbled_sid_file(tmp_path):
+    r = Rec(tmp_path, own=O)
+    r.sidtext = "garbage"                       # exists but does not parse: refuse (never fail open)
+    assert run(r, ["--test-root", str(tmp_path)] + TESTARGS) == 2
+    assert "pipe" not in r.calls
+
+
+def test_test_mode_refused_when_the_own_account_resolves_to_a_pinned_name(tmp_path):
+    for name in ("ultron-broker", "ultron-agent"):
+        r = Rec(tmp_path, own=O)
+        r.sid_missing = True
+        r.lookup = lambda sid, name=name: (name, 1)
+        assert run(r, ["--test-root", str(tmp_path)] + TESTARGS) == 2
+        assert "pipe" not in r.calls
+
+
+def test_test_mode_refused_when_the_own_account_cannot_be_resolved(tmp_path):
+    r = Rec(tmp_path, own=O)
+    r.sid_missing = True
+    r.lookup = lambda sid: (_ for _ in ()).throw(OSError("no lookup"))
+    assert run(r, ["--test-root", str(tmp_path)] + TESTARGS) == 2
+
+
+@pytest.mark.parametrize("root", ["D:\\ULTRON", "D:\\ULTRON\\workspace", "D:\\ULTRON\\runtime", "D:\\ULTRON\\src"])
+def test_test_root_under_the_repo_is_refused_except_pytest_tmp(tmp_path, root):
+    r = Rec(tmp_path, own=O)
+    r.sid_missing = True
+    assert run(r, ["--test-root", root] + TESTARGS) == 2
+    assert "pipe" not in r.calls
 
 
 # -- real subprocess --------------------------------------------------------------------------------------------------------
@@ -240,7 +277,7 @@ def _py(code: str, **kw):
                           capture_output=True, text=True, timeout=60, **kw)
 
 
-def test_production_start_as_hasna_fails_and_creates_no_pipe():
+def test_production_start_as_hasna_fails_at_the_missing_sid_file_and_creates_no_pipe():   # identity refusal itself: mocks above
     p = _py("from ultron import broker_service as s; sys.exit(s.main([]))")
     assert p.returncode == 2, (p.stdout, p.stderr)
     lines = [l for l in p.stderr.splitlines() if l]
