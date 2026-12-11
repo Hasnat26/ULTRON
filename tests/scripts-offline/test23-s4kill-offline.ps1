@@ -168,6 +168,25 @@ Assert (-not (Test-KillTaskXml ($x -replace 'HighestAvailable', 'LeastPrivilege'
 Assert (-not (Test-KillTaskXml $x 'S-1-5-21-9-9-9-1001').Ok) 'task XML checker rejects another user SID'
 Assert (-not (Test-KillTaskXml 'not xml' $H).Ok) 'task XML checker fails closed on garbage'
 
+# --- 7b. DL-053: task security descriptor (agent/broker denied), pinned kill.ps1 hash, loud log failure ----------------------------
+. (Import-Fns $PA.task.Fn @('New-KillTaskSddl', 'Test-KillTaskSddl') 'tasksd')
+foreach ($n in 'New-KillTaskSddl', 'Test-KillTaskSddl') { Assert ($PA.verify.Fn.ContainsKey($n) -and [string]::Equals($PA.verify.Fn[$n], $PA.task.Fn[$n], [StringComparison]::Ordinal)) "verify: $n identical copy of task script" }
+$sdG = New-KillTaskSddl $H
+Assert ($sdG -eq "D:P(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)") 'task SDDL builder: exact (hasna, Administrators, SYSTEM only)'
+Assert ((Test-KillTaskSddl $sdG $H).Ok) 'task SDDL checker accepts the builder output'
+foreach ($x2 in @("(A;;FA;;;$A)", "(A;;FA;;;$B)", "(A;;FRFX;;;$A)", '(A;;FA;;;WD)', '(A;;FR;;;BU)', '(A;;FR;;;AU)', '(A;;FR;;;IU)')) {
+    Assert (-not (Test-KillTaskSddl ($sdG + $x2) $H).Ok) "task SDDL checker rejects extra ACE $x2"
+}
+Assert (-not (Test-KillTaskSddl "D:P(D;;FA;;;$A)(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)" $H).Ok) 'task SDDL checker rejects a deny ACE (exact set only)'
+Assert (-not (Test-KillTaskSddl "D:P(A;;FA;;;$H)(A;;FA;;;BA)" $H).Ok -and -not (Test-KillTaskSddl '' $H).Ok -and -not (Test-KillTaskSddl 'x' $H).Ok) 'task SDDL checker: missing ACE / empty / garbage fail closed'
+Assert ($RW.task.Contains('SetSecurityDescriptor') -and $RW.task.Contains('GetSecurityDescriptor') -and $RW.verify.Contains('GetSecurityDescriptor')) 'task script sets and reads back the task SD; verify reads it'
+$pin = [regex]::Match($RW.verify, "\`$ExpectedKillSha256 = '([0-9A-F]{64})'")
+$real = (Get-FileHash -LiteralPath $paths.kill -Algorithm SHA256).Hash
+Assert ($pin.Success -and $pin.Groups[1].Value -ceq $real) "verify pins the SHA-256 of kill.ps1 and it equals the file now ($real)"
+Assert ($RW.verify -match "(?s)ExpectedKillSha256.{0,400}v2-kill-sha256") 'verify compares the pinned kill.ps1 hash (PASS/FAIL, not only INFO)'
+Assert ($kraw.Contains('LOG WRITE FAILED') -and $kraw -match '(?s)LOG WRITE FAILED.{0,200}exit 1|exit 1.{0,5}') 'kill.ps1: a failed log write is printed loudly (LOG WRITE FAILED) and only sets the exit code'
+Assert ($RW.rb.Contains('ULTRON\KillSwitch') -and $RW.task.Contains("Stop-Script 'schtasks /create failed") ) 'task/rollback names the task'
+
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
