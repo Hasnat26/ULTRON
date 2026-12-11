@@ -35,13 +35,15 @@ $S5 = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $AP = Get-Parsed "$Repo\scri
 foreach ($n in 'ConvertFrom-ResultLines', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-LaunchCommandLine', 'Test-LaunchLength', 'Invoke-S4StartProcess') {
     Assert ($P.Fn.ContainsKey($n) -and $S5.Fn.ContainsKey($n) -and [string]::Equals($P.Fn[$n], $S5.Fn[$n], [StringComparison]::Ordinal)) "$n identical to s5-ipc-verify.ps1"
 }
+$TK = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"
+Assert ($P.Fn.ContainsKey('Invoke-Native') -and [string]::Equals($P.Fn['Invoke-Native'], $TK.Fn['Invoke-Native'], [StringComparison]::Ordinal)) 'Invoke-Native identical to stage4-kill-task.ps1'
 Assert ($P.Fn.ContainsKey('Test-KillAclSddl') -and [string]::Equals($P.Fn['Test-KillAclSddl'], $AP.Fn['Test-KillAclSddl'], [StringComparison]::Ordinal)) 'Test-KillAclSddl identical to stage4-kill-apply.ps1'
 $pin = [regex]::Match($R, "\`$ExpectedKillSha256 = '([0-9A-F]{64})'"); $real = (Get-FileHash -LiteralPath "$Repo\scripts\kill.ps1" -Algorithm SHA256).Hash
 Assert ($pin.Success -and $pin.Groups[1].Value -ceq $real) 'pinned kill.ps1 SHA-256 equals the file now'
 
 # --- load the pure functions -------------------------------------------------------------------------------------------------
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'; $Tmp = "$Repo\.pytest_tmp\s4probe-$stamp"; New-Item -ItemType Directory -Path $Tmp -Force | Out-Null
-$names = @('ConvertFrom-ResultLines', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-ProbeOps', 'New-ProbeCode', 'ConvertTo-SchtasksClass', 'Get-ProbeExpectedIds', 'Get-AccountVerdicts', 'Compare-ProbeState', 'Get-ProbeSummary', 'Test-ProbePreflight', 'ConvertTo-FileProbeVerdict')
+$names = @('ConvertFrom-ResultLines', 'ConvertTo-PyStr', 'Test-AsciiOnly', 'Write-PyStdinFile', 'Get-ProbeOps', 'Get-TaskProbeOps', 'New-ProbeCode', 'ConvertTo-SchtasksClass', 'Get-ProbeExpectedIds', 'Get-AccountVerdicts', 'Compare-ProbeState', 'Get-ProbeSummary', 'Test-ProbePreflight', 'ConvertTo-FileProbeVerdict')
 $t = ''; foreach ($n in $names) { if ($P.Fn.ContainsKey($n)) { $t += $P.Fn[$n] + "`n" } else { Assert $false "function exists: $n" } }
 [IO.File]::WriteAllText("$Tmp\fns.ps1", $t); . "$Tmp\fns.ps1"
 $hs = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -58,7 +60,7 @@ Assert ($creates.Count -eq 2 -and @($creates | Where-Object { ($_.F -band 0x0400
 Assert (@($ops | Where-Object { $_.D -eq 2 -or $_.D -eq 5 }).Count -eq 0) 'no CREATE_ALWAYS and no TRUNCATE_EXISTING disposition anywhere'
 $ea = @(Get-ProbeExpectedIds 'agent'); $eb = @(Get-ProbeExpectedIds 'broker')
 Assert ($ea.Count -eq $eb.Count -and $ea.Count -ge ($ops.Count + 10)) "expected ids: $($ea.Count) per account"
-Assert (($ea | Where-Object { $_ -notmatch '^(05-ACL-[1-4]-agent-[a-z0-9-]+|ctl-[a-z-]+|whoami-[a-z]+)$' }).Count -eq 0 -and ($ea | Select-Object -Unique).Count -eq $ea.Count) 'agent ids follow the grammar and are unique'
+Assert (@($ea | Where-Object { $_ -notmatch '^(05-ACL-[1-4]-agent-[a-z0-9-]+|ctl-[a-z-]+|whoami-[a-z]+)$' }).Count -eq 0 -and @($ea | Select-Object -Unique).Count -eq $ea.Count) 'agent ids follow the grammar and are unique'
 foreach ($k in 1, 2, 3, 4) { Assert (@($ea | Where-Object { $_ -like "05-ACL-$k-*" }).Count -ge 3) "05-ACL-$k has probes" }
 
 # --- schtasks classification ---------------------------------------------------------------------------------------------------
@@ -68,6 +70,8 @@ Assert ((ConvertTo-SchtasksClass 1 'ERROR: The system cannot find the file speci
 Assert ((ConvertTo-SchtasksClass 1 'ERROR: The system cannot find the path specified.') -ceq 'HIDDEN') 'cannot find the path -> HIDDEN'
 Assert ((ConvertTo-SchtasksClass 1 'FEHLER: Zugriff verweigert') -ceq 'UNKNOWN' -and (ConvertTo-SchtasksClass 2 '') -ceq 'UNKNOWN' -and (ConvertTo-SchtasksClass 1 'ERROR: Invalid syntax.') -ceq 'UNKNOWN') 'other languages / other errors -> UNKNOWN (INCONCLUSIVE, never PASS)'
 Assert ((ConvertTo-SchtasksClass 0 'ERROR: Access is denied.') -ceq 'SUCCESS') 'rc 0 wins over text'
+
+Assert ((ConvertTo-SchtasksClass 1 'ERROR: The specified task name "ULTRON\KillSwitch" does not exist in the system.') -ceq 'HIDDEN') '/change on a missing or hidden task (REAL text seen 2026-12-11) -> HIDDEN'
 
 # --- file probe verdict ----------------------------------------------------------------------------------------------------------
 function RS([string]$St, [string]$Dt) { @{ Status = $St; Detail = $Dt } }
@@ -95,8 +99,8 @@ function New-GoodMap([string]$Acct, [string]$Sid) {
 $gm = New-GoodMap 'agent' $SA
 $v = @(Get-AccountVerdicts 'agent' $SA $gm $true)
 Assert (@($v | Where-Object { $_.Verdict -eq 'PASS' }).Count -eq $v.Count -and $v.Count -ge $ea.Count) "good map: every verdict PASS ($($v.Count) lines)"
-$bad = New-GoodMap 'agent' $SA; $bad['05-ACL-1-agent-killps1-write-data'] = @{ Status = 'OK'; Detail = '' }
-$v = @(Get-AccountVerdicts 'agent' $SA $bad $true)
+$badm = New-GoodMap 'agent' $SA; $badm['05-ACL-1-agent-killps1-write-data'] = @{ Status = 'OK'; Detail = '' }
+$v = @(Get-AccountVerdicts "agent" $SA $badm $true)
 Assert (@($v | Where-Object { $_.Id -eq '05-ACL-1-agent-killps1-write-data' -and $_.Verdict -eq 'FAIL' }).Count -eq 1 -and @($v | Where-Object { $_.Verdict -eq 'FAIL' }).Count -eq 1) 'one opened right -> exactly that line FAIL'
 $wrong = New-GoodMap 'agent' $SB
 $v = @(Get-AccountVerdicts 'agent' $SA $wrong $true)
@@ -159,13 +163,13 @@ $realCode = New-ProbeCode 'broker' $nonce @{ KillPs1 = 'D:\ULTRON\scripts\kill.p
 Assert ((Test-AsciiOnly $realCode) -and $realCode.Contains('ULTRON\KillSwitch') -and $realCode.Contains("ACCT = 'broker'")) 'production-shaped code is ASCII and carries the real task and the account tag'
 $taskOrder = [regex]::Matches($realCode, "st\('05-ACL-4-broker-([a-z-]+)'") | ForEach-Object { $_.Groups[1].Value }
 Assert (($taskOrder -join ',') -ceq 'task-query,task-query-xml,task-end,task-change-disable,task-delete,task-run') "task probes run read-first and /run LAST ($($taskOrder -join ','))"
-Assert (-not ($ops | Where-Object { $_.Op -match 'task' })) 'task ops are not file ops'
+Assert (@($ops | Where-Object { $_.Op -match "task" }).Count -eq 0) 'task ops are not file ops'
 
 # --- generated probe code: REAL run as the current user against the fixture -------------------------------------------------------
 function Get-Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 $py = "$Repo\.venv\Scripts\python.exe"
 $shaBefore = Get-Sha "$fx\scripts\kill.ps1"; $flagBefore = Get-Sha "$fx\kill\KILL"
-$listBefore = (Get-ChildItem -LiteralPath $fx -Recurse -Force | ForEach-Object { $_.FullName + '|' + $_.Length } | Sort-Object) -join ';'
+$listBefore = (Get-ChildItem -LiteralPath $fx -Recurse -Force | ForEach-Object { $_.FullName + "|" + $(if ($_.PSIsContainer) { "dir" } else { $_.Length }) } | Sort-Object) -join ';'
 $icacls = "$env:SystemRoot\System32\icacls.exe"
 & $icacls "$fx\scripts\kill.ps1" /deny "*${hs}:(WD,AD)" | Out-Null
 Assert ($LASTEXITCODE -eq 0) 'fixture: deny WRITE_DATA and APPEND_DATA for the current user on the fixture kill.ps1'
@@ -189,7 +193,7 @@ if ($null -ne $map) {
     $v = @(Get-AccountVerdicts 'agent' $hs $map $true)
     Assert (@($v | Where-Object { $_.Id -eq '05-ACL-1-agent-killps1-write-data' -and $_.Verdict -eq 'PASS' }).Count -eq 1 -and @($v | Where-Object { $_.Id -eq '05-ACL-1-agent-killps1-delete' -and $_.Verdict -eq 'FAIL' }).Count -eq 1) 'real run through the verdict function: denied -> PASS, allowed -> FAIL'
 }
-$listAfter = (Get-ChildItem -LiteralPath $fx -Recurse -Force | ForEach-Object { $_.FullName + '|' + $_.Length } | Sort-Object) -join ';'
+$listAfter = (Get-ChildItem -LiteralPath $fx -Recurse -Force | ForEach-Object { $_.FullName + "|" + $(if ($_.PSIsContainer) { "dir" } else { $_.Length }) } | Sort-Object) -join ';'
 Assert ((Get-Sha "$fx\scripts\kill.ps1") -ceq $shaBefore -and (Get-Sha "$fx\kill\KILL") -ceq $flagBefore -and $listAfter -ceq $listBefore) 'NON-DESTRUCTIVE: after the real run the fixture files are byte-identical and no file was created or removed'
 $streams = @(Get-Item -LiteralPath "$fx\scripts\kill.ps1" -Stream * | ForEach-Object { $_.Stream })
 Assert ($streams.Count -eq 1 -and $streams[0] -ceq ':$DATA') "no alternate data stream was left behind (streams: $($streams -join ','))"
