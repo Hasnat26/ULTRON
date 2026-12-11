@@ -167,3 +167,8 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Deviation (FACT):** DL-055/056 say the Canvas2D visuals come after the owner signs G0. The test-first order needed served assets for the plain-text and pin tests, so a minimal functional orb was written now. It is a placeholder, not the polished look: the polish (glow tuning, debris, scan rings, 3 h box) stays after G0 sign-off. The owner may accept this or ask for the assets to be reduced to a blank page.
 - **NOT done / UNVERIFIED:** the gateway is not wired to a real engine state source or launched by anything (E_KILLED -> `killed/active` is only tested with stubs); it has not run as `ultron-agent`; FastAPI/uvicorn are absent from `runtime\python-agent`, so it cannot run there until an owner-run, ACL-aware install step exists; listening on loopback under the stage 3a firewall rules; real-browser rendering and banner visibility (owner manual check); Trusted Types outside Edge/Chrome; that browsers never send the URL fragment; the 09-G0 case is exercised in-process against uvicorn on 127.0.0.1, so G0 may count it only as the owner accepts that scope.
 - **Undo:** a new DL entry.
+
+## DL-058 (2026-12-11): early placeholder orb assets ACCEPTED by owner (chat: "Accept placeholder")
+- **Decision:** the minimal Canvas2D assets built ahead of the DL-055/056 order (DL-057) stay. The polished visuals (3 h box) still wait for the owner's G0 sign-off.
+- **Unchanged:** the open items listed in DL-057 (engine wiring, running as ultron-agent, fastapi/uvicorn in runtime\python-agent, loopback under firewall rules, browser look) and the owner's acceptance of the 09-G0 scope.
+- **Undo:** a new DL entry.
