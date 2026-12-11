@@ -280,6 +280,27 @@ $vm = $RW.verify.Substring($RW.verify.LastIndexOf('# ---- main'))
 Assert ($vm.Contains('$reached = $false') -and $vm.IndexOf('$reached = $true') -gt $vm.IndexOf('Write-TaskAndNotRunResults $H') -and $vm.Contains('INCOMPLETE')) 'verify: $reached flag set only after the last check; an early stop prints INCOMPLETE'
 Assert ($vm -match '(?s)\$exit = 0' -and $vm -match '(?s)if \(\$reached -and \$script:fail -eq 0\) \{ \$exit = 0 \}') 'verify: exit 0 only when the end was reached and nothing failed'
 
+# --- 7g. owner step 4 run 114259: Task Scheduler added a second READ ACE for hasna; that is a false FAIL (2026-12-11) --------------
+$realSd = "D:(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;$H)"
+Assert ((Test-KillTaskSddl $realSd $H).Ok) 'REAL Windows read-back (extra read ACE for hasna) is accepted by the task SD checker'
+Assert ((Test-KillTaskSddl "D:(A;;FA;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;BA)(A;;FRFX;;;SY)" $H).Ok) 'extra allow ACEs for Administrators / SYSTEM are tolerated'
+foreach ($x3 in @("(A;;FR;;;$A)", "(A;;FA;;;$A)", "(A;;FR;;;$B)", '(A;;FR;;;WD)', '(A;;FR;;;BU)', '(A;;FR;;;AU)', '(A;;FR;;;IU)', '(A;;FR;;;S-1-5-11)', "(D;;FA;;;$H)", "(D;;FA;;;$A)", "(OA;;FR;;;$H)")) {
+    Assert (-not (Test-KillTaskSddl ($realSd + $x3) $H).Ok) "real SD + $x3 is still REJECTED"
+}
+Assert (-not (Test-KillTaskSddl "D:(A;;FR;;;$H)(A;;FA;;;BA)(A;;FA;;;SY)" $H).Ok) 'hasna with only the READ ACE (no full control ACE) is rejected'
+Assert (-not (Test-KillTaskSddl "D:(A;;FA;;;$H)(A;;FA;;;SY)(A;;FR;;;$H)" $H).Ok) 'missing Administrators full-control ACE is rejected'
+Assert (-not (Test-KillTaskSddl "D:(A;;FA;;;$A)(A;;FA;;;BA)(A;;FA;;;SY)" $H).Ok) 'agent instead of hasna is rejected'
+. (Import-Fns $PA.verify.Fn @('Test-KillTaskSddl') 'verify-sd')
+Assert ((Test-KillTaskSddl $realSd $H).Ok -and -not (Test-KillTaskSddl ($realSd + "(A;;FR;;;$A)") $H).Ok) 'verify copy behaves the same'
+# an existing task must never be recreated or modified by stage4-kill-task.ps1
+Assert ($PA.task.Fn.ContainsKey('Invoke-KillTaskCheck')) 'task script has a read-only Invoke-KillTaskCheck'
+$chkTxt = if ($PA.task.Fn.ContainsKey('Invoke-KillTaskCheck')) { $PA.task.Fn['Invoke-KillTaskCheck'] } else { '' }
+Assert ($chkTxt.Length -gt 0 -and $chkTxt -notmatch 'SetSecurityDescriptor|/create|/delete|/change|/run|Remove-|Set-|Register') 'Invoke-KillTaskCheck is read-only (no set/create/delete/change/run)'
+$tm = $RW.task.Substring($RW.task.LastIndexOf('# ---- main'))
+$iEx = $tm.IndexOf('Test-TaskExists $TaskName'); $iCr = $tm.IndexOf("'/create'"); $iYes = $tm.IndexOf("-cne 'YES'")
+Assert ($iEx -gt 0 -and $iCr -gt $iEx -and $iYes -gt $iEx -and $tm -match '(?s)Test-TaskExists \$TaskName\).{0,500}Invoke-KillTaskCheck') 'task main: existing task -> read-only check, decided BEFORE the YES prompt and the create'
+Assert ($tm.Contains('already existed') -and $tm -notmatch 'already exists; not overwritten') 'task main: an existing task ends in a read-only PASS/FAIL, not in "delete it with rollback"'
+
 # --- 8. unelevated start stops at the guard (only meaningful when this run is unelevated) -----------------------------------
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
