@@ -220,3 +220,9 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Effect:** the SEC-06 conditions of DL-062 are met on this machine: `runtime\state` exists with ACLs, a real broker start recorded `audit_chain: on`, the verifier PASSes with an owner-kept anchor. **The owner signs SEC-06; Claude does not.** Keep the anchor and the transcript hash above.
 - **Limits (FACT/UNVERIFIED):** one broker start only (seq 0); anchor lives with the same owner who could rewrite everything (DL-061 limit); a broker appending valid records is not detectable; RESTART_FORK after a kill, long-run behaviour, batch logon and `msvcrt.locking` under real load are UNVERIFIED. Hard fail for an unchained start stays open before G3 (DL-062).
 - **Undo:** a new DL entry.
+
+## DL-065 (2026-12-11): owner accepts the S5 state proofs (SEC-06) in chat
+- **Decision (owner, in chat, translated from Bengali):** after DL-064 was shown, the owner wrote that they accept and asked Claude to start the next work. Recorded here as the owner's acceptance of the DL-064 evidence for SEC-06 only (state folder, anchor location, real chain-on broker start, verifier PASS, probes as both accounts).
+- **Not covered by this acceptance (still open for G0):** 05-G0c and 09-G0 scope, residual risks 1-6 incl. DL-051, batch logon S5.6, hours log, admin-only kill.ps1 copy before G3, hard fail for an unchained start before G3 (DL-062).
+- **Reminder:** keep `logs\audit-anchor.json` and the verify transcript SHA-256 (542416C7...038EFC) somewhere outside the repo folder.
+- **Undo:** a new DL entry.
