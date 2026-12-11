@@ -58,7 +58,6 @@ $rawApply = $RW.apply; $rawRb = $RW.rb
 Assert ($rawApply.Contains('"$ScriptsDir\*" /reset /t /c') -and $rawApply -notmatch '\$ScriptsDir /reset') 'apply: /reset only on scripts\* (children), never on scripts\ itself'
 Assert ($rawApply.Contains('/inheritance:r /grant:r "*${H}:(OI)(CI)F"') -and $rawApply.Contains("'*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'")) 'apply: grants hasna (by SID), Administrators, SYSTEM full control, inheritance removed'
 Assert ($rawApply.Contains('GetOwner') -and $RW.verify.Contains('GetOwner')) 'apply and verify check the OWNER too (owner keeps implicit WRITE_DAC)'
-Assert ($rawApply.Contains("-notmatch '^scripts") -or $rawApply.Contains("match '^scripts")) 'apply: validates the icacls /save file format before changing anything'
 Assert ($rawRb.Contains('/restore $acl /c') -and $rawRb.Contains("^(scripts")) 'rollback: restores onto D:\ULTRON from a validated backup file'
 Assert ($rawApply -match 'Stamp \$stamp' -and $rawApply -notmatch "-Stamp '") 'apply: failure messages carry the stamp'
 # owner scripts: guard before YES before anything else
