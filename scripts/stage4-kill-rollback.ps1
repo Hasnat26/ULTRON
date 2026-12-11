@@ -53,6 +53,24 @@ function Test-AclSaveFile([string]$Path) {
 }
 # ---- end of shared functions -------------------------------------------------------------------------------------------
 
+# ---- shared with stage4-kill-task/-rollback/-verify (test23 checks the copies are identical) ----------------------------
+# Windows PowerShell 5.1: a native command whose stderr is redirected (2>&1, *> $null) throws under $ErrorActionPreference='Stop'
+# (verify run 112733, 2026-12-11: schtasks /query of a missing task). Native calls go through this wrapper: EAP Continue only
+# around the call, the exit code is returned, nothing else is swallowed.
+function Invoke-Native([string]$Exe, [string[]]$ArgList) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe @ArgList 2>&1 | ForEach-Object { "$_" } | Out-String
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $old }
+    return @{ ExitCode = $code; Output = $out }
+}
+function Test-TaskExists([string]$Name) {
+    $r = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $Name)
+    return ($r.ExitCode -eq 0)
+}
+# ---- end of shared functions -------------------------------------------------------------------------------------------
+
 # ---- main -----------------------------------------------------------------------------------------------------------------
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $rstamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -68,8 +86,7 @@ try {
     if (-not (Test-Path -LiteralPath $acl -PathType Leaf)) { Stop-Script "backup not found: $acl" }
     $chk = Test-AclSaveFile $acl
     if (-not $chk.Ok) { Stop-Script "backup file content is not a scripts\ ACL save ($($chk.Reason)); nothing changed" }
-    & $Schtasks /query /tn $TaskName *> $null
-    $hasTask = ($LASTEXITCODE -eq 0)
+    $hasTask = Test-TaskExists $TaskName
     Write-Host "Plan: restore the saved ACL of scripts\ from $acl; delete task $TaskName (exists now: $hasTask). kill.ps1 and KILL are not touched."
     if ((Read-Host 'Type YES (capitals) to roll back') -cne 'YES') { Stop-Script 'not confirmed; nothing changed' }
     Write-Action "icacls $Repo /restore $acl /c"
@@ -78,8 +95,9 @@ try {
     $taskOk = $true
     if ($hasTask) {
         Write-Action "schtasks /delete /tn $TaskName /f"
-        & $Schtasks /delete /tn $TaskName /f | Out-Host
-        $taskOk = ($LASTEXITCODE -eq 0)
+        $dl = Invoke-Native $Schtasks @('/delete', '/tn', $TaskName, '/f')
+        Write-Host $dl.Output
+        $taskOk = ($dl.ExitCode -eq 0)
     }
     Write-Check "scripts\ DACL now: $((Get-Acl -LiteralPath "$Repo\scripts").GetSecurityDescriptorSddlForm('Access'))"
     if ($restoreOk -and $taskOk) { $summary = 'S4 KILL ROLLBACK RESULT: PASS (compare the DACL above with the one before apply)'; $exit = 0 } else { $summary = "S4 KILL ROLLBACK RESULT: FAIL (restore ok: $restoreOk, task ok: $taskOk)" }

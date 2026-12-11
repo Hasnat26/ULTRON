@@ -46,7 +46,8 @@ function New-KillTaskXml([string]$Sid) {
 function Test-KillTaskXml([string]$Xml, [string]$Sid) {
     try { $x = [xml]$Xml } catch { return @{ Ok = $false; Reason = 'XML does not parse' } }
     $n = { param($name) @($x.SelectNodes("//*[local-name()='$name']")) }
-    if (@(& $n 'Triggers').Count -ne 0) { return @{ Ok = $false; Reason = 'task has a Triggers element' } }
+    # Task Scheduler normalises 'no trigger' to an EMPTY <Triggers />; only a Triggers element with a trigger inside is a failure
+    foreach ($tr in @(& $n 'Triggers')) { if ($tr.HasChildNodes) { return @{ Ok = $false; Reason = 'task has a trigger' } } }
     $ex = @(& $n 'Exec'); if ($ex.Count -ne 1) { return @{ Ok = $false; Reason = "Exec count is $($ex.Count), not 1" } }
     $cmd = @(& $n 'Command'); $arg = @(& $n 'Arguments')
     if ($cmd.Count -ne 1 -or $cmd[0].InnerText -cne 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe') { return @{ Ok = $false; Reason = 'command is not the absolute powershell.exe' } }
@@ -81,6 +82,24 @@ function Get-KillTaskObject {
     return $svc.GetFolder('\ULTRON').GetTask('KillSwitch')
 }
 
+# ---- shared with stage4-kill-task/-rollback/-verify (test23 checks the copies are identical) ----------------------------
+# Windows PowerShell 5.1: a native command whose stderr is redirected (2>&1, *> $null) throws under $ErrorActionPreference='Stop'
+# (verify run 112733, 2026-12-11: schtasks /query of a missing task). Native calls go through this wrapper: EAP Continue only
+# around the call, the exit code is returned, nothing else is swallowed.
+function Invoke-Native([string]$Exe, [string[]]$ArgList) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe @ArgList 2>&1 | ForEach-Object { "$_" } | Out-String
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $old }
+    return @{ ExitCode = $code; Output = $out }
+}
+function Test-TaskExists([string]$Name) {
+    $r = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $Name)
+    return ($r.ExitCode -eq 0)
+}
+# ---- end of shared functions -------------------------------------------------------------------------------------------
+
 # ---- main -----------------------------------------------------------------------------------------------------------------
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -93,8 +112,7 @@ try {
     if ($id.Name -notmatch '\\hasna$') { Stop-Script "user is $($id.Name), not hasna" }
     $H = $id.User.Value
     if (-not (Test-Path -LiteralPath $KillScript -PathType Leaf)) { Stop-Script "kill.ps1 missing: $KillScript" }
-    & $Schtasks /query /tn $TaskName *> $null
-    if ($LASTEXITCODE -eq 0) { Stop-Script "task $TaskName already exists; not overwritten (delete it with stage4-kill-rollback.ps1 first)" }
+    if (Test-TaskExists $TaskName) { Stop-Script "task $TaskName already exists; not overwritten (delete it with stage4-kill-rollback.ps1 first)" }
     $xml = New-KillTaskXml $H
     $t = Test-KillTaskXml $xml $H
     if (-not $t.Ok) { Stop-Script "built XML fails its own check: $($t.Reason)" }
@@ -104,9 +122,12 @@ try {
     $file = Join-Path $LogDir "stage4-kill-task-$stamp.xml"
     [IO.File]::WriteAllText($file, $xml, [Text.Encoding]::Unicode)
     Write-Action "schtasks /create /tn $TaskName /xml $file"
-    & $Schtasks /create /tn $TaskName /xml $file | Out-Host
-    if ($LASTEXITCODE -ne 0) { Stop-Script 'schtasks /create failed; nothing to roll back' }
-    $back = (& $Schtasks /query /tn $TaskName /xml | Out-String)
+    $cr = Invoke-Native $Schtasks @('/create', '/tn', $TaskName, '/xml', $file)
+    Write-Host $cr.Output
+    if ($cr.ExitCode -ne 0) { Stop-Script 'schtasks /create failed; nothing to roll back' }
+    $qx = Invoke-Native $Schtasks @('/query', '/tn', $TaskName, '/xml')
+    if ($qx.ExitCode -ne 0) { Stop-Script "task created but cannot be read back: $($qx.Output); do not run it, tell Claude" }
+    $back = $qx.Output
     $c = Test-KillTaskXml $back $H
     Write-Check "task read-back matches: $($c.Ok) ($($c.Reason))"
     Write-Action 'set the task security descriptor: hasna, Administrators, SYSTEM only (ultron-agent and ultron-broker get nothing)'

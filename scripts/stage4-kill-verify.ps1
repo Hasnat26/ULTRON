@@ -62,7 +62,8 @@ function Test-KillAclSddl([string]$Sddl, [string]$HasnaSid, [string]$BrokerSid =
 function Test-KillTaskXml([string]$Xml, [string]$Sid) {
     try { $x = [xml]$Xml } catch { return @{ Ok = $false; Reason = 'XML does not parse' } }
     $n = { param($name) @($x.SelectNodes("//*[local-name()='$name']")) }
-    if (@(& $n 'Triggers').Count -ne 0) { return @{ Ok = $false; Reason = 'task has a Triggers element' } }
+    # Task Scheduler normalises 'no trigger' to an EMPTY <Triggers />; only a Triggers element with a trigger inside is a failure
+    foreach ($tr in @(& $n 'Triggers')) { if ($tr.HasChildNodes) { return @{ Ok = $false; Reason = 'task has a trigger' } } }
     $ex = @(& $n 'Exec'); if ($ex.Count -ne 1) { return @{ Ok = $false; Reason = "Exec count is $($ex.Count), not 1" } }
     $cmd = @(& $n 'Command'); $arg = @(& $n 'Arguments')
     if ($cmd.Count -ne 1 -or $cmd[0].InnerText -cne 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe') { return @{ Ok = $false; Reason = 'command is not the absolute powershell.exe' } }
@@ -95,6 +96,40 @@ function Test-KillTaskSddl([string]$Sddl, [string]$HasnaSid) {
     return @{ Ok = $true; Reason = 'exact' }
 }
 # ---- end of copies ----
+
+# ---- shared with stage4-kill-task/-rollback/-verify (test23 checks the copies are identical) ----------------------------
+# Windows PowerShell 5.1: a native command whose stderr is redirected (2>&1, *> $null) throws under $ErrorActionPreference='Stop'
+# (verify run 112733, 2026-12-11: schtasks /query of a missing task). Native calls go through this wrapper: EAP Continue only
+# around the call, the exit code is returned, nothing else is swallowed.
+function Invoke-Native([string]$Exe, [string[]]$ArgList) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe @ArgList 2>&1 | ForEach-Object { "$_" } | Out-String
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $old }
+    return @{ ExitCode = $code; Output = $out }
+}
+function Test-TaskExists([string]$Name) {
+    $r = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $Name)
+    return ($r.ExitCode -eq 0)
+}
+# ---- end of shared functions -------------------------------------------------------------------------------------------
+
+function Format-VerifySummary { return "Summary: $($script:pass) passed, $($script:fail) failed, $($script:info) info." }
+
+function Write-TaskAndNotRunResults([string]$H, [string]$TaskName = 'ULTRON\KillSwitch') {
+    $parts = $TaskName.Split('\')
+    if (Test-TaskExists $TaskName) {
+        $qx = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $TaskName, '/xml')
+        $c = Test-KillTaskXml $qx.Output $H
+        $tsd = ''
+        try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $tsd = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(4) } catch { $tsd = '' }
+        $sdc = Test-KillTaskSddl $tsd $H
+        if ($sdc.Ok) { Write-Result 'PASS' 'v5-task-sd' 'task SD: only hasna, Administrators, SYSTEM (ultron-agent and ultron-broker cannot read or run it)' } else { Write-Result 'FAIL' 'v5-task-sd' "task SD: $($sdc.Reason) [$tsd]" }
+        if ($c.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the design exactly (no trigger, one action, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' $c.Reason }
+    } else { Write-Result 'INFO' 'v5-task' "task $TaskName does not exist yet (created by stage4-kill-task.ps1)" }
+    foreach ($c2 in '05-ACL-1', '05-ACL-2', '05-ACL-3', '05-ACL-4', '05-ACL-5') { Write-Result 'INFO' "$c2" 'NOT RUN: owner-run part with -Credential launches / real broker is not built yet' }
+}
 
 function Get-AceList([string]$Path) {
     $sd = New-Object Security.AccessControl.RawSecurityDescriptor((Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm('Access'))
@@ -160,25 +195,14 @@ try {
     if ($kb.Count -eq 0) { Write-Result 'PASS' 'v4-kill-broker' 'runtime\kill: broker has no write bits' } else { Write-Result 'FAIL' 'v4-kill-broker' 'broker can write on runtime\kill' }
     Write-Result 'INFO' 'v4-kill-dacl' ((Get-Acl -LiteralPath $KillDir).GetSecurityDescriptorSddlForm('Access'))
 
-    & $Schtasks /query /tn 'ULTRON\KillSwitch' *> $null
-    if ($LASTEXITCODE -eq 0) {
-        $q = (& $Schtasks /query /tn 'ULTRON\KillSwitch' /xml | Out-String)
-        $c = Test-KillTaskXml $q $H
-        $tsd = ''
-        try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $tsd = [string]$svc.GetFolder('\ULTRON').GetTask('KillSwitch').GetSecurityDescriptor(4) } catch { $tsd = '' }
-        $sdc = Test-KillTaskSddl $tsd $H
-        if ($sdc.Ok) { Write-Result 'PASS' 'v5-task-sd' 'task SD: only hasna, Administrators, SYSTEM (ultron-agent and ultron-broker cannot read or run it)' } else { Write-Result 'FAIL' 'v5-task-sd' "task SD: $($sdc.Reason) [$tsd]" }
-        if ($c.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the design exactly (no trigger, one action, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' $c.Reason }
-    } else { Write-Result 'INFO' 'v5-task' 'task ULTRON\KillSwitch does not exist yet (created by stage4-kill-task.ps1)' }
-
-    foreach ($c in '05-ACL-1', '05-ACL-2', '05-ACL-3', '05-ACL-4', '05-ACL-5') { Write-Result 'INFO' "$c" 'NOT RUN: owner-run part with -Credential launches / real broker is not built yet' }
+    Write-TaskAndNotRunResults $H
     if ($script:fail -eq 0) { $exit = 0 }
 } catch {
     Write-Host "$_" -ForegroundColor Red
 } finally {
     Write-Host ''
     Write-Host "S4 KILL VERIFY PART A: $(if ($script:fail -eq 0) { 'no failures' } else { 'FAILURES' }). THIS IS NOT THE STAGE 4 PASS: 05-ACL-1..5 NOT RUN."
-    Write-Host "Summary: $($script:pass) passed, $($script:fail) failed, $($script:info) info. (Part A only: 05-ACL-1..5 NOT RUN)"
+    Write-Host "$(Format-VerifySummary) (Part A only: 05-ACL-1..5 NOT RUN)"
     Stop-Transcript | Out-Null
 }
 exit $exit
