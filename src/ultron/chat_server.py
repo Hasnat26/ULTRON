@@ -1,0 +1,193 @@
+"""ULTRON v0.1 chat server (standard library only; runs inside the engine process, 127.0.0.1 only; DL-076).
+
+Browser-facing rules are the orb gateway's (DL-055/056): exact Host, foreign Origin and cross-site fetch refused, per-start token
+compared with hmac.compare_digest, security headers (CSP etc.) on EVERY response, assets in memory and SHA-256 pinned (a mismatch
+refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /orb.js /orb.css, GET /state (token), POST /chat (token).
+This module never imports the broker or the pipe: the engine object it is given is its only way to anything.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+UI_DIR = Path(__file__).resolve().parent / "ui"
+_ASSETS = {
+    "/": ("chat.html", "text/html; charset=utf-8"),
+    "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
+    "/chat.css": ("chat.css", "text/css; charset=utf-8"),
+    "/orb.js": ("orb.js", "text/javascript; charset=utf-8"),
+    "/orb.css": ("orb.css", "text/css; charset=utf-8"),
+}
+STATES = ("idle", "listening", "thinking", "speaking", "killed", "unknown")
+KILLS = ("active", "clear", "unknown")
+MAX_BODY = 4096
+MAX_TEXT = 2000
+_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; "
+        "form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'")
+_SEC = (("Content-Security-Policy", _CSP), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+        ("Cache-Control", "no-store"), ("Cross-Origin-Opener-Policy", "same-origin"), ("Cross-Origin-Resource-Policy", "same-origin"))
+
+
+def clean_state(raw) -> dict:
+    if (isinstance(raw, dict) and set(raw) == {"state", "kill"} and raw["state"] in STATES and raw["kill"] in KILLS
+            and isinstance(raw["state"], str) and isinstance(raw["kill"], str)):
+        return {"state": raw["state"], "kill": "active" if raw["state"] == "killed" else raw["kill"]}
+    return {"state": "unknown", "kill": "unknown"}
+
+
+def _clean_reply(r) -> dict:
+    """Only fixed, plain fields leave the server."""
+    steps = []
+    for s in (r.get("steps") or [])[:20]:
+        steps.append({k: str(s.get(k, ""))[:80] for k in ("tool", "decision", "reason_code")})
+        a = s.get("args")
+        steps[-1]["detail"] = str(a.get("path", "") if isinstance(a, dict) else "")[:200]
+    return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed"))}
+
+
+class ChatServer:
+    def __init__(self, engine, token: str | None = None) -> None:
+        self.engine = engine
+        self.token = token or secrets.token_urlsafe(32)
+        self.bound_host = "127.0.0.1"
+        self.port = 0
+        self._httpd = None
+        self._thread = None
+        self._assets: dict = {}
+
+    def _load_assets(self) -> None:
+        pins = json.loads((UI_DIR / "chat-pins.json").read_text(encoding="utf-8"))
+        if set(pins) != {v[0] for v in _ASSETS.values()}:
+            raise RuntimeError("chat-pins.json does not list exactly the served assets")
+        for path, (name, ctype) in _ASSETS.items():
+            data = (UI_DIR / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != pins[name]:
+                raise RuntimeError(f"asset {name} does not match its pinned SHA-256")
+            self._assets[path] = (data, ctype)
+
+    def start(self) -> int:
+        self._load_assets()
+        srv = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+            server_version = "ultron"
+            sys_version = ""
+
+            def log_message(self, *a):   # no access log on stdout/stderr
+                pass
+
+            def _send(self, status: int, body: bytes = b"", ctype: str | None = None, allow: str | None = None) -> None:
+                self.send_response(status)
+                for k, v in _SEC:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                if ctype:
+                    self.send_header("Content-Type", ctype)
+                if allow:
+                    self.send_header("Allow", allow)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _json(self, status: int, obj) -> None:
+                self._send(status, json.dumps(obj, separators=(",", ":")).encode("ascii"), "application/json")
+
+            def _guard(self) -> int:
+                for n in ("host", "origin", "sec-fetch-site", "x-ultron-token", "content-length", "content-type"):
+                    if len(self.headers.get_all(n) or []) > 1:
+                        return 400
+                ok_hosts = {f"127.0.0.1:{srv.port}", f"localhost:{srv.port}"}
+                if self.headers.get("Host") not in ok_hosts:
+                    return 421
+                origin = self.headers.get("Origin")
+                if origin is not None and origin not in {f"http://{h}" for h in ok_hosts}:
+                    return 403
+                if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+                    return 403
+                return 0
+
+            def _authed(self) -> bool:
+                sent = self.headers.get("X-Ultron-Token", "")
+                return bool(sent) and hmac.compare_digest(sent.encode("utf-8", "replace"), srv.token.encode("utf-8"))
+
+            def _handle(self) -> None:
+                self._body = None   # a small body is always read first, so every refusal is seen as a status, not a reset
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    if 0 < n <= MAX_BODY:
+                        self._body = self.rfile.read(n)
+                except ValueError:
+                    pass
+                bad = self._guard()
+                if bad:
+                    return self._send(bad)
+                path = self.path.split("?", 1)[0]
+                if self.command not in ("GET", "HEAD", "POST"):
+                    return self._send(405, allow="GET, HEAD, POST")
+                if self.command == "POST":
+                    if path != "/chat":
+                        return self._send(405 if path in _ASSETS or path == "/state" else 404, allow="GET, HEAD")
+                    return self._chat()
+                if path in _ASSETS:
+                    data, ctype = srv._assets[path]
+                    return self._send(200, data, ctype)
+                if path == "/state":
+                    if not self._authed():
+                        return self._send(401)
+                    try:
+                        raw = srv.engine.state()
+                    except Exception:
+                        raw = None
+                    return self._json(200, clean_state(raw))
+                if path == "/chat":
+                    return self._send(405, allow="POST")
+                return self._send(404)
+
+            def _chat(self) -> None:
+                if not self._authed():
+                    return self._send(401)
+                if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                    return self._send(415)
+                try:
+                    n = int(self.headers.get("Content-Length", ""))
+                except ValueError:
+                    return self._send(411)
+                if n < 1 or n > MAX_BODY:
+                    return self._send(413 if n > MAX_BODY else 400)
+                raw = self._body
+                if raw is None or len(raw) != n:
+                    return self._send(400)
+                try:
+                    obj = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400)
+                if (not isinstance(obj, dict) or set(obj) != {"text"} or not isinstance(obj["text"], str)
+                        or not obj["text"].strip() or len(obj["text"]) > MAX_TEXT):
+                    return self._send(400)
+                try:
+                    out = _clean_reply(srv.engine.turn(obj["text"]))
+                except Exception:
+                    return self._send(500)
+                self._json(200, out)
+
+            do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _handle
+
+        self._httpd = ThreadingHTTPServer((self.bound_host, 0), H)
+        self._httpd.daemon_threads = True
+        self.port = self._httpd.server_address[1]
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self.port
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=10)

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ULTRON</title>
+<link rel="stylesheet" href="/orb.css">
+<link rel="stylesheet" href="/chat.css">
+</head>
+<body>
+<canvas id="orb" width="900" height="900"></canvas>
+<div id="kill-banner" role="alert">KILL SWITCH ACTIVE OR STATE UNKNOWN</div>
+<div id="status">UNKNOWN</div>
+<div id="chat">
+<div id="log" aria-live="polite"></div>
+<div id="bar"><input id="msg" type="text" maxlength="2000" autocomplete="off" placeholder="list files | read name.txt | create name.txt with text"><button id="send" type="button">SEND</button></div>
+</div>
+<script src="/chat.js"></script>
+<script src="/orb.js"></script>
+</body>
+</html>
