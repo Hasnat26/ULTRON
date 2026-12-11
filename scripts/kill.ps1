@@ -44,12 +44,20 @@ function Select-KillTargets([object[]]$Procs, [string[]]$Accounts, [string[]]$Im
         if ($null -eq $p) { continue }
         $u = "$($p.UserName)"
         if ([string]::IsNullOrEmpty($u)) {
+            $lp = $p.PSObject.Properties['OwnerListed']
+            if ($lp -and -not $lp.Value) { continue }   # not in the owner listing (started or pid-reused between the two enumerations): never killed on the image alone
             if (Test-KillImage "$($p.Path)" $Images) { $out += $p }
             continue
         }
         if ($want -contains $u.ToLowerInvariant()) { $out += $p }
     }
     return $out
+}
+# The image selector is only trusted when owner lookup works at all: if NO process reports an owner (not elevated, WMI trouble) every owner is empty and the
+# image selector would hit hasna's or SYSTEM's processes on the same image, so it is switched off (the error 'owner resolution failed' then makes the exit code 1).
+function Get-EffectiveImages([object[]]$Procs, [string[]]$Images) {
+    if (Test-OwnerResolution $Procs) { return @($Images) }
+    return @()
 }
 # Unreadable owner, python by name, and NOT a target: never killed (it may be anyone's), but reported loudly and the exit code becomes 1.
 function Get-UnresolvedSuspects([object[]]$Procs, [string[]]$Accounts, [string[]]$Images = @()) {
@@ -133,16 +141,30 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 $debugNote = ''; $errors = @(); $flag = 'not run'; $fw = 'not run'; $seen = @{}; $survivors = @(); $unresolved = @()
 # One snapshot of every process: owner from Get-Process (empty when the token cannot be opened), image and start time from Win32_Process (needs only QUERY_LIMITED).
 function Get-ProcSnapshot {
-    $users = @{}
-    foreach ($g in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) { $users[[int]$g.Id] = "$($g.UserName)" }
+    $users = @{}; $starts = @{}
+    foreach ($g in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
+        $users[[int]$g.Id] = "$($g.UserName)"
+        $st = $null; try { if ($g.StartTime) { $st = $g.StartTime.ToUniversalTime() } } catch { $st = $null }
+        $starts[[int]$g.Id] = $st
+    }
     try {
         return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object {
             $id = [int]$_.ProcessId
-            [pscustomobject]@{ Id = $id; Name = "$($_.Name)"; UserName = $(if ($users.ContainsKey($id)) { $users[$id] } else { '' }); Path = "$($_.ExecutablePath)"; StartTime = "$($_.CreationDate.ToUniversalTime().ToString('o'))" }
+            $cs = ''; $cd = $null; if ($_.CreationDate) { $cd = $_.CreationDate.ToUniversalTime(); $cs = $cd.ToString('o') }
+            $listed = $users.ContainsKey($id)
+            # a pid reused between the two enumerations: the listing belongs to another process, so the owner is not trusted
+            if ($listed -and $cd -and $starts[$id] -and [Math]::Abs(($starts[$id] - $cd).TotalSeconds) -gt 2) { $listed = $false }
+            [pscustomobject]@{ Id = $id; Name = "$($_.Name)"; UserName = $(if ($listed) { $users[$id] } else { '' }); Path = "$($_.ExecutablePath)"; StartTime = $cs; OwnerListed = $listed }
         })
     } catch {
         $script:errors += "Win32_Process unavailable (image selector blind, owner selector only): $($_.Exception.Message)"
-        return @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Id; Name = "$($_.Name)"; UserName = $(if ($users.ContainsKey([int]$_.Id)) { $users[[int]$_.Id] } else { '' }); Path = "$($_.Path)"; StartTime = "$($_.StartTime.ToUniversalTime().ToString('o'))" } })
+        $fb = @()
+        foreach ($g in @(Get-Process -ErrorAction SilentlyContinue)) {
+            $ss = ''; try { if ($g.StartTime) { $ss = $g.StartTime.ToUniversalTime().ToString('o') } } catch { $ss = '' }
+            $pp = ''; try { $pp = "$($g.Path)" } catch { $pp = '' }
+            $fb += [pscustomobject]@{ Id = [int]$g.Id; Name = "$($g.Name)"; UserName = $(if ($users.ContainsKey([int]$g.Id)) { $users[[int]$g.Id] } else { '' }); Path = $pp; StartTime = $ss; OwnerListed = $users.ContainsKey([int]$g.Id) }
+        }
+        return $fb
     }
 }
 foreach ($m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'NetSecurity', 'CimCmdlets') {
@@ -165,7 +187,7 @@ foreach ($tn in 'ULTRON\Broker', 'ULTRON\Engine') {
     } catch { $errors += "task $($tn): $($_.Exception.Message)" }
 }
 
-# 2. stop the processes of the two ULTRON accounts (account is the only selector)
+# 2. stop the processes of the two ULTRON accounts (owner, or exact ULTRON image when the owner is unreadable)
 try {
     $mn = [Environment]::MachineName
     $accounts = @("$mn\ultron-agent", "$mn\ultron-broker")
@@ -175,7 +197,7 @@ try {
         $round++
         $procs = @(Get-ProcSnapshot)
         if ($round -eq 1 -and -not (Test-OwnerResolution $procs)) { $errors += 'owner resolution failed: no process reports a user name (not elevated?); NOT proof that nothing runs' }
-        $targets = @(Select-KillTargets $procs $accounts $images)
+        $targets = @(Select-KillTargets $procs $accounts @(Get-EffectiveImages $procs $images))
         foreach ($p in $targets) {
             $seen[$p.Id] = $p
             try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { $errors += "stop pid $($p.Id): $($_.Exception.Message)" }
@@ -183,8 +205,9 @@ try {
         if ($targets.Count -gt 0) { Start-Sleep -Milliseconds 100 }
     } while ($targets.Count -gt 0 -and ($sw.ElapsedMilliseconds - $t0) -lt 4000 -and $round -lt 40)
     $final = @(Get-ProcSnapshot)
-    $survivors = @(Get-KillSurvivors $seen $final $accounts $images)
-    $unresolved = @(Get-UnresolvedSuspects $final $accounts $images)
+    $fimg = @(Get-EffectiveImages $final $images)
+    $survivors = @(Get-KillSurvivors $seen $final $accounts $fimg)
+    $unresolved = @(Get-UnresolvedSuspects $final $accounts $fimg)
     if ($survivors.Count -gt 0) { $errors += "survivors: $($survivors.Count)" }
     if ($unresolved.Count -gt 0) { $errors += "unresolved python processes (owner unreadable, image not allowlisted; NOT killed): $($unresolved.Count)" }
 } catch { $errors += "process step: $($_.Exception.Message)" }

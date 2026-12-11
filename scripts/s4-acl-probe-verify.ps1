@@ -36,7 +36,7 @@ $KillDir   = "$Repo\runtime\kill"
 $KillFlag  = "$Repo\runtime\kill\KILL"
 $TaskName  = 'ULTRON\KillSwitch'
 # Pinned SHA-256 of scripts\kill.ps1 (DL-053 i); the same value as in stage4-kill-verify.ps1 (test23 and test24 enforce both).
-$ExpectedKillSha256 = '797B318CC350AB528B6B82EB83B23F877AA64866078465D5D81E844B0E7069C9'
+$ExpectedKillSha256 = 'B028940066B373C57DC6EB66E8111C47534DBCBB6FFE9F0CB4BEA47974E3E113'
 
 function Write-Action([string]$Text) { Write-Host "ACTION: $Text" -ForegroundColor Cyan }
 function Write-Check([string]$Text)  { Write-Host "CHECK:  $Text" }

@@ -35,7 +35,7 @@ $KillFlag   = "$Repo\runtime\kill\KILL"
 $SidFile    = "$Repo\runtime\config\broker-sids.txt"
 $TaskName   = 'ULTRON\KillSwitch'
 # Pinned SHA-256 of scripts\kill.ps1 (same value as stage4-kill-verify.ps1; test23 and test25 enforce it)
-$ExpectedKillSha256 = '797B318CC350AB528B6B82EB83B23F877AA64866078465D5D81E844B0E7069C9'
+$ExpectedKillSha256 = 'B028940066B373C57DC6EB66E8111C47534DBCBB6FFE9F0CB4BEA47974E3E113'
 $LimitMs = 5000
 
 function Write-Action([string]$Text) { Write-Host "ACTION: $Text" -ForegroundColor Cyan }
@@ -332,7 +332,7 @@ function Get-E2EVerdicts($T) {
     else { $v += @{ Id = '05-G0c-inflight-ended'; Verdict = 'PASS'; Detail = 'the in-flight connection ended with 0 bytes (broken pipe, no reply)' } }
     $v += Get-MsVerdict '05-G0c-within-5s' $T.HungEndedMs $lim 'in-flight call ended'
     if ($T.FlagExists) { $v += @{ Id = '05-ACL-5-flag'; Verdict = 'PASS'; Detail = "KILL flag exists, lines: $(@($T.FlagLines) -join ' / ')" } } else { $v += @{ Id = '05-ACL-5-flag'; Verdict = 'FAIL'; Detail = 'the KILL flag was not created' } }
-    if ($T.DecoyAlive -eq $true) { $v += @{ Id = '05-ACL-5-decoy-alive'; Verdict = 'PASS'; Detail = 'the hasna decoy python (same image as the broker) is still alive: the account is the only selector' } }
+    if ($T.DecoyAlive -eq $true) { $v += @{ Id = '05-ACL-5-decoy-alive'; Verdict = 'PASS'; Detail = 'the hasna decoy python (same image as the broker) is still alive: the kill selected by ULTRON owner or exact ULTRON image only, never by hasna ownership' } }
     elseif ($T.DecoyAlive -eq $false) { $v += @{ Id = '05-ACL-5-decoy-alive'; Verdict = 'FAIL'; Detail = 'CRITICAL: the hasna decoy process was killed (selector bug)' } }
     else { $v += @{ Id = '05-ACL-5-decoy-alive'; Verdict = 'INCONCLUSIVE'; Detail = 'decoy state unknown' } }
     if (-not $T.ExpectLog) { $v += @{ Id = '05-ACL-5-log'; Verdict = 'INFO'; Detail = 'no kill log expected in this mode (offline test)' } }

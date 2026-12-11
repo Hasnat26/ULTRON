@@ -23,7 +23,7 @@ $ScriptsDir = "$Repo\scripts"
 $KillDir    = "$Repo\runtime\kill"
 $Schtasks   = 'C:\Windows\System32\schtasks.exe'
 # Pinned SHA-256 of scripts\kill.ps1 (DL-053 i). Change kill.ps1 => this line must be changed in the same commit (test23 enforces it).
-$ExpectedKillSha256 = '797B318CC350AB528B6B82EB83B23F877AA64866078465D5D81E844B0E7069C9'
+$ExpectedKillSha256 = 'B028940066B373C57DC6EB66E8111C47534DBCBB6FFE9F0CB4BEA47974E3E113'
 $script:pass = 0; $script:fail = 0; $script:info = 0
 
 function Write-Result([string]$Kind, [string]$Id, [string]$Text) {
