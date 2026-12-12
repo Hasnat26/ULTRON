@@ -246,7 +246,28 @@ Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-4', 'S-1-5-5-0-222222'); LogonType =
 $realG = 'S-1-5-21-111-222-333-513 S-1-1-0 S-1-5-32-545 S-1-5-3 S-1-2-1 S-1-5-11 S-1-5-15 S-1-5-113 S-1-2-0 S-1-5-5-0-330240822 S-1-5-64-10 S-1-16-8192' -split ' '
 Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $own; LogonType = 4 }).Verdict -ceq 'PASS') 'batch verdict: the real 20261212-083004 token groups with logon type 4 -> PASS'
 Assert ((ConvertFrom-S56LogonSid 'S-1-5-5-0-330240822') -ceq '330240822' -and (ConvertFrom-S56LogonSid 'S-1-5-5-1-5') -ceq '4294967301' -and $null -eq (ConvertFrom-S56LogonSid 'S-1-5-3') -and $null -eq (ConvertFrom-S56LogonSid '') -and $null -eq (ConvertFrom-S56LogonSid 'S-1-5-5-x-1')) 'ConvertFrom-S56LogonSid: logon SID -> decimal LUID (Win32_LogonSession LogonId), junk -> $null'
-Assert ((Get-S56LogonTypeFromGroups @() ) -eq $null) 'Get-S56LogonTypeFromGroups: no logon SID in the groups -> $null'
+# 2026-12-12 DL-082 (verify 090325: V07 blank, owner logon SID unknown): the WMI logon-session class lists interactive sessions only, and whoami printed no logon SID here, so the owner probe L
+# (python ctypes, run as the elevated owner like H) reads LsaGetLogonSessionData and the own token logon id; verify itself compiles nothing (no Add-Type) and runs no whoami
+Assert ((ConvertTo-S56LogonSid ([uint64]336544794)) -ceq 'S-1-5-5-0-336544794' -and (ConvertTo-S56LogonSid ([uint64]4294967301)) -ceq 'S-1-5-5-1-5') 'ConvertTo-S56LogonSid: LUID -> logon SID (inverse of ConvertFrom-S56LogonSid)'
+foreach ($lu in 336544794, 975772, 4294967301) { Assert ((ConvertFrom-S56LogonSid (ConvertTo-S56LogonSid ([uint64]$lu))) -ceq "$lu") "logon SID round trip for LUID $lu" }
+$code = New-S56LsaCode ([uint64]336544794)
+Assert ((Test-AsciiOnly $code) -and $code.Contains('LsaGetLogonSessionData') -and $code.Contains('336544794') -and $code -notmatch '(?i)pipe|CreateFile|TerminateProcess|subprocess|os\.system') 'LSA probe code: ASCII, reads LsaGetLogonSessionData for exactly that LUID, no pipe, no process control'
+$thrL = 0; foreach ($bl in @('abc', '-1', '1; import os')) { try { [void](New-S56LsaCode $bl) } catch { $thrL++ } }
+Assert ($thrL -eq 3) 'LSA probe code: a non-numeric LUID is refused (no code injection)'
+$pyExe = "$Repo\.venv\Scripts\python.exe"
+$lres = & $pyExe -I -c ($code -replace '336544794', '4000000000') 2>&1 | ForEach-Object { "$_" }
+$lm = ConvertFrom-ResultLines (($lres) -join "`n")
+Assert ($null -ne $lm -and $lm.Contains('l_own') -and $lm['l_own'].Status -ceq 'OK' -and $lm['l_own'].Detail -cmatch '^[0-9]+$' -and $lm.Contains('l_own_type') -and $lm['l_own_type'].Status -ceq 'OK' -and [int]$lm['l_own_type'].Detail -ge 0) 'LSA probe, run for real: the own token logon id is read and LsaGetLogonSessionData answers for it (a number >= 0)'
+Assert ($lm.Contains('l_type') -and $lm['l_type'].Status -ceq 'ERROR' -and $lm['l_type'].Detail -match 'winerror=1312') 'LSA probe, run for real: an unknown session gives ERROR winerror=1312 (not a type)'
+$inf = @{}; $r = Get-S56LsaFromMap $lm $inf
+Assert ($null -eq $r.Type -and "$($inf['Error'])" -match '1312' -and $r.OwnLuid -eq [uint64]$lm['l_own'].Detail) 'Get-S56LsaFromMap: failed l_type -> Type $null with the reason; the own LUID is still returned'
+$inf = @{}; $okm = Get-S56LsaFromMap (ConvertFrom-ResultLines "RESULT l_own OK:336544000`nRESULT l_type OK:4`nRESULT l_own_type OK:2") $inf
+Assert ($okm.Type -eq 4 -and $okm.OwnLuid -eq [uint64]336544000 -and -not $inf['Error']) 'Get-S56LsaFromMap: l_type 4 and the owner LUID are returned, no error'
+$inf = @{}; Assert ($null -eq (Get-S56LsaFromMap $null $inf).Type -and "$($inf['Error'])" -match 'no result') 'Get-S56LsaFromMap: no result lines -> Type $null with a reason'
+Assert ((Get-S56LogonLuidFromGroups $realG) -ceq '330240822' -and $null -eq (Get-S56LogonLuidFromGroups @('S-1-5-3')) -and $null -eq (Get-S56LogonLuidFromGroups @('S-1-5-5-0-1', 'S-1-5-5-0-2'))) 'Get-S56LogonLuidFromGroups: exactly one logon SID gives its LUID, none or several give $null'
+$ownSids = @(ConvertTo-S56LogonSid ([uint64]$lm['l_own'].Detail))
+Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $ownSids; LogonType = $null }).Verdict -ceq 'INCONCLUSIVE') 'batch verdict: a failed LSA read is INCONCLUSIVE with real groups and a known owner logon SID (no pass from groups alone)'
+Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $ownSids; LogonType = 4 }).Verdict -ceq 'PASS') 'batch verdict: real groups + the owner logon SID from the probe + LSA type 4 -> PASS'
 Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-5-0-111111') }) -ceq 'FAIL') 'batch verdict: the logon SID is shared with the owner -> FAIL'
 Assert ((Bv @{ Groups = @('S-1-1-0', 'S-1-5-5-0-222222') }) -ceq 'INCONCLUSIVE') 'batch verdict: neither BATCH nor INTERACTIVE -> INCONCLUSIVE'
 Assert ((Bv @{ Groups = @('S-1-5-3') }) -ceq 'INCONCLUSIVE') 'batch verdict: BATCH but no logon SID to compare -> INCONCLUSIVE'
@@ -292,11 +313,12 @@ Assert ((Get-S56EndLastVerdict 1 @()).Verdict -ceq 'INFO' -and (Get-S56EndLastVe
 $el = Get-S56EndLastVerdict 0 $lo; Assert ($el.Verdict -ceq 'FAIL' -and $el.Detail -match 'pid 4321') 'last broker /end: a broker-owned process still there afterwards -> FAIL naming it'
 foreach ($n in 'ConvertTo-KillImagePath', 'Test-KillImage', 'Select-KillTargets', 'Get-EffectiveImages', 'Test-OwnerResolution', 'Get-ProcSnapshot') { Assert (Same $PV $KP $n) "$n in verify identical to kill.ps1" }
 # main order and structure
-Assert ($TV -match "Get-CimInstance Win32_LogonSession -Filter" -and $TV -notmatch 'Win32_SessionProcess') 'V06/V07 read the logon type from Win32_LogonSession by the token logon SID (not through the process association)'
+Assert ($TV.Contains('LsaGetLogonSessionData') -and $TV -notmatch 'Win32_LogonSession' -and $TV -notmatch 'Win32_SessionProcess') 'V06/V07 read the logon type with LsaGetLogonSessionData by the token logon SID (Win32_LogonSession lists interactive sessions only on this machine: DL-082)'
 $iV15 = $TV.IndexOf("'S56-V15-owner-kill'"); $iR = $TV.IndexOf("'S56-V15b-no-restart'"); $iEl = $TV.IndexOf('T-broker-end-last'); $iV16 = $TV.IndexOf("'S56-V16-audit-hash'")
 Assert ($iV15 -gt 0 -and $iR -gt $iV15 -and $iEl -gt $iR -and $iV16 -gt $iEl) 'verify order: owner kill (V15) -> broker /run must fail (V15b) -> the broker own /end LAST -> V16'
 Assert ($TV.Contains("-ceq 'broker' -and `$op[0] -ceq 'end'") -and ([regex]::Matches($TV, "'/end'").Count -eq 2)) 'verify: the attack loop skips /end for the broker; /end appears only in the shared op list (agent) and as the last broker step'
-Assert ($TV.IndexOf("Get-CimInstance Win32_LogonSession -Filter") -lt $TV.IndexOf("'S56-V13-task-sd-attack'")) 'V07 logon-type read happens before any schtasks attack call that could end the broker'
+Assert ($TV.IndexOf("'L' (New-S56LsaCode") -gt 0 -and $TV.IndexOf("'L' (New-S56LsaCode") -lt $TV.IndexOf("'S56-V13-task-sd-attack'")) 'V07 logon-type probe L runs before any schtasks attack call that could end the broker'
+Assert ($TV -notmatch 'whoami' -and $TV -notmatch 'Add-Type' -and $TV -notmatch 'GetOwnerLogonSids|Get-OwnerLogonSids') 'the owner logon id comes from the probe (TokenStatistics), not from whoami; verify compiles nothing'
 Assert ($TV -match 'if \(\$gone\)' -and $TV.Contains("'S56-V15b-no-restart' 'INCONCLUSIVE'") -and $TV.Contains('V15b not run')) 'V15b and the final broker /end run only when the broker is gone (V15 done); otherwise V15b is INCONCLUSIVE and nothing is ended'
 Assert ($TV.Contains('Get-ProcSnapshot') -and $TV.Contains('Get-S56LeftoverBrokerProcs')) 'V15b uses kill.ps1 process enumeration (Get-ProcSnapshot)'
 $km = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'deny:E_KILLED' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
