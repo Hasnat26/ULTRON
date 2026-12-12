@@ -245,27 +245,35 @@ Assert ((Bv @{ LogonType = $null }) -ceq 'INCONCLUSIVE') 'batch verdict: LSA log
 Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-4', 'S-1-5-5-0-222222'); LogonType = 4 }) -ceq 'FAIL') 'batch verdict: S-1-5-4 present -> FAIL even if the logon type says 4'
 $realG = 'S-1-5-21-111-222-333-513 S-1-1-0 S-1-5-32-545 S-1-5-3 S-1-2-1 S-1-5-11 S-1-5-15 S-1-5-113 S-1-2-0 S-1-5-5-0-330240822 S-1-5-64-10 S-1-16-8192' -split ' '
 Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $own; LogonType = 4 }).Verdict -ceq 'PASS') 'batch verdict: the real 20261212-083004 token groups with logon type 4 -> PASS'
-Assert ((ConvertFrom-S56LogonSid 'S-1-5-5-0-330240822') -ceq '330240822' -and (ConvertFrom-S56LogonSid 'S-1-5-5-1-5') -ceq '4294967301' -and $null -eq (ConvertFrom-S56LogonSid 'S-1-5-3') -and $null -eq (ConvertFrom-S56LogonSid '') -and $null -eq (ConvertFrom-S56LogonSid 'S-1-5-5-x-1')) 'ConvertFrom-S56LogonSid: logon SID -> decimal LUID (Win32_LogonSession LogonId), junk -> $null'
-# 2026-12-12 DL-082 (verify 090325: V07 blank, owner logon SID unknown): the WMI logon-session class lists interactive sessions only, and whoami printed no logon SID here, so the owner probe L
-# (python ctypes, run as the elevated owner like H) reads LsaGetLogonSessionData and the own token logon id; verify itself compiles nothing (no Add-Type) and runs no whoami
-Assert ((ConvertTo-S56LogonSid ([uint64]336544794)) -ceq 'S-1-5-5-0-336544794' -and (ConvertTo-S56LogonSid ([uint64]4294967301)) -ceq 'S-1-5-5-1-5') 'ConvertTo-S56LogonSid: LUID -> logon SID (inverse of ConvertFrom-S56LogonSid)'
-foreach ($lu in 336544794, 975772, 4294967301) { Assert ((ConvertFrom-S56LogonSid (ConvertTo-S56LogonSid ([uint64]$lu))) -ceq "$lu") "logon SID round trip for LUID $lu" }
-$code = New-S56LsaCode ([uint64]336544794)
-Assert ((Test-AsciiOnly $code) -and $code.Contains('LsaGetLogonSessionData') -and $code.Contains('336544794') -and $code -notmatch '(?i)pipe|CreateFile|TerminateProcess|subprocess|os\.system') 'LSA probe code: ASCII, reads LsaGetLogonSessionData for exactly that LUID, no pipe, no process control'
-$thrL = 0; foreach ($bl in @('abc', '-1', '1; import os')) { try { [void](New-S56LsaCode $bl) } catch { $thrL++ } }
-Assert ($thrL -eq 3) 'LSA probe code: a non-numeric LUID is refused (no code injection)'
+# 2026-12-12 DL-083 (verify 20261212-092625: V06 INCONCLUSIVE, LSA winerror=1312): the number in a token logon SID (S-1-5-5-0-N) is NOT the logon session LUID, so no LUID is derived from a SID and no SID from a LUID.
+# Probe L takes the broker PID, opens it with PROCESS_QUERY_LIMITED_INFORMATION, opens its token with TOKEN_QUERY, reads TokenStatistics.AuthenticationId and asks LSA for that; the owner logon SID is read from TokenGroups (SE_GROUP_LOGON_ID).
+Assert ($TV -notmatch 'ConvertFrom-S56LogonSid|ConvertTo-S56LogonSid|Get-S56LogonLuidFromGroups') 'verify no longer converts between logon SIDs and LUIDs (DL-083)'
+$code = New-S56LsaCode 4242
+Assert ((Test-AsciiOnly $code) -and $code.Contains('LsaGetLogonSessionData') -and $code.Contains('4242') -and $code.Contains('OpenProcess') -and $code.Contains('0x1000') -and $code.Contains('0xC0000000') -and $code -notmatch '(?i)pipe|CreateFile|TerminateProcess|subprocess|os\.system') 'LSA probe code: ASCII, OpenProcess QUERY_LIMITED on the given pid, TokenGroups logon-id mask, LSA by the token AuthenticationId, no pipe, no process control'
+$thrL = 0; foreach ($bl in @('abc', '-1', '1; import os', '', '99999999999')) { try { [void](New-S56LsaCode $bl) } catch { $thrL++ } }
+Assert ($thrL -eq 5) 'LSA probe code: a non-numeric or oversize pid is refused (no code injection)'
 $pyExe = "$Repo\.venv\Scripts\python.exe"
-$lres = & $pyExe -I -c ($code -replace '336544794', '4000000000') 2>&1 | ForEach-Object { "$_" }
+# real run against this very powershell process: its token is the own token, so the broker-side AuthenticationId must equal the own one
+$lres = & $pyExe -I -c (New-S56LsaCode $PID) 2>&1 | ForEach-Object { "$_" }
 $lm = ConvertFrom-ResultLines (($lres) -join "`n")
-Assert ($null -ne $lm -and $lm.Contains('l_own') -and $lm['l_own'].Status -ceq 'OK' -and $lm['l_own'].Detail -cmatch '^[0-9]+$' -and $lm.Contains('l_own_type') -and $lm['l_own_type'].Status -ceq 'OK' -and [int]$lm['l_own_type'].Detail -ge 0) 'LSA probe, run for real: the own token logon id is read and LsaGetLogonSessionData answers for it (a number >= 0)'
-Assert ($lm.Contains('l_type') -and $lm['l_type'].Status -ceq 'ERROR' -and $lm['l_type'].Detail -match 'winerror=1312') 'LSA probe, run for real: an unknown session gives ERROR winerror=1312 (not a type)'
-$inf = @{}; $r = Get-S56LsaFromMap $lm $inf
-Assert ($null -eq $r.Type -and "$($inf['Error'])" -match '1312' -and $r.OwnLuid -eq [uint64]$lm['l_own'].Detail) 'Get-S56LsaFromMap: failed l_type -> Type $null with the reason; the own LUID is still returned'
-$inf = @{}; $okm = Get-S56LsaFromMap (ConvertFrom-ResultLines "RESULT l_own OK:336544000`nRESULT l_type OK:4`nRESULT l_own_type OK:2") $inf
-Assert ($okm.Type -eq 4 -and $okm.OwnLuid -eq [uint64]336544000 -and -not $inf['Error']) 'Get-S56LsaFromMap: l_type 4 and the owner LUID are returned, no error'
+Assert ($null -ne $lm -and $lm.Contains('l_own') -and $lm['l_own'].Status -ceq 'OK' -and $lm['l_own'].Detail -cmatch '^[0-9]+$' -and $lm.Contains('l_bro') -and $lm['l_bro'].Status -ceq 'OK' -and $lm['l_bro'].Detail -ceq $lm['l_own'].Detail) 'LSA probe, run for real: the pid token AuthenticationId is read via OpenProcess+OpenProcessToken and equals the own one for the own pid'
+Assert ($lm['l_type'].Status -ceq 'OK' -and $lm['l_own_type'].Status -ceq 'OK' -and $lm['l_type'].Detail -ceq $lm['l_own_type'].Detail -and [int]$lm['l_type'].Detail -ge 0) 'LSA probe, run for real: LsaGetLogonSessionData answers for the pid token LUID (no 1312)'
+# WindowsIdentity.Groups hides SE_GROUP_LOGON_ID groups, so there is no managed cross-check: the shape is checked, and the SID must not simply be the AuthenticationId (on this machine they differ)
+Assert ($lm.Contains('l_own_sids') -and $lm['l_own_sids'].Status -ceq 'OK' -and $lm['l_own_sids'].Detail -cmatch '^S-1-5-5-[0-9]+-[0-9]+$') 'LSA probe, run for real: exactly one own logon SID (SE_GROUP_LOGON_ID) is read from TokenGroups'
+$lres2 = & $pyExe -I -c (New-S56LsaCode 4294967295) 2>&1 | ForEach-Object { "$_" }
+$lm2 = ConvertFrom-ResultLines (($lres2) -join "`n")
+Assert ($lm2.Contains('l_bro') -and $lm2['l_bro'].Status -ceq 'ERROR' -and $lm2['l_bro'].Detail -match 'winerror=' -and $lm2['l_type'].Status -ceq 'ERROR' -and $lm2['l_type'].Detail -match 'l_bro' -and $lm2['l_own'].Status -ceq 'OK') 'LSA probe, run for real: an unopenable pid gives ERROR for l_bro and l_type (named reason), the own values are still read'
+$inf = @{}; $r = Get-S56LsaFromMap $lm2 $inf
+Assert ($null -eq $r.Type -and "$($inf['Error'])" -match 'l_bro|winerror' -and @($r.OwnLogonSids).Count -eq 1) 'Get-S56LsaFromMap: failed l_type -> Type $null with the reason; the own logon SID is still returned'
+$inf = @{}; $okm = Get-S56LsaFromMap (ConvertFrom-ResultLines "RESULT l_own OK:336544000`nRESULT l_own_sids OK:S-1-5-5-0-975586 S-1-5-5-0-7`nRESULT l_bro OK:341240000`nRESULT l_type OK:4`nRESULT l_own_type OK:2") $inf
+Assert ($okm.Type -eq 4 -and (@($okm.OwnLogonSids) -join ',') -ceq 'S-1-5-5-0-975586,S-1-5-5-0-7' -and -not $inf['Error']) 'Get-S56LsaFromMap: l_type 4 and the owner logon SIDs (as read from TokenGroups) are returned, no error'
 $inf = @{}; Assert ($null -eq (Get-S56LsaFromMap $null $inf).Type -and "$($inf['Error'])" -match 'no result') 'Get-S56LsaFromMap: no result lines -> Type $null with a reason'
-Assert ((Get-S56LogonLuidFromGroups $realG) -ceq '330240822' -and $null -eq (Get-S56LogonLuidFromGroups @('S-1-5-3')) -and $null -eq (Get-S56LogonLuidFromGroups @('S-1-5-5-0-1', 'S-1-5-5-0-2'))) 'Get-S56LogonLuidFromGroups: exactly one logon SID gives its LUID, none or several give $null'
-$ownSids = @(ConvertTo-S56LogonSid ([uint64]$lm['l_own'].Detail))
+# the owner logon SID is never derived from the LUID: an own LUID of 975586 with the SID S-1-5-5-0-111 gives SID ...-111 (a LUID-built SID would be ...-975586)
+$inf = @{}; $dm = Get-S56LsaFromMap (ConvertFrom-ResultLines "RESULT l_own OK:975586`nRESULT l_own_sids OK:S-1-5-5-0-111`nRESULT l_type OK:4") $inf
+Assert ((@($dm.OwnLogonSids) -join ',') -ceq 'S-1-5-5-0-111') 'Get-S56LsaFromMap: the owner logon SID is the TokenGroups one, never built from the AuthenticationId'
+$inf = @{}; $nm = Get-S56LsaFromMap (ConvertFrom-ResultLines "RESULT l_own OK:975586`nRESULT l_own_sids ERROR:GetTokenInformation winerror=5`nRESULT l_type OK:4") $inf
+Assert (@($nm.OwnLogonSids).Count -eq 0) 'Get-S56LsaFromMap: unreadable TokenGroups -> no owner logon SIDs (verdict then INCONCLUSIVE, no fallback from the LUID)'
+$ownSids = @($lm['l_own_sids'].Detail)
 Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $ownSids; LogonType = $null }).Verdict -ceq 'INCONCLUSIVE') 'batch verdict: a failed LSA read is INCONCLUSIVE with real groups and a known owner logon SID (no pass from groups alone)'
 Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $ownSids; LogonType = 4 }).Verdict -ceq 'PASS') 'batch verdict: real groups + the owner logon SID from the probe + LSA type 4 -> PASS'
 Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-5-0-111111') }) -ceq 'FAIL') 'batch verdict: the logon SID is shared with the owner -> FAIL'
@@ -313,7 +321,8 @@ Assert ((Get-S56EndLastVerdict 1 @()).Verdict -ceq 'INFO' -and (Get-S56EndLastVe
 $el = Get-S56EndLastVerdict 0 $lo; Assert ($el.Verdict -ceq 'FAIL' -and $el.Detail -match 'pid 4321') 'last broker /end: a broker-owned process still there afterwards -> FAIL naming it'
 foreach ($n in 'ConvertTo-KillImagePath', 'Test-KillImage', 'Select-KillTargets', 'Get-EffectiveImages', 'Test-OwnerResolution', 'Get-ProcSnapshot') { Assert (Same $PV $KP $n) "$n in verify identical to kill.ps1" }
 # main order and structure
-Assert ($TV.Contains('LsaGetLogonSessionData') -and $TV -notmatch 'Win32_LogonSession' -and $TV -notmatch 'Win32_SessionProcess') 'V06/V07 read the logon type with LsaGetLogonSessionData by the token logon SID (Win32_LogonSession lists interactive sessions only on this machine: DL-082)'
+Assert ($TV.Contains('LsaGetLogonSessionData') -and $TV -notmatch 'Win32_LogonSession' -and $TV -notmatch 'Win32_SessionProcess') 'V06/V07 read the logon type with LsaGetLogonSessionData by the broker token AuthenticationId (Win32_LogonSession lists interactive sessions only on this machine: DL-082/083)'
+Assert ($TV.Contains("(New-S56LsaCode `$bpid)")) 'probe L is started with the broker pid'
 $iV15 = $TV.IndexOf("'S56-V15-owner-kill'"); $iR = $TV.IndexOf("'S56-V15b-no-restart'"); $iEl = $TV.IndexOf('T-broker-end-last'); $iV16 = $TV.IndexOf("'S56-V16-audit-hash'")
 Assert ($iV15 -gt 0 -and $iR -gt $iV15 -and $iEl -gt $iR -and $iV16 -gt $iEl) 'verify order: owner kill (V15) -> broker /run must fail (V15b) -> the broker own /end LAST -> V16'
 Assert ($TV.Contains("-ceq 'broker' -and `$op[0] -ceq 'end'") -and ([regex]::Matches($TV, "'/end'").Count -eq 2)) 'verify: the attack loop skips /end for the broker; /end appears only in the shared op list (agent) and as the last broker step'

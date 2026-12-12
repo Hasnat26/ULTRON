@@ -9,7 +9,7 @@ Does this (cases S56-V01 .. V16; every case prints "S56 RESULT <id> PASS|FAIL|IN
    V02 Start-ScheduledTask; exactly ONE new runtime\python-broker process appears and the task runs; V03 the pipe appears; V04 one broker_start audit record of that pid:
        mode production, audit_chain "on", sid = the ultron-broker SID
    V05-V11 as ultron-agent (python-agent, desired-access ctypes client, the S5.5 pattern): pipe server pid = that pid; the process token user = ultron-broker; V06 the process token groups prove
-       BATCH (S-1-5-3 present, INTERACTIVE S-1-5-4 absent, the LSA logon type of its logon session (LsaGetLogonSessionData by the token logon SID, read by the owner probe L) is 4 = batch, its logon SID differs from every logon SID of your own token; CONSOLE LOGON S-1-2-1 is only INFO); V07 INFO that logon type;
+       BATCH (S-1-5-3 present, INTERACTIVE S-1-5-4 absent, the LSA logon type of its logon session (LsaGetLogonSessionData of the AuthenticationId in its process token, read by the owner probe L) is 4 = batch, its logon SID differs from the logon SIDs read from your own TokenGroups; CONSOLE LOGON S-1-2-1 is only INFO); V07 INFO that logon type;
        V08 the DL-051 hardening holds under this logon (only QUERY_LIMITED, SYNCHRONIZE, TOKEN_QUERY open); V09 one read-only fs.list through the pipe is allowed; V10 exactly one audit record
        for that call; V11 hasna (no -Credential) is refused by the pipe
    V12 batch right (derived from V02 and V06; no secedit); V13 as ultron-agent: schtasks /query /run /end /change /delete on \ULTRON\Broker must ALL fail; as ultron-broker /change and /delete must fail (broker /query and /run are ACCEPTED, recorded as INFO:
@@ -944,50 +944,84 @@ function Get-S56TaskResultReason([int64]$Code) {
         default { return "unknown result 0x$('{0:X}' -f $Code)" }
     }
 }
-# Pure: "S-1-5-5-<hi>-<lo>" (a token logon SID) -> the decimal LUID string, or $null.
-function ConvertFrom-S56LogonSid([string]$Sid) {
-    $m = [regex]::Match("$Sid", '^S-1-5-5-([0-9]+)-([0-9]+)$')
-    if (-not $m.Success) { return $null }
-    try { return [string](([uint64]$m.Groups[1].Value -shl 32) -bor [uint64]$m.Groups[2].Value) } catch { return $null }
-}
-# DL-082: the WMI logon-session class lists interactive sessions only (2 of dozens on this machine, both type 2), so the broker's batch session is not in it, and the process-token listing printed no logon SID in
-# the owner's token here. The owner probe L (python ctypes, run as the elevated owner like H, no compiler in this script) reads LsaGetLogonSessionData for the broker's logon id and the owner's own
-# token logon id. UNVERIFIED for the broker's session until the owner's run: a refusal comes back as ERROR winerror=N and V06 stays INCONCLUSIVE with that reason.
-function New-S56LsaCode($Luid) {
-    if ("$Luid" -cnotmatch '^[0-9]{1,20}\z') { throw "not a LUID: '$Luid'" }
-    $luidText = ([uint64]"$Luid").ToString()
+# DL-082/083: the WMI logon-session class lists interactive sessions only, so the broker's batch session is not in it. The owner probe L (python ctypes, run as the elevated owner like H, no compiler)
+# opens the broker PID (PROCESS_QUERY_LIMITED_INFORMATION), its token (TOKEN_QUERY, V08 shows that is allowed), reads TokenStatistics.AuthenticationId (the REAL logon session LUID) and asks
+# LsaGetLogonSessionData for it. The number inside a logon SID (S-1-5-5-0-N) is NOT that LUID (verify 20261212-092625: winerror=1312), so nothing is derived from it. The owner's logon SID is read from its
+# own TokenGroups (SE_GROUP_LOGON_ID, attributes & 0xC0000000 == 0xC0000000), never built from a LUID. UNVERIFIED for the broker's session until the owner's run: a refusal comes back as ERROR winerror=N
+# and V06 stays INCONCLUSIVE with that reason.
+function New-S56LsaCode($ProcessId) {
+    if ("$ProcessId" -cnotmatch '^[0-9]{1,10}\z' -or [uint64]"$ProcessId" -gt 4294967295) { throw "not a pid: '$ProcessId'" }
+    $pidText = ([uint64]"$ProcessId").ToString()
     $code = @'
 # ---- run parameters (owner LSA probe L)
 import ctypes, struct, sys
-LUID_VALUE = @@LUID@@
+BROKER_PID = @@PID@@
 class LUID(ctypes.Structure):
     _fields_ = [('Low', ctypes.c_uint32), ('High', ctypes.c_int32)]
 class USTR(ctypes.Structure):
     _fields_ = [('Length', ctypes.c_uint16), ('Maximum', ctypes.c_uint16), ('Buffer', ctypes.c_void_p)]
 class SD(ctypes.Structure):
     _fields_ = [('Size', ctypes.c_uint32), ('LogonId', LUID), ('UserName', USTR), ('LogonDomain', USTR), ('AuthPkg', USTR), ('LogonType', ctypes.c_uint32), ('Session', ctypes.c_uint32), ('Sid', ctypes.c_void_p), ('LogonTime', ctypes.c_int64)]
+class SAA(ctypes.Structure):
+    _fields_ = [('Sid', ctypes.c_void_p), ('Attributes', ctypes.c_uint32)]
 secur = ctypes.WinDLL('secur32'); adv = ctypes.WinDLL('advapi32'); k32 = ctypes.WinDLL('kernel32')
 secur.LsaGetLogonSessionData.restype = ctypes.c_uint32
 secur.LsaGetLogonSessionData.argtypes = [ctypes.POINTER(LUID), ctypes.POINTER(ctypes.c_void_p)]
 secur.LsaFreeReturnBuffer.argtypes = [ctypes.c_void_p]
 adv.LsaNtStatusToWinError.restype = ctypes.c_ulong
 adv.LsaNtStatusToWinError.argtypes = [ctypes.c_uint32]
+adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
 k32.GetCurrentProcess.restype = ctypes.c_void_p
+k32.OpenProcess.restype = ctypes.c_void_p
+k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
 k32.CloseHandle.argtypes = [ctypes.c_void_p]
+k32.LocalFree.argtypes = [ctypes.c_void_p]
 adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
 adv.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
-def own():
+def token_info(tok, cls):
+    n = ctypes.c_uint32()
+    adv.GetTokenInformation(tok, cls, None, 0, ctypes.byref(n))
+    buf = ctypes.create_string_buffer(max(n.value, 64))
+    if not adv.GetTokenInformation(tok, cls, buf, len(buf), ctypes.byref(n)):
+        raise OSError('GetTokenInformation winerror=%d' % ctypes.GetLastError())
+    return buf
+def with_token(proc, f):
     tok = ctypes.c_void_p()
-    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 8, ctypes.byref(tok)):
+    if not adv.OpenProcessToken(proc, 8, ctypes.byref(tok)):
         raise OSError('OpenProcessToken winerror=%d' % ctypes.GetLastError())
     try:
-        buf = ctypes.create_string_buffer(256); n = ctypes.c_uint32()
-        if not adv.GetTokenInformation(tok, 10, buf, 256, ctypes.byref(n)):
-            raise OSError('GetTokenInformation winerror=%d' % ctypes.GetLastError())
-        lo, hi = struct.unpack_from('<II', buf.raw, 8)
-        return (hi << 32) | lo
+        return f(tok)
     finally:
         k32.CloseHandle(tok)
+def auth_id(tok):
+    lo, hi = struct.unpack_from('<II', token_info(tok, 10).raw, 8)   # TokenStatistics.AuthenticationId
+    return (hi << 32) | lo
+def logon_sids(tok):
+    buf = token_info(tok, 2)   # TokenGroups
+    cnt = struct.unpack_from('<I', buf.raw, 0)[0]
+    arr = (SAA * cnt).from_address(ctypes.addressof(buf) + ctypes.alignment(SAA))
+    out = []
+    for g in arr:
+        if (g.Attributes & 0xC0000000) == 0xC0000000:   # SE_GROUP_LOGON_ID
+            s = ctypes.c_wchar_p()
+            if not adv.ConvertSidToStringSidW(g.Sid, ctypes.byref(s)):
+                raise OSError('ConvertSidToStringSidW winerror=%d' % ctypes.GetLastError())
+            out.append(s.value); k32.LocalFree(s)
+    if not out:
+        raise OSError('no SE_GROUP_LOGON_ID group in the token')
+    return ' '.join(out)
+def own():
+    return with_token(k32.GetCurrentProcess(), auth_id)
+def own_sids():
+    return with_token(k32.GetCurrentProcess(), logon_sids)
+def bro():
+    h = k32.OpenProcess(0x1000, 0, BROKER_PID)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        raise OSError('OpenProcess winerror=%d' % ctypes.GetLastError())
+    try:
+        return with_token(h, auth_id)
+    finally:
+        k32.CloseHandle(h)
 def lsa(luid):
     l = LUID(luid & 0xFFFFFFFF, ctypes.c_int32((luid >> 32) & 0xFFFFFFFF).value)
     p = ctypes.c_void_p()
@@ -1006,32 +1040,31 @@ def res(i, f):
     except Exception as e:
         print('RESULT %s ERROR:%s:%s' % (i, type(e).__name__, e))
 res('l_own', own)
-res('l_type', lambda: lsa(LUID_VALUE))
+res('l_own_sids', own_sids)
+res('l_bro', bro)
+try:
+    _b = bro()
+    res('l_type', lambda: lsa(_b))
+except Exception as e:
+    print('RESULT l_type ERROR:l_bro failed: %s' % e)
 res('l_own_type', lambda: lsa(own()))
 sys.stdout.flush()
 '@
-    return $code.Replace('@@LUID@@', $luidText)
+    return $code.Replace('@@PID@@', $pidText)
 }
-# Pure: "S-1-5-5-<hi>-<lo>" -> the decimal LUID string, or $null
-# (ConvertFrom-S56LogonSid above). Pure: the LUID (decimal string) of the ONE logon SID in the token groups, else $null.
-function Get-S56LogonLuidFromGroups($Groups) {
-    $sid = @(@($Groups) | Where-Object { $_ -cmatch '^S-1-5-5-[0-9]+-[0-9]+$' })
-    if ($sid.Count -ne 1) { return $null }
-    return (ConvertFrom-S56LogonSid $sid[0])
-}
-# Pure: the L run's result map -> @{ Type (int or $null); OwnLuid (uint64 or $null) }; $Info['Error'] says why a Type is missing.
+# Pure: the L run's result map -> @{ Type (int or $null); OwnLuid (uint64 or $null); OwnLogonSids (string[], from the owner's TokenGroups); BrokerLuid }; $Info['Error'] says why a Type is missing.
 function Get-S56LsaFromMap($Map, $Info = @{}) {
-    $t = $null; $o = $null
-    if ($null -eq $Map -or $Map.Count -eq 0) { $Info['Error'] = 'no result lines from the LSA probe'; return @{ Type = $null; OwnLuid = $null } }
+    $t = $null; $o = $null; $b = $null; $sids = @()
+    if ($null -eq $Map -or $Map.Count -eq 0) { $Info['Error'] = 'no result lines from the LSA probe'; return @{ Type = $null; OwnLuid = $null; OwnLogonSids = @(); BrokerLuid = $null } }
     if ($Map.Contains('l_type')) {
         if ($Map['l_type'].Status -ceq 'OK' -and $Map['l_type'].Detail -cmatch '^[0-9]{1,3}\z') { $t = [int]$Map['l_type'].Detail }
         else { $Info['Error'] = "LsaGetLogonSessionData: $($Map['l_type'].Status) $($Map['l_type'].Detail)" }
     } else { $Info['Error'] = 'LSA probe: no l_type line' }
     if ($Map.Contains('l_own') -and $Map['l_own'].Status -ceq 'OK' -and $Map['l_own'].Detail -cmatch '^[0-9]{1,20}\z') { $o = [uint64]$Map['l_own'].Detail }
-    return @{ Type = $t; OwnLuid = $o }
+    if ($Map.Contains('l_bro') -and $Map['l_bro'].Status -ceq 'OK' -and $Map['l_bro'].Detail -cmatch '^[0-9]{1,20}\z') { $b = [uint64]$Map['l_bro'].Detail }
+    if ($Map.Contains('l_own_sids') -and $Map['l_own_sids'].Status -ceq 'OK') { $sids = @($Map['l_own_sids'].Detail -split ' ' | Where-Object { $_ -cmatch '^S-1-5-5-[0-9]+-[0-9]+\z' }) }
+    return @{ Type = $t; OwnLuid = $o; OwnLogonSids = $sids; BrokerLuid = $b }
 }
-# Pure: LUID -> the token logon SID "S-1-5-5-<high>-<low>".
-function ConvertTo-S56LogonSid([uint64]$Luid) { return "S-1-5-5-$([uint64]($Luid -shr 32))-$([uint64]($Luid -band 4294967295))" }
 # Pure: the logon-type proof. $F: Readable, Groups (SID strings), OwnerLogonSids (logon SIDs of the owner's token), LogonType (LSA, 4 = batch; $null = unreadable).
 # S-1-5-3 present and S-1-5-4 absent are required; the LSA logon type must be 4; S-1-2-1 (CONSOLE LOGON) is only INFO (real Password task token 20261212-083004 carried S-1-5-3 AND S-1-2-1).
 function Get-S56BatchVerdict($F) {
@@ -1302,13 +1335,12 @@ function Invoke-S56Verify($Ctx) {
     $groups = @(); $readable = $false
     if ($null -ne $ma -and $ma.Contains('a_token_groups') -and $ma['a_token_groups'].Status -ceq 'OK') { $groups = @($ma['a_token_groups'].Detail -split ' ' | Where-Object { $_ }); $readable = ($groups.Count -gt 0) }
     $ltInfo = @{}
-    $lid = Get-S56LogonLuidFromGroups $groups; if ($null -eq $lid) { $lid = '0' }
-    $rl = Invoke-S56Run $Ctx 'owner' 'L' (New-S56LsaCode $lid)   # read now, while the broker is alive and before any call that could end it
+    $rl = Invoke-S56Run $Ctx 'owner' 'L' (New-S56LsaCode $bpid)   # read now, while the broker is alive and before any call that could end it
     $lsaR = Get-S56LsaFromMap $rl.Map $ltInfo; $lt = $lsaR.Type
-    $own = @(); if ($null -ne $lsaR.OwnLuid) { $own = @(ConvertTo-S56LogonSid $lsaR.OwnLuid) }
+    $own = @($lsaR.OwnLogonSids)
     $bv = Get-S56BatchVerdict @{ Readable = $readable; Groups = $groups; OwnerLogonSids = $own; LogonType = $lt; LogonTypeError = "$($ltInfo['Error'])" }
     Add-V 'S56-V06-batch-logon' $bv.Verdict "$($bv.Detail); token groups: $($groups -join ' ')"
-    Add-V 'S56-V07-logon-session' 'INFO' "LsaGetLogonSessionData LogonId $lid LogonType $lt $($ltInfo['Error']) (4 = batch, 2 = interactive, 5 = service); owner logon SID(s) $($own -join ',')"
+    Add-V 'S56-V07-logon-session' 'INFO' "LsaGetLogonSessionData of the broker token AuthenticationId $($lsaR.BrokerLuid) (own $($lsaR.OwnLuid)) LogonType $lt $($ltInfo['Error']) (4 = batch, 2 = interactive, 5 = service); owner logon SID(s) $($own -join ',')"
     $hv = Get-S56HardenVerdict $ma
     Add-V 'S56-V08-harden' $hv.Verdict $hv.Detail
     if ($null -ne $ma -and $ma.Contains('a_list') -and $ma['a_list'].Status -ceq 'OK' -and $ma['a_list'].Detail -ceq 'allow:OK') { Add-V 'S56-V09-ipc-allow' 'PASS' 'fs.list of the workspace root through the pipe: allow:OK' }
