@@ -57,6 +57,8 @@ function Get-S5KillSummary($F) {
     $gone = ''; if ($fe -eq 87) { $gone = ' (the recorded pid was already gone)' }
     return "S5 KILL RESULT: PASS (task $t; ended pid(s) $($ended -join ',')$gone; no process with the broker image remains)"
 }
+# Pure (DL-085): one line per companion run for the .kill file, which is APPENDED to (a second run never overwrites the first): "<UTC yyyy-MM-ddTHH:mm:ssZ> <result line>\n".
+function Format-S5KillLogLine([datetime]$UtcNow, [string]$Summary) { return ("{0} {1}`n" -f $UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture), $Summary) }
 # ---- end of companion pure functions ---------------------------------------------------------------------------------------
 
 Add-Type -TypeDefinition @'
@@ -156,6 +158,6 @@ try {
 } finally {
     Write-Host ''
     Write-Host $summary
-    try { if ($PidFile -and $PidFile -like '*.pid') { [IO.File]::WriteAllText(($PidFile -replace '\.pid$', '.kill'), "$summary`n") } } catch { }
+    try { if ($PidFile -and $PidFile -like '*.pid') { [IO.File]::AppendAllText(($PidFile -replace '\.pid$', '.kill'), (Format-S5KillLogLine (Get-Date).ToUniversalTime() $summary)) } } catch { }
     Stop-Transcript | Out-Null
 }
