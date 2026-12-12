@@ -1,4 +1,6 @@
-# ULTRON status and handoff (2026-12-11, after the G0 closing slice; older sections below)
+# ULTRON status and handoff (2026-12-11, G0 PASSED DL-067; v0.1 built DL-076; older sections below are history and may be stale)
+
+**Header correction (2026-12-12):** the "built, NOT RUN" / "STILL OPEN FOR G0" bullets below predate the owner runs. FACT: 05-ACL-1..4 passed 79/0 and 05-ACL-5 + 05-G0c passed 11/0 (DL-060); after the hard-fail change s4-kill-e2e passed again 11/0/2/0, kill in 1.5 s (DL-072). G0 was signed by delegation (DL-067). Still open: SEC-05 b-d until G3, S5.6 batch logon (DL-074), task `ULTRON\KillSwitch` still on the repo kill.ps1 (DL-053 i), v0.1 never launched for real.
 
 For a fresh session: read this file, then `CLAUDE.md`, `docs/charter.md` and the docs listed under "Where things are". Labels: FACT = seen in a file, transcript or test output; UNVERIFIED = not checked; ASSUMPTION = expected, not tested.
 
