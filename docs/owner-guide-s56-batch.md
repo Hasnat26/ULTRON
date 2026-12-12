@@ -22,7 +22,7 @@ Type `YES`, then the two passwords when prompted (not stored by the scripts; whe
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\s5-ipc-owner-kill.ps1 -PidFile D:\ULTRON\logs\s56-batch-<stamp>.pid
 ```
-(the exact path is printed). Type `YES` there. The verify window then finishes and prints `S56 RESULT ...` lines, `Summary: ...` and, only on success, `S56 BATCH PASSED`.
+(the exact path is printed). Type `YES` there. Since DL-081 that companion first DISABLES the task `\ULTRON\Broker`, then ends the pid and every visible process running the broker's python image; re-enable the task yourself afterwards (`schtasks /change /tn ULTRON\Broker /enable`) if you want to run verify or the broker again. It cannot see or end other processes run as ultron-broker (e.g. a leftover `cmd.exe`): verify's V15b looks for those with the elevated owner enumeration, and `schtasks /run /tn ULTRON\KillSwitch` (elevated `kill.ps1`) ends them. The verify window then finishes and prints `S56 RESULT ...` lines, `Summary: ...` and, only on success, `S56 BATCH PASSED`.
 
 If the broker is still alive at the end, the script prints the same kill command; it never kills anything itself.
 

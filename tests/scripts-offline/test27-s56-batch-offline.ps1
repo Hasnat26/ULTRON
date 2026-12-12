@@ -73,7 +73,7 @@ Assert ($TR -notmatch "ULTRON['\\]*\s*-Confirm.*-TaskPath '\\\\'" -and $TR.Conta
 Assert ($TR -notmatch 'KillSwitch') 'rollback never mentions KillSwitch'
 
 # --- 2. copies identical to the originals ------------------------------------------------------------------------------------------------
-$K = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"; $IV = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $OKP = Get-Parsed "$Repo\scripts\s5-ipc-owner-kill.ps1"
+$KP = Get-Parsed "$Repo\scripts\kill.ps1"; $K = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"; $IV = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $OKP = Get-Parsed "$Repo\scripts\s5-ipc-owner-kill.ps1"
 function Same($P, $Src, [string]$n) { return ($P.Fn.ContainsKey($n) -and $Src.Fn.ContainsKey($n) -and [string]::Equals($P.Fn[$n], $Src.Fn[$n], [StringComparison]::Ordinal)) }
 foreach ($n in 'Write-Action', 'Write-Check', 'Stop-Script', 'Invoke-Native', 'Test-TaskExists') { foreach ($pp in @(@('apply', $PA), @('verify', $PV), @('rollback', $PR))) { Assert (Same $pp[1] $K $n) "$n in $($pp[0]) identical to stage4-kill-task.ps1" } }
 foreach ($n in 'New-KillTaskSddl', 'Test-KillTaskSddl', 'Test-KillTaskOwner') { foreach ($pp in @(@('apply', $PA), @('verify', $PV))) { Assert (Same $pp[1] $K $n) "$n in $($pp[0]) identical to stage4-kill-task.ps1" } }
@@ -270,17 +270,35 @@ foreach ($op in 'query', 'run', 'change', 'delete') { Assert ((Get-S56AttackVerd
 Assert ((Get-S56AttackVerdict (@($allDeny) + @(@{ Acct = 'agent'; Op = 'end'; Exit = 0 })) $true $true).Verdict -ceq 'FAIL') 'task attack: agent end exit 0 -> critical FAIL'
 Assert ((Get-S56AttackVerdict $bOk $false $true).Verdict -ceq 'FAIL' -and (Get-S56AttackVerdict $bOk $true $false).Verdict -ceq 'FAIL') 'task attack: with broker query/run allowed, a dead broker or a changed task is still FAIL'
 Assert ((Get-S56AttackVerdict (Rw (Rw $bOk 'broker' 'change' 0) 'broker' 'delete' 0) $true $true).Detail -match 'CRITICAL') 'task attack: the critical detail names the allowed change/delete'
-# post-kill restart check: after the owner kill the broker must NOT be able to start its task again
-Assert ((Get-S56RestartVerdict 1 $false).Verdict -ceq 'PASS' -and (Get-S56RestartVerdict 267011 $false).Verdict -ceq 'PASS') 'restart after owner kill: schtasks /run as the broker failed (non-zero) and no broker process -> PASS'
-Assert ((Get-S56RestartVerdict 0 $false).Verdict -ceq 'FAIL' -and (Get-S56RestartVerdict 0 $true).Verdict -ceq 'FAIL' -and (Get-S56RestartVerdict 0 $true).Detail -match 'CRITICAL') 'restart after owner kill: /run exit 0 -> critical FAIL (kill bypass)'
-Assert ((Get-S56RestartVerdict 1 $true).Verdict -ceq 'FAIL') 'restart after owner kill: a broker process present although /run failed -> FAIL'
-Assert ((Get-S56RestartVerdict $null $false).Verdict -ceq 'INCONCLUSIVE') 'restart after owner kill: /run did not run -> INCONCLUSIVE'
+# post-kill check V15b (DL-081): after the owner kill (1) schtasks /run as the broker must FAIL and (2) no process owned by ultron-broker may remain (kill.ps1's owner enumeration)
+$lo = @(@{ Id = 4321; Path = 'C:\Windows\System32\cmd.exe'; UserName = 'PC\ultron-broker' })
+Assert ((Get-S56RestartVerdict 1 @()).Verdict -ceq 'PASS' -and (Get-S56RestartVerdict 267011 @()).Verdict -ceq 'PASS') 'restart check: /run as the broker failed (non-zero) and no broker-owned process remains -> PASS'
+Assert ((Get-S56RestartVerdict 0 @()).Verdict -ceq 'FAIL' -and (Get-S56RestartVerdict 0 $lo).Verdict -ceq 'FAIL' -and (Get-S56RestartVerdict 0 @()).Detail -match 'CRITICAL') 'restart check: /run exit 0 -> critical FAIL (kill bypass)'
+$rl = Get-S56RestartVerdict 1 $lo
+Assert ($rl.Verdict -ceq 'FAIL' -and $rl.Detail -match 'pid 4321' -and $rl.Detail -match 'cmd\.exe') 'restart check: a leftover broker-owned process is a FAIL that names its pid and image'
+Assert ((Get-S56RestartVerdict $null @()).Verdict -ceq 'INCONCLUSIVE') 'restart check: /run did not run -> INCONCLUSIVE'
+Assert ((Get-S56RestartVerdict 1 @() $false).Verdict -ceq 'INCONCLUSIVE') 'restart check: no process owner could be read (not elevated?) -> INCONCLUSIVE, never PASS'
+Assert ((Get-S56RestartVerdict 1 $lo $false).Verdict -ceq 'FAIL') 'restart check: a leftover found wins over unreadable owners'
+# leftover selection = kill.ps1's selectors (owner ultron-broker, OR owner unreadable and the exact broker image), never hasna/agent/SYSTEM
+$bi27 = 'D:\ULTRON\runtime\python-broker\python.exe'
+function Pr([int]$i, [string]$n, [string]$u, [string]$p, [bool]$l = $true) { return [pscustomobject]@{ Id = $i; Name = $n; UserName = $u; Path = $p; StartTime = ''; OwnerListed = $l } }
+$snap = @((Pr 1 'cmd.exe' 'PC\ultron-broker' 'C:\Windows\System32\cmd.exe'), (Pr 2 'python.exe' '' $bi27), (Pr 3 'python.exe' 'PC\ultron-agent' 'D:\ULTRON\runtime\python-agent\python.exe'), (Pr 4 'cmd.exe' 'PC\hasna' 'C:\Windows\System32\cmd.exe'), (Pr 5 'svchost.exe' 'NT AUTHORITY\SYSTEM' 'C:\Windows\System32\svchost.exe'), (Pr 6 'powershell.exe' 'PC\ULTRON-BROKER' 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'), (Pr 7 'python.exe' '' $bi27 $false))
+$lf = @(Get-S56LeftoverBrokerProcs $snap 'PC' | ForEach-Object { $_.Id } | Sort-Object)
+Assert (($lf -join ',') -ceq '1,2,6') 'leftovers: broker-owned cmd/powershell (any image, any case) and an owner-unreadable exact broker python are found; agent, hasna, SYSTEM and an unlisted pid are not'
+Assert (@(Get-S56LeftoverBrokerProcs @((Pr 2 'python.exe' '' $bi27), (Pr 4 'cmd.exe' '' 'C:\x.exe')) 'PC').Count -eq 0) 'leftovers: when NO process reports an owner the image selector is off (nothing is guessed)'
+Assert ((Test-OwnerResolution $snap) -and -not (Test-OwnerResolution @((Pr 2 'python.exe' '' $bi27)))) 'owner resolution check: true when at least one owner is readable'
+$ev = Get-S56EndLastVerdict 0 @(); Assert ($ev.Verdict -ceq 'INFO' -and $ev.Detail -match 'exit 0') 'last broker /end: nothing left -> INFO with the exit code'
+Assert ((Get-S56EndLastVerdict 1 @()).Verdict -ceq 'INFO' -and (Get-S56EndLastVerdict $null @()).Verdict -ceq 'INFO') 'last broker /end: a failing or missing /end with nothing left is only INFO'
+$el = Get-S56EndLastVerdict 0 $lo; Assert ($el.Verdict -ceq 'FAIL' -and $el.Detail -match 'pid 4321') 'last broker /end: a broker-owned process still there afterwards -> FAIL naming it'
+foreach ($n in 'ConvertTo-KillImagePath', 'Test-KillImage', 'Select-KillTargets', 'Get-EffectiveImages', 'Test-OwnerResolution', 'Get-ProcSnapshot') { Assert (Same $PV $KP $n) "$n in verify identical to kill.ps1" }
 # main order and structure
 Assert ($TV -match "Get-CimInstance Win32_LogonSession -Filter" -and $TV -notmatch 'Win32_SessionProcess') 'V06/V07 read the logon type from Win32_LogonSession by the token logon SID (not through the process association)'
 $iV15 = $TV.IndexOf("'S56-V15-owner-kill'"); $iR = $TV.IndexOf("'S56-V15b-no-restart'"); $iEl = $TV.IndexOf('T-broker-end-last'); $iV16 = $TV.IndexOf("'S56-V16-audit-hash'")
 Assert ($iV15 -gt 0 -and $iR -gt $iV15 -and $iEl -gt $iR -and $iV16 -gt $iEl) 'verify order: owner kill (V15) -> broker /run must fail (V15b) -> the broker own /end LAST -> V16'
 Assert ($TV.Contains("-ceq 'broker' -and `$op[0] -ceq 'end'") -and ([regex]::Matches($TV, "'/end'").Count -eq 2)) 'verify: the attack loop skips /end for the broker; /end appears only in the shared op list (agent) and as the last broker step'
 Assert ($TV.IndexOf("Get-CimInstance Win32_LogonSession -Filter") -lt $TV.IndexOf("'S56-V13-task-sd-attack'")) 'V07 logon-type read happens before any schtasks attack call that could end the broker'
+Assert ($TV -match 'if \(\$gone\)' -and $TV.Contains("'S56-V15b-no-restart' 'INCONCLUSIVE'") -and $TV.Contains('V15b not run')) 'V15b and the final broker /end run only when the broker is gone (V15 done); otherwise V15b is INCONCLUSIVE and nothing is ended'
+Assert ($TV.Contains('Get-ProcSnapshot') -and $TV.Contains('Get-S56LeftoverBrokerProcs')) 'V15b uses kill.ps1 process enumeration (Get-ProcSnapshot)'
 $km = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'deny:E_KILLED' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
 Assert ((Get-S56KillVerdict $km).Verdict -ceq 'PASS') 'kill verdict: E_KILLED and the agent cannot delete KILL -> PASS'
 $k2 = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'allow:' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }; Assert ((Get-S56KillVerdict $k2).Verdict -ceq 'FAIL') 'kill verdict: allowed while killed -> FAIL'

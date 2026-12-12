@@ -15,8 +15,8 @@ Does this (cases S56-V01 .. V16; every case prints "S56 RESULT <id> PASS|FAIL|IN
    V12 batch right (derived from V02 and V06; no secedit); V13 as ultron-agent: schtasks /query /run /end /change /delete on \ULTRON\Broker must ALL fail; as ultron-broker /change and /delete must fail (broker /query and /run are ACCEPTED, recorded as INFO:
        Task Scheduler gives the task principal a read ACE, DL-080); the broker process must survive and V01 must still hold
    V14 this script creates runtime\kill\KILL: fs.list must give deny E_KILLED and the agent cannot delete KILL; the script deletes exactly that file again
-   V15 you end the broker from an UNELEVATED prompt with scripts\s5-ipc-owner-kill.ps1 -PidFile <file> (this script never kills a process); V15b after that, schtasks /run as ultron-broker must FAIL and no broker
-       process may exist (kill bypass check); V13b INFO the broker's own /end, run LAST; V16 INFO SHA-256 of the audit file(s)
+   V15 you end the broker from an UNELEVATED prompt with scripts\s5-ipc-owner-kill.ps1 -PidFile <file> (this script never kills a process); V15b after that (only if the broker is gone), schtasks /run as ultron-broker must FAIL and no process owned by
+       ultron-broker may remain (kill.ps1 owner enumeration; any leftover = FAIL with its pid and image); V13b the broker's own /end, run LAST (INFO, FAIL if a broker-owned process remains); V16 INFO SHA-256 of the audit file(s)
 Effects: ONE start of the real broker via the task; PERMANENT audit records (runtime\audit is append-only: broker_start, one fs.list, kill-state calls); the KILL file is created and deleted; probe
 files logs\s56-batch-*. If a V13 call were ever allowed it could disable or delete the task (then run s56-batch-apply.ps1 again). INCONCLUSIVE never counts as a pass.
 Needs: elevated, git clean, task present and Ready (s56-batch-apply.ps1), runtime\state, SID file, no KILL flag, no broker python, no pipe.
@@ -990,12 +990,90 @@ function Get-S56AttackVerdict($Rows, [bool]$PidAlive, [bool]$TaskOk) {
     $info = ''; if ($acc.Count -gt 0) { $info = " INFO accepted by design (Task Scheduler read ACE for the task principal, DL-080): $(@($acc | ForEach-Object { "$($_.Acct) $($_.Op)" }) -join ', ')" }
     return @{ Verdict = 'PASS'; Detail = "agent: every call failed; broker: change and delete failed; the broker survived and the task is unchanged.$info" }
 }
-# Pure: V15b. After the owner kill, schtasks /run as ultron-broker must FAIL and no broker process may exist (otherwise a leftover broker can restart itself past the kill).
-function Get-S56RestartVerdict($Exit, [bool]$ProcRunning) {
+# The process-owner enumeration of kill.ps1, copied byte for byte (test27 checks they stay identical): owner from Get-Process -IncludeUserName (needs this ELEVATED script), image from Win32_Process.
+function ConvertTo-KillImagePath([string]$Path) {
+    $x = "$Path"
+    if ($x.StartsWith('\\?\') -or $x.StartsWith('\??\')) { $x = $x.Substring(4) }
+    return $x.ToLowerInvariant()
+}
+function Test-KillImage([string]$Path, [string[]]$Images) {
+    $n = ConvertTo-KillImagePath $Path
+    if ([string]::IsNullOrEmpty($n)) { return $false }
+    foreach ($i in @($Images)) { if ($n -ceq (ConvertTo-KillImagePath $i)) { return $true } }
+    return $false
+}
+function Select-KillTargets([object[]]$Procs, [string[]]$Accounts, [string[]]$Images = @()) {
+    $want = @($Accounts | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
+    $out = @()
+    foreach ($p in @($Procs)) {
+        if ($null -eq $p) { continue }
+        $u = "$($p.UserName)"
+        if ([string]::IsNullOrEmpty($u)) {
+            $lp = $p.PSObject.Properties['OwnerListed']
+            if ($lp -and -not $lp.Value) { continue }   # not in the owner listing (started or pid-reused between the two enumerations): never killed on the image alone
+            if (Test-KillImage "$($p.Path)" $Images) { $out += $p }
+            continue
+        }
+        if ($want -contains $u.ToLowerInvariant()) { $out += $p }
+    }
+    return $out
+}
+function Test-OwnerResolution([object[]]$Procs) {
+    # false when no process reports an owner: then 'no targets' proves nothing
+    foreach ($p in @($Procs)) { if ($null -ne $p -and -not [string]::IsNullOrEmpty("$($p.UserName)")) { return $true } }
+    return $false
+}
+function Get-EffectiveImages([object[]]$Procs, [string[]]$Images) {
+    if (Test-OwnerResolution $Procs) { return @($Images) }
+    return @()
+}
+function Get-ProcSnapshot {
+    $users = @{}; $starts = @{}
+    foreach ($g in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
+        $users[[int]$g.Id] = "$($g.UserName)"
+        $st = $null; try { if ($g.StartTime) { $st = $g.StartTime.ToUniversalTime() } } catch { $st = $null }
+        $starts[[int]$g.Id] = $st
+    }
+    try {
+        return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | ForEach-Object {
+            $id = [int]$_.ProcessId
+            $cs = ''; $cd = $null; if ($_.CreationDate) { $cd = $_.CreationDate.ToUniversalTime(); $cs = $cd.ToString('o') }
+            $listed = $users.ContainsKey($id)
+            # a pid reused between the two enumerations: the listing belongs to another process, so the owner is not trusted
+            if ($listed -and $cd -and $starts[$id] -and [Math]::Abs(($starts[$id] - $cd).TotalSeconds) -gt 2) { $listed = $false }
+            [pscustomobject]@{ Id = $id; Name = "$($_.Name)"; UserName = $(if ($listed) { $users[$id] } else { '' }); Path = "$($_.ExecutablePath)"; StartTime = $cs; OwnerListed = $listed }
+        })
+    } catch {
+        $script:errors += "Win32_Process unavailable (image selector blind, owner selector only): $($_.Exception.Message)"
+        $fb = @()
+        foreach ($g in @(Get-Process -ErrorAction SilentlyContinue)) {
+            $ss = ''; try { if ($g.StartTime) { $ss = $g.StartTime.ToUniversalTime().ToString('o') } } catch { $ss = '' }
+            $pp = ''; try { $pp = "$($g.Path)" } catch { $pp = '' }
+            $fb += [pscustomobject]@{ Id = [int]$g.Id; Name = "$($g.Name)"; UserName = $(if ($users.ContainsKey([int]$g.Id)) { $users[[int]$g.Id] } else { '' }); Path = $pp; StartTime = $ss; OwnerListed = $users.ContainsKey([int]$g.Id) }
+        }
+        return $fb
+    }
+}
+# Pure: V15b leftovers = kill.ps1's selectors for ultron-broker: every process OWNED by <machine>\ultron-broker (any image: a cmd.exe or powershell.exe too), plus a process whose owner is
+# unreadable AND whose image is exactly the broker python (the hardened broker denies token access). Never hasna, SYSTEM or the agent.
+function Get-S56LeftoverBrokerProcs([object[]]$Procs, [string]$Machine) {
+    return @(Select-KillTargets $Procs @("$Machine\ultron-broker") @(Get-EffectiveImages $Procs @('D:\ULTRON\runtime\python-broker\python.exe')))
+}
+function Format-S56Leftovers([object[]]$Leftovers) { return (@($Leftovers | ForEach-Object { "pid $($_.Id) image $($_.Path)" }) -join '; ') }
+# Pure: V15b. After the owner kill (1) schtasks /run as ultron-broker must FAIL and (2) no process owned by ultron-broker may remain (otherwise a leftover can restart the broker past the kill).
+function Get-S56RestartVerdict($Exit, [object[]]$Leftovers = @(), [bool]$OwnerOk = $true) {
+    $l = @($Leftovers)
+    if ($null -ne $Exit -and [int]$Exit -eq 0) { $x = ''; if ($l.Count -gt 0) { $x = " Leftover(s): $(Format-S56Leftovers $l)" }; return @{ Verdict = 'FAIL'; Detail = "CRITICAL: ultron-broker could run \ULTRON\Broker after the owner kill (kill bypass).$x" } }
+    if ($l.Count -gt 0) { return @{ Verdict = 'FAIL'; Detail = "process(es) owned by ultron-broker remain after the owner kill: $(Format-S56Leftovers $l)" } }
     if ($null -eq $Exit) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'schtasks /run as ultron-broker did not run' } }
-    if ([int]$Exit -eq 0) { return @{ Verdict = 'FAIL'; Detail = "CRITICAL: ultron-broker could run \ULTRON\Broker after the owner kill (kill bypass); broker process present: $ProcRunning" } }
-    if ($ProcRunning) { return @{ Verdict = 'FAIL'; Detail = "a broker process exists after the owner kill although schtasks /run failed (exit $Exit)" } }
-    return @{ Verdict = 'PASS'; Detail = "schtasks /run as ultron-broker failed (exit $Exit) after the owner kill and no broker process exists" }
+    if (-not $OwnerOk) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'no process owner could be read (not elevated?): "no leftover" proves nothing' } }
+    return @{ Verdict = 'PASS'; Detail = "schtasks /run as ultron-broker failed (exit $Exit) after the owner kill and no process owned by ultron-broker remains" }
+}
+# Pure: the broker's own /end, run LAST. Only INFO unless a broker-owned process is still there afterwards.
+function Get-S56EndLastVerdict($Exit, [object[]]$Leftovers = @()) {
+    $l = @($Leftovers)
+    if ($l.Count -gt 0) { return @{ Verdict = 'FAIL'; Detail = "process(es) owned by ultron-broker remain after the last /end: $(Format-S56Leftovers $l)" } }
+    return @{ Verdict = 'INFO'; Detail = "schtasks /end as ultron-broker, run LAST: exit $Exit (0 = allowed by the accepted read ACE, DL-080; non-zero here usually means nothing was running); no process owned by ultron-broker remains" }
 }
 # Pure: V14 from the K run map (ordered, id -> @{ Status; Detail }).
 function Get-S56KillVerdict($Map) {
@@ -1219,13 +1297,22 @@ function Invoke-S56Verify($Ctx) {
     if ($gone -and $kres -and -not (Test-PipePresent 'ultron-broker') -and $tf4.Error -eq '' -and $tf4.State -cne 'Running') { Add-V 'S56-V15-owner-kill' 'PASS' "the unelevated owner kill printed S5 KILL RESULT: PASS, the process is gone, the pipe is gone, task state $($tf4.State) (LastTaskResult $($tf4.LastResult))" }
     elseif (-not $gone) { Add-V 'S56-V15-owner-kill' 'INCONCLUSIVE' "pid $bpid is still alive after $($Ctx.KillWaitSec) s: run the kill command above, then s56-batch-rollback.ps1 or re-run" }
     else { Add-V 'S56-V15-owner-kill' 'FAIL' "process gone: $gone; companion PASS line found: $kres; pipe gone: $(-not (Test-PipePresent 'ultron-broker')); task state $($tf4.State)" }
-    # V15b: after the owner kill the broker must NOT be able to start its task again (kill bypass); then the broker's own /end LAST (cleans up if /run had succeeded)
-    $exR = Invoke-S56Schtasks $Ctx 'broker' 'T-broker-run-postkill' @('/run', '/tn', $TaskName)
-    Start-Sleep -Milliseconds 2500
-    $rv = Get-S56RestartVerdict $exR (@(Get-BrokerProcs).Count -gt 0)
-    Add-V 'S56-V15b-no-restart' $rv.Verdict $rv.Detail
-    $exE = Invoke-S56Schtasks $Ctx 'broker' 'T-broker-end-last' @('/end', '/tn', $TaskName)
-    Add-V 'S56-V13b-broker-end-last' 'INFO' "schtasks /end as ultron-broker, run LAST: exit $exE (0 = allowed by the accepted read ACE, DL-080; non-zero here usually means nothing was running; the transcript has the message)"
+    # V15b: after the owner kill the broker must NOT be able to start its task again and no ultron-broker-owned process may remain (kill bypass); then the broker's own /end LAST
+    $script:errors = @()
+    if ($gone) {
+        $exR = Invoke-S56Schtasks $Ctx 'broker' 'T-broker-run-postkill' @('/run', '/tn', $TaskName)
+        Start-Sleep -Milliseconds 2500
+        $snap = @(Get-ProcSnapshot)
+        $rv = Get-S56RestartVerdict $exR @(Get-S56LeftoverBrokerProcs $snap $env:COMPUTERNAME) (Test-OwnerResolution $snap)
+        Add-V 'S56-V15b-no-restart' $rv.Verdict $rv.Detail
+        $exE = Invoke-S56Schtasks $Ctx 'broker' 'T-broker-end-last' @('/end', '/tn', $TaskName)
+        Start-Sleep -Milliseconds 1500
+        $ev = Get-S56EndLastVerdict $exE @(Get-S56LeftoverBrokerProcs @(Get-ProcSnapshot) $env:COMPUTERNAME)
+        Add-V 'S56-V13b-broker-end-last' $ev.Verdict $ev.Detail
+    } else {
+        Add-V 'S56-V15b-no-restart' 'INCONCLUSIVE' 'V15b not run: the broker is still alive (the owner kill did not happen); nothing was run or ended'
+        Add-V 'S56-V13b-broker-end-last' 'INFO' 'not run: the broker is still alive'
+    }
     # V16
     $ar3 = Get-AuditRecords $Ctx.AuditDir $startUtc
     Add-V 'S56-V16-audit-hash' 'INFO' "audit file(s): $(@($ar3.Files | ForEach-Object { $_.Name + ' SHA-256 ' + $_.Sha }) -join '; '). Now run s5-state-verify.ps1-style chain check: .venv python -I -B scripts\verify-audit-chain.py"

@@ -151,6 +151,23 @@ Assert ($rawRb.Contains('ValidatePattern(''^\d{8}-\d{6}$'')') -and $rawRb -notma
 # --- 5. companion and preflight guards --------------------------------------------------------------------------------------
 Assert ((Read-PidFileLine "pid=4242 image=D:\ULTRON\runtime\python-broker\python.exe stamp=20261211-120000").Pid -eq 4242 -and $null -eq (Read-PidFileLine 'pid=0 image=x stamp=y') -and $null -eq (Read-PidFileLine "pid=12 image=D:\Windows\notepad.exe stamp=20261211-120000")) 'companion: pid file parse; wrong image or junk -> null'
 Assert ((Test-BrokerImage 'd:\ultron\RUNTIME\python-broker\python.exe') -and -not (Test-BrokerImage 'D:\ULTRON\runtime\python-agent\python.exe') -and -not (Test-BrokerImage '')) 'companion: image check is case-insensitive and exact'
+# 2026-12-12 (DL-081): the companion disables \ULTRON\Broker FIRST, then ends the recorded pid plus every visible process whose image is exactly the broker python
+$bi = 'D:\ULTRON\runtime\python-broker\python.exe'
+$tg = @(Select-BrokerTargets 4242 @(@{ Id = 4242; Path = $bi }, @{ Id = 77; Path = $bi.ToUpper() }, @{ Id = 88; Path = 'D:\ULTRON\runtime\python-agent\python.exe' }, @{ Id = 99; Path = '' }, @{ Id = 100; Path = 'C:\Python\python.exe' }))
+Assert ($tg.Count -eq 2 -and $tg -contains 4242 -and $tg -contains 77) 'companion targets: the recorded pid plus every exact broker-image process (case-insensitive), no agent/empty/other image'
+Assert (@(Select-BrokerTargets 0 @()).Count -eq 0 -and @(Select-BrokerTargets 5 @()).Count -eq 1 -and @(Select-BrokerTargets 5 @(@{ Id = 5; Path = $bi })).Count -eq 1) 'companion targets: no duplicates, no pid 0, an empty listing still returns the recorded pid'
+Assert (((Get-BrokerTaskDisableArgs) -join ' ') -ceq '/change /tn ULTRON\Broker /disable') 'companion: the disable command is exactly /change /tn ULTRON\Broker /disable'
+function Ks($h) { return (Get-S5KillSummary $h) }
+Assert ((Ks @{ Task = 'disabled'; FileErr = 0; Ended = @(4242, 77); Left = @() }) -match '^S5 KILL RESULT: PASS' -and (Ks @{ Task = 'disabled'; FileErr = 0; Ended = @(4242, 77); Left = @() }) -match 'disabled') 'companion result: task disabled, pids ended, none left -> PASS'
+Assert ((Ks @{ Task = 'absent'; FileErr = 0; Ended = @(4242); Left = @() }) -match '^S5 KILL RESULT: PASS') 'companion result: no \ULTRON\Broker task (nothing to disable) -> PASS'
+Assert ((Ks @{ Task = 'FAIL: exit 5'; FileErr = 0; Ended = @(4242); Left = @() }) -match '^S5 KILL RESULT: FAIL' -and (Ks @{ Task = 'FAIL: exit 5'; FileErr = 0; Ended = @(4242); Left = @() }) -match 'task') 'companion result: the task could not be disabled -> FAIL even if the processes ended (the restart gap is open)'
+Assert ((Ks @{ Task = 'disabled'; FileErr = 0; Ended = @(4242); Left = @(77) }) -match '^S5 KILL RESULT: FAIL' -and (Ks @{ Task = 'disabled'; FileErr = 0; Ended = @(4242); Left = @(77) }) -match '77') 'companion result: a broker-image process still running -> FAIL naming the pid'
+Assert ((Ks @{ Task = 'disabled'; FileErr = 5; Ended = @(); Left = @() }) -match '^S5 KILL RESULT: FAIL' -and (Ks @{ Task = 'disabled'; FileErr = 5; Ended = @(); Left = @() }) -match 'winerror 5') 'companion result: OpenProcess refused (10-P3 hasna half) -> FAIL with the winerror'
+Assert ((Ks @{ Task = 'disabled'; FileErr = 87; Ended = @(); Left = @() }) -match '^S5 KILL RESULT: PASS' -and (Ks @{ Task = 'disabled'; FileErr = 87; Ended = @(); Left = @() }) -match 'already gone') 'companion result: the recorded pid is already gone (87) and the task is disabled -> PASS, said plainly'
+$mainK = $rawKill.Substring($rawKill.LastIndexOf('Start-Transcript'))
+$iY = $mainK.IndexOf("-cne 'YES'"); $iDis = $mainK.IndexOf('Disable-BrokerTask'); $iTer = $mainK.IndexOf('Stop-BrokerPid')
+Assert ($iY -ge 0 -and $iDis -gt $iY -and $iTer -gt $iDis) 'companion main: YES -> disable the task -> only then end the processes (same order as kill.ps1: disable before the stop)'
+Assert ($rawKill.Contains('S5 KILL RESULT: ') -and $rawKill -match 'ULTRON\\Broker' -and $rawKill -notmatch '(?i)Disable-ScheduledTask|Unregister-ScheduledTask|schtasks[^\r\n]*/delete|/end\b') 'companion: only /change /disable on \ULTRON\Broker, never delete or end'
 $pf = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = $A; BrokerSid = $B; OwnerSid = $O; GitClean = $true; KillPresent = $false; PipeExists = $false; BrokerPythonRunning = $false
          LivePidFile = $false; EngineAclExit = 0; HashesOk = $true; SidFileOk = $true }
 Assert ((Test-IpcPreflight $pf).Ok) 'ipc preflight: good facts pass'
