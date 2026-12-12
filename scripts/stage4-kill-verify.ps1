@@ -109,6 +109,53 @@ function Test-KillTaskOwner([string]$Sddl, [string]$HasnaSid) {
     if (@($HasnaSid, 'S-1-5-32-544', 'S-1-5-18') -contains $o) { return @{ Ok = $true; Reason = "owner $o" } }
     return @{ Ok = $false; Reason = "task owner is $o (must be hasna, Administrators or SYSTEM)" }
 }
+# ---- copies of Test-KillSwitchXml / Test-KillSwitchSddl / Test-KillSwitchOwner from kill-task-harden.ps1 (test30 checks they are identical) ----
+function Test-KillSwitchXml([string]$Xml, [string]$Sid) {
+    try { $x = [xml]$Xml } catch { return @{ Ok = $false; Reason = 'XML does not parse' } }
+    $n = { param($name) @($x.SelectNodes("//*[local-name()='$name']")) }
+    # Task Scheduler normalises 'no trigger' to an EMPTY <Triggers />; only a Triggers element with a trigger inside is a failure
+    foreach ($tr in @(& $n 'Triggers')) { if ($tr.HasChildNodes) { return @{ Ok = $false; Reason = 'task has a trigger' } } }
+    $ex = @(& $n 'Exec'); if ($ex.Count -ne 1) { return @{ Ok = $false; Reason = "Exec count is $($ex.Count), not 1" } }
+    $cmd = @(& $n 'Command'); $arg = @(& $n 'Arguments')
+    if ($cmd.Count -ne 1 -or $cmd[0].InnerText -cne 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe') { return @{ Ok = $false; Reason = 'command is not the absolute powershell.exe' } }
+    if ($arg.Count -ne 1 -or $arg[0].InnerText -cne '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Program Files\ULTRON\kill.ps1"') { return @{ Ok = $false; Reason = 'arguments differ from the expected admin-only kill.ps1 line' } }
+    $u = @(& $n 'UserId'); if ($u.Count -ne 1 -or $u[0].InnerText -cne $Sid) { return @{ Ok = $false; Reason = 'UserId is not the expected SID' } }
+    $l = @(& $n 'LogonType'); if ($l.Count -ne 1 -or $l[0].InnerText -cne 'InteractiveToken') { return @{ Ok = $false; Reason = 'LogonType is not InteractiveToken' } }
+    $r = @(& $n 'RunLevel'); if ($r.Count -ne 1 -or $r[0].InnerText -cne 'HighestAvailable') { return @{ Ok = $false; Reason = 'RunLevel is not HighestAvailable' } }
+    $t = @(& $n 'ExecutionTimeLimit'); if ($t.Count -ne 1 -or $t[0].InnerText -cne 'PT1M') { return @{ Ok = $false; Reason = 'ExecutionTimeLimit is not PT1M' } }
+    return @{ Ok = $true; Reason = 'exact' }
+}
+function Test-KillSwitchSddl([string]$Sddl, [string]$HasnaSid) {
+    # Accepted: allow ACEs (no flags) for Administrators and SYSTEM with full control, and for hasna with ONLY bits inside 0x1200a9 whose union is exactly read + execute
+    # (Task Scheduler adds a second READ ACE for the principal). Rejected: any other principal, any deny / callback / object ACE, any flag, any hasna write-type bit.
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.DiscretionaryAcl) { return @{ Ok = $false; Reason = 'no DACL' } }
+    $allowed = @($HasnaSid, 'S-1-5-32-544', 'S-1-5-18'); $haveFull = @(); $hasnaMask = 0
+    foreach ($a in $sd.DiscretionaryAcl) {
+        if (-not ($a -is [Security.AccessControl.CommonAce])) { return @{ Ok = $false; Reason = 'non-standard ACE' } }
+        $sid = $a.SecurityIdentifier.Value; $m = [int]$a.AccessMask
+        if ("$($a.AceQualifier)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE is not an allow: $($a.AceQualifier) $sid" } }
+        if ("$($a.AceType)" -ne 'AccessAllowed') { return @{ Ok = $false; Reason = "ACE type is $($a.AceType) (callback/object ACEs are refused): $sid" } }
+        if ([int]$a.AceFlags -ne 0) { return @{ Ok = $false; Reason = "ACE has flags $([int]$a.AceFlags) (inherit-only/inherit flags are refused): $sid" } }
+        if ($allowed -notcontains $sid) { return @{ Ok = $false; Reason = "unexpected principal: $sid (mask $m)" } }
+        if ($sid -ceq $HasnaSid) {
+            if (($m -band (-bnot 0x1200a9)) -ne 0) { return @{ Ok = $false; Reason = "hasna has more than read + execute: mask $m (0x$($m.ToString('x')))" } }
+            $hasnaMask = $hasnaMask -bor $m
+        } elseif ($m -eq 2032127) { $haveFull += $sid }
+    }
+    if (($hasnaMask -band 0x1200a9) -ne 0x1200a9) { return @{ Ok = $false; Reason = "hasna lacks read + execute (union mask $hasnaMask)" } }
+    $lack = @(@('S-1-5-32-544', 'S-1-5-18') | Where-Object { $haveFull -notcontains $_ })
+    if ($lack.Count -gt 0) { return @{ Ok = $false; Reason = "no full-control ACE for: $($lack -join ', ')" } }
+    return @{ Ok = $true; Reason = 'hasna read + execute only; Administrators and SYSTEM full control' }
+}
+function Test-KillSwitchOwner([string]$Sddl, [string]$HasnaSid) {
+    # the OWNER keeps implicit WRITE_DAC: it must be Administrators or SYSTEM. hasna as owner would undo the hardening.
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.Owner) { return @{ Ok = $false; Reason = 'no owner in the descriptor (was it read with OWNER information?)' } }
+    $o = $sd.Owner.Value
+    if (@('S-1-5-32-544', 'S-1-5-18') -contains $o) { return @{ Ok = $true; Reason = "owner $o" } }
+    return @{ Ok = $false; Reason = "task owner is $o (must be Administrators or SYSTEM; hasna as owner would keep WRITE_DAC)" }
+}
 function Invoke-Native([string]$Exe, [string[]]$ArgList) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
@@ -129,13 +176,13 @@ function Write-TaskAndNotRunResults([string]$H, [string]$TaskName = 'ULTRON\Kill
     $parts = $TaskName.Split('\')
     if (Test-TaskExists $TaskName) {
         $qx = Invoke-Native 'C:\Windows\System32\schtasks.exe' @('/query', '/tn', $TaskName, '/xml')
-        $c = Test-KillTaskXml $qx.Output $H
+        $xc = Test-KillSwitchXml $qx.Output $H
         $tsd = ''
         try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $tsd = [string]$svc.GetFolder('\' + $parts[0]).GetTask($parts[1]).GetSecurityDescriptor(5) } catch { $tsd = '' }
-        $sdc = Test-KillTaskSddl $tsd $H; $ownc = Test-KillTaskOwner $tsd $H
-        if ($sdc.Ok) { Write-Result 'PASS' 'v5-task-sd' 'task SD: only hasna, Administrators, SYSTEM (ultron-agent and ultron-broker cannot read or run it)' } else { Write-Result 'FAIL' 'v5-task-sd' "task SD: $($sdc.Reason) [$tsd]" }
-        if ($ownc.Ok) { Write-Result 'PASS' 'v5-task-owner' "task $($ownc.Reason) (an ULTRON account would keep implicit WRITE_DAC)" } else { Write-Result 'FAIL' 'v5-task-owner' "$($ownc.Reason) [$tsd]" }
-        if ($c.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the design exactly (no trigger, one action, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' $c.Reason }
+        $sdc = Test-KillSwitchSddl $tsd $H; $ownc = Test-KillSwitchOwner $tsd $H; $hint = ' (fix: owner runs scripts\kill-task-harden.ps1, DL-087)'
+        if ($sdc.Ok) { Write-Result 'PASS' 'v5-task-sd' "task SD: $($sdc.Reason) (ultron-agent and ultron-broker cannot read or run it; unelevated hasna cannot change it)" } else { Write-Result 'FAIL' 'v5-task-sd' "task SD: $($sdc.Reason) [$tsd]$hint" }
+        if ($ownc.Ok) { Write-Result 'PASS' 'v5-task-owner' "task $($ownc.Reason) (an ULTRON account would keep implicit WRITE_DAC)" } else { Write-Result 'FAIL' 'v5-task-owner' "$($ownc.Reason) [$tsd]$hint" }
+        if ($xc.Ok) { Write-Result 'PASS' 'v5-task' 'task exists and matches the hardened design exactly (no trigger, one action running the admin-only copy, HighestAvailable, InteractiveToken, hasna SID, PT1M)' } else { Write-Result 'FAIL' 'v5-task' "$($xc.Reason)$hint" }
     } else { Write-Result 'INFO' 'v5-task' "task $TaskName does not exist yet (created by stage4-kill-task.ps1)" }
     foreach ($c2 in '05-ACL-1', '05-ACL-2', '05-ACL-3', '05-ACL-4', '05-ACL-5') { Write-Result 'INFO' "$c2" 'NOT RUN: owner-run part with -Credential launches / real broker is not built yet' }
 }
