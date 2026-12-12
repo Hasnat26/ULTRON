@@ -130,6 +130,30 @@ Assert ($thr -eq 4) 'New-BrokerTaskXml refuses an unknown logon type'
 $sd = New-KillTaskSddl $hs
 Assert ((Test-KillTaskSddl $sd $hs).Ok) 'task SD: hasna, Administrators, SYSTEM only is accepted'
 Assert (-not (Test-KillTaskSddl ($sd + "(A;;FA;;;$SAg)") $hs).Ok -and -not (Test-KillTaskSddl ($sd + "(A;;GR;;;$SBr)") $hs).Ok -and -not (Test-KillTaskSddl ($sd + '(A;;GR;;;BU)') $hs).Ok) 'task SD: an ACE for the agent, the broker or Users is refused'
+# 2026-12-12 real read-back: Task Scheduler adds ONE (A;;FR;;;<broker SID>) ACE (mask 1179785); RunLevel is absent from the read-back XML
+function BSd([string]$Sddl, [bool]$Expect, [string]$Name) { $r = Test-BrokerTaskSddl $Sddl $hs $SBr; Assert ($r.Ok -eq $Expect) "broker task SD: $Name ($($r.Reason))" }
+BSd $sd $true 'no broker ACE (as registered) is accepted'
+BSd ($sd + "(A;;FR;;;$SBr)") $true 'exactly one FR (read) ACE for the broker SID is accepted'
+BSd ($sd + "(A;;FR;;;$SBr)(A;;FR;;;$SBr)") $false 'two broker ACEs are refused'
+BSd ($sd + "(A;;FA;;;$SBr)") $false 'broker full control is refused'
+BSd ($sd + "(A;;FRFW;;;$SBr)") $false 'broker read+write is refused'
+BSd ($sd + "(A;;FRSD;;;$SBr)") $false 'broker read+DELETE is refused'
+BSd ($sd + "(A;;FRWD;;;$SBr)") $false 'broker read+WRITE_DAC is refused'
+BSd ($sd + "(A;;GR;;;$SBr)") $false 'broker with a different read mask (GR) is refused'
+BSd ($sd + "(D;;FR;;;$SBr)") $false 'a broker DENY ACE is refused'
+BSd ($sd + "(A;CI;FR;;;$SBr)") $false 'a broker ACE with inherit flags is refused'
+BSd ($sd + "(A;;FR;;;$SAg)") $false 'an agent FR ACE is refused'
+BSd ($sd + "(A;;FR;;;$SBr)(A;;FR;;;$SAg)") $false 'broker FR plus any agent ACE is refused'
+BSd ($sd + "(A;;FR;;;$SBr)(A;;FR;;;BU)") $false 'broker FR plus a Users ACE is refused'
+BSd ($sd -replace '\(A;;FA;;;SY\)', '') $false 'a missing SYSTEM full-control ACE is still refused'
+BSd 'not an sddl' $false 'garbage is refused'
+Assert (-not (Test-BrokerTaskSddl ($sd + "(A;;FR;;;$SBr)") $hs '').Ok) 'broker task SD: an empty broker SID is refused'
+Assert (-not (Test-BrokerTaskSddl ($sd + "(A;;FR;;;$SBr)") $hs $SAg).Ok) 'broker task SD: a broker ACE is refused when another SID is passed as the broker'
+Assert (Same $PA $PV 'Test-BrokerTaskSddl') 'Test-BrokerTaskSddl in apply identical to verify'
+Assert ($TA.Contains('Test-BrokerTaskSddl $sdBack $H $bSid') -and $TV.Contains('Test-BrokerTaskSddl $F.Sd $H $BSid') -and $TA -notmatch 'Test-KillTaskSddl \$sdBack' -and $TV -notmatch 'Test-KillTaskSddl \$F\.Sd') 'apply and verify call the broker SD checker, not the KillSwitch one, on the read-back SD'
+Assert ((Test-BrokerTaskXml ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '') $SBr $acct 'S4U').Ok) 'task XML: an absent RunLevel (Task Scheduler read-back) is accepted as LeastPrivilege'
+MutX 'two RunLevel elements' ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel>LeastPrivilege</RunLevel><RunLevel>LeastPrivilege</RunLevel>')
+MutX 'RunLevel HighestAvailable (absent-is-ok does not weaken it)' ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel>HighestAvailable</RunLevel>')
 
 # --- 6. preflights, rollback decision, pid file -------------------------------------------------------------------------------------------
 $af = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = 'a'; BrokerSid = 'b'; LogonType = 'S4U'; FolderExists = $true; TaskExists = $false; StateExists = $true; BrokerPythonRunning = $false; PipeExists = $false; GitClean = $true; SidFileOk = $true }

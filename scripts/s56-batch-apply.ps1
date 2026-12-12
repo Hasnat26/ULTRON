@@ -105,6 +105,21 @@ function New-BrokerTaskXml([string]$Account, [string]$LogonType) {
 </Task>
 "@
 }
+function Test-BrokerTaskSddl([string]$Sddl, [string]$HasnaSid, [string]$BrokerSid) {
+    # Task Scheduler adds ONE read ACE for the run-as account (real read-back 2026-12-12: FILE_GENERIC_READ 1179785 for ultron-broker). Allow exactly
+    # that: one plain allow ACE, broker SID, that mask. Any other broker ACE (write right, deny, flags, duplicate) fails; the rest must pass the KillSwitch check, so any agent ACE fails.
+    if (-not $BrokerSid) { return @{ Ok = $false; Reason = 'no broker SID to check against' } }
+    try { $sd = New-Object Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return @{ Ok = $false; Reason = 'SDDL does not parse' } }
+    if ($null -eq $sd.DiscretionaryAcl) { return @{ Ok = $false; Reason = 'no DACL' } }
+    $idx = @(); for ($i = 0; $i -lt $sd.DiscretionaryAcl.Count; $i++) { $a = $sd.DiscretionaryAcl[$i]; if ($a -is [Security.AccessControl.CommonAce] -and $a.SecurityIdentifier.Value -ceq $BrokerSid) { $idx += $i } }
+    if ($idx.Count -gt 1) { return @{ Ok = $false; Reason = "$($idx.Count) ACEs for the broker (at most one read ACE is allowed)" } }
+    if ($idx.Count -eq 1) {
+        $a = $sd.DiscretionaryAcl[$idx[0]]
+        if ("$($a.AceQualifier)" -ne 'AccessAllowed' -or "$($a.AceType)" -ne 'AccessAllowed' -or [int]$a.AceFlags -ne 0 -or [int]$a.AccessMask -ne 1179785) { return @{ Ok = $false; Reason = "broker ACE is not a plain read allow: $($a.AceQualifier) $($a.AceType) flags $([int]$a.AceFlags) mask $([int]$a.AccessMask)" } }
+        $sd.DiscretionaryAcl.RemoveAce($idx[0])
+    }
+    return (Test-KillTaskSddl $sd.GetSddlForm([Security.AccessControl.AccessControlSections]::All) $HasnaSid)
+}
 function Test-BrokerTaskXml([string]$Xml, [string]$Sid, [string]$Account, [string]$LogonType) {
     try { $x = [xml]$Xml } catch { return @{ Ok = $false; Reason = 'XML does not parse' } }
     $n = { param($name) @($x.SelectNodes("//*[local-name()='$name']")) }
@@ -118,7 +133,7 @@ function Test-BrokerTaskXml([string]$Xml, [string]$Sid, [string]$Account, [strin
     $u = @(& $n 'UserId'); if ($u.Count -ne 1 -or ($u[0].InnerText -cne $Sid -and $u[0].InnerText -ine $Account)) { return @{ Ok = $false; Reason = 'UserId is not the ultron-broker account or SID' } }
     if ($LogonType -cne 'S4U' -and $LogonType -cne 'Password') { return @{ Ok = $false; Reason = 'unknown expected logon type' } }
     $l = @(& $n 'LogonType'); if ($l.Count -ne 1 -or $l[0].InnerText -cne $LogonType) { return @{ Ok = $false; Reason = "LogonType is not $LogonType" } }
-    $r = @(& $n 'RunLevel'); if ($r.Count -ne 1 -or $r[0].InnerText -cne 'LeastPrivilege') { return @{ Ok = $false; Reason = 'RunLevel is not LeastPrivilege' } }
+    $r = @(& $n 'RunLevel'); if ($r.Count -gt 1 -or ($r.Count -eq 1 -and $r[0].InnerText -cne 'LeastPrivilege')) { return @{ Ok = $false; Reason = 'RunLevel is not LeastPrivilege' } }
     $t = @(& $n 'ExecutionTimeLimit'); if ($t.Count -ne 1 -or $t[0].InnerText -cne 'PT0S') { return @{ Ok = $false; Reason = 'ExecutionTimeLimit is not PT0S' } }
     $m = @(& $n 'MultipleInstancesPolicy'); if ($m.Count -ne 1 -or $m[0].InnerText -cne 'IgnoreNew') { return @{ Ok = $false; Reason = 'MultipleInstancesPolicy is not IgnoreNew' } }
     $en = @(& $n 'Enabled'); if ($en.Count -ne 1 -or $en[0].InnerText -cne 'true') { return @{ Ok = $false; Reason = 'task is not enabled' } }
@@ -201,12 +216,12 @@ try {
     $c = Test-BrokerTaskXml $back $bSid $account $LogonType
     Write-Check "task XML read-back matches: $($c.Ok) ($($c.Reason))"
     $sdBack = [string]$tk.GetSecurityDescriptor(5)
-    $sc = Test-KillTaskSddl $sdBack $H; $oc = Test-KillTaskOwner $sdBack $H
+    $sc = Test-BrokerTaskSddl $sdBack $H $bSid; $oc = Test-KillTaskOwner $sdBack $H
     if (-not ($sc.Ok -and $oc.Ok)) {
         Write-Action 'the read-back security descriptor differs: set it once and read it back again'
         $tk.SetSecurityDescriptor($sddl, 0)
         $sdBack = [string]$svc.GetFolder('\ULTRON').GetTask('Broker').GetSecurityDescriptor(5)
-        $sc = Test-KillTaskSddl $sdBack $H; $oc = Test-KillTaskOwner $sdBack $H
+        $sc = Test-BrokerTaskSddl $sdBack $H $bSid; $oc = Test-KillTaskOwner $sdBack $H
     }
     Write-Check "task SD read-back: $sdBack"
     Write-Check "task SD exact (agent/broker denied by absence): $($sc.Ok) ($($sc.Reason)); owner: $($oc.Ok) ($($oc.Reason))"
