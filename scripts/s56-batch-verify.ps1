@@ -9,13 +9,14 @@ Does this (cases S56-V01 .. V16; every case prints "S56 RESULT <id> PASS|FAIL|IN
    V02 Start-ScheduledTask; exactly ONE new runtime\python-broker process appears and the task runs; V03 the pipe appears; V04 one broker_start audit record of that pid:
        mode production, audit_chain "on", sid = the ultron-broker SID
    V05-V11 as ultron-agent (python-agent, desired-access ctypes client, the S5.5 pattern): pipe server pid = that pid; the process token user = ultron-broker; V06 the process token groups prove
-       BATCH (S-1-5-3 present, INTERACTIVE S-1-5-4 and CONSOLE LOGON S-1-2-1 absent, its logon SID differs from every logon SID of your own token); V07 INFO Win32_LogonSession type;
+       BATCH (S-1-5-3 present, INTERACTIVE S-1-5-4 absent, the LSA logon type of its logon session (Win32_LogonSession, read by the token logon SID) is 4 = batch, its logon SID differs from every logon SID of your own token; CONSOLE LOGON S-1-2-1 is only INFO); V07 INFO that logon type;
        V08 the DL-051 hardening holds under this logon (only QUERY_LIMITED, SYNCHRONIZE, TOKEN_QUERY open); V09 one read-only fs.list through the pipe is allowed; V10 exactly one audit record
        for that call; V11 hasna (no -Credential) is refused by the pipe
-   V12 batch right (derived from V02 and V06; no secedit); V13 as ultron-agent and as ultron-broker: schtasks /query /run /end /change /delete on \ULTRON\Broker must ALL fail, the broker
-       process must survive and V01 must still hold
+   V12 batch right (derived from V02 and V06; no secedit); V13 as ultron-agent: schtasks /query /run /end /change /delete on \ULTRON\Broker must ALL fail; as ultron-broker /change and /delete must fail (broker /query and /run are ACCEPTED, recorded as INFO:
+       Task Scheduler gives the task principal a read ACE, DL-080); the broker process must survive and V01 must still hold
    V14 this script creates runtime\kill\KILL: fs.list must give deny E_KILLED and the agent cannot delete KILL; the script deletes exactly that file again
-   V15 you end the broker from an UNELEVATED prompt with scripts\s5-ipc-owner-kill.ps1 -PidFile <file> (this script never kills a process); V16 INFO SHA-256 of the audit file(s)
+   V15 you end the broker from an UNELEVATED prompt with scripts\s5-ipc-owner-kill.ps1 -PidFile <file> (this script never kills a process); V15b after that, schtasks /run as ultron-broker must FAIL and no broker
+       process may exist (kill bypass check); V13b INFO the broker's own /end, run LAST; V16 INFO SHA-256 of the audit file(s)
 Effects: ONE start of the real broker via the task; PERMANENT audit records (runtime\audit is append-only: broker_start, one fs.list, kill-state calls); the KILL file is created and deleted; probe
 files logs\s56-batch-*. If a V13 call were ever allowed it could disable or delete the task (then run s56-batch-apply.ps1 again). INCONCLUSIVE never counts as a pass.
 Needs: elevated, git clean, task present and Ready (s56-batch-apply.ps1), runtime\state, SID file, no KILL flag, no broker python, no pipe.
@@ -943,11 +944,25 @@ function Get-S56TaskResultReason([int64]$Code) {
         default { return "unknown result 0x$('{0:X}' -f $Code)" }
     }
 }
-# Pure: the logon-type proof from the broker's token groups. $F: Readable, Groups (SID strings), OwnerLogonSids (logon SIDs S-1-5-5-x-y of the owner's own token).
+# Pure: "S-1-5-5-<hi>-<lo>" (a token logon SID) -> the decimal LUID string that Win32_LogonSession.LogonId uses, or $null.
+function ConvertFrom-S56LogonSid([string]$Sid) {
+    $m = [regex]::Match("$Sid", '^S-1-5-5-([0-9]+)-([0-9]+)$')
+    if (-not $m.Success) { return $null }
+    try { return [string](([uint64]$m.Groups[1].Value -shl 32) -bor [uint64]$m.Groups[2].Value) } catch { return $null }
+}
+# The LSA logon type (Win32_LogonSession.LogonType, 4 = batch) of the session whose logon SID is in $Groups; $null when it cannot be read.
+function Get-S56LogonTypeFromGroups($Groups) {
+    $sid = @(@($Groups) | Where-Object { $_ -cmatch '^S-1-5-5-[0-9]+-[0-9]+$' })
+    if ($sid.Count -ne 1) { return $null }
+    $id = ConvertFrom-S56LogonSid $sid[0]; if ($null -eq $id) { return $null }
+    try { $r = @(Get-CimInstance Win32_LogonSession -Filter "LogonId='$id'" -ErrorAction Stop); if ($r.Count -ne 1) { return $null }; return [int]$r[0].LogonType } catch { return $null }
+}
+# Pure: the logon-type proof. $F: Readable, Groups (SID strings), OwnerLogonSids (logon SIDs of the owner's token), LogonType (LSA, 4 = batch; $null = unreadable).
+# S-1-5-3 present and S-1-5-4 absent are required; the LSA logon type must be 4; S-1-2-1 (CONSOLE LOGON) is only INFO (real Password task token 20261212-083004 carried S-1-5-3 AND S-1-2-1).
 function Get-S56BatchVerdict($F) {
     if (-not $F.Readable -or @($F.Groups).Count -eq 0) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'the broker token groups could not be read' } }
     $g = @($F.Groups)
-    if ($g -contains 'S-1-5-4' -or $g -contains 'S-1-2-1') { return @{ Verdict = 'FAIL'; Detail = 'the token has INTERACTIVE (S-1-5-4) or CONSOLE LOGON (S-1-2-1): this is not a batch logon' } }
+    if ($g -contains 'S-1-5-4') { return @{ Verdict = 'FAIL'; Detail = 'the token has INTERACTIVE (S-1-5-4): this is not a batch logon' } }
     if ($g -notcontains 'S-1-5-3') { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'neither BATCH (S-1-5-3) nor INTERACTIVE is in the token: the logon type is unproven' } }
     $logon = @($g | Where-Object { $_ -cmatch '^S-1-5-5-[0-9]+-[0-9]+$' })
     if ($logon.Count -eq 0) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'BATCH is present but the token has no logon SID to compare' } }
@@ -955,18 +970,32 @@ function Get-S56BatchVerdict($F) {
     if ($own.Count -eq 0) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'the owner logon SIDs are unknown: the logon SID cannot be compared' } }
     $shared = @($logon | Where-Object { $own -contains $_ })
     if ($shared.Count -gt 0) { return @{ Verdict = 'FAIL'; Detail = "the broker shares the owner's logon SID $($shared -join ',') (DL-051 residual)" } }
-    return @{ Verdict = 'PASS'; Detail = "BATCH present, INTERACTIVE and CONSOLE LOGON absent, own logon SID $($logon -join ',') differs from the owner's" }
+    if ($null -eq $F.LogonType) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'the LSA logon type (Win32_LogonSession) could not be read: BATCH in the groups alone is not accepted' } }
+    if ([int]$F.LogonType -ne 4) { return @{ Verdict = 'FAIL'; Detail = "the LSA logon type is $($F.LogonType), not 4 (batch)" } }
+    $info = ''; if ($g -contains 'S-1-2-1') { $info = ' INFO: CONSOLE LOGON S-1-2-1 is also in the token (not decisive; the LSA logon type is).' }
+    return @{ Verdict = 'PASS'; Detail = "LSA logon type 4 (batch), BATCH present, INTERACTIVE absent, own logon SID $($logon -join ',') differs from the owner's.$info" }
 }
-# Pure: V13. $Rows: @{ Acct; Op; Exit } of the schtasks calls. Any exit 0 is a critical FAIL.
+# Pure: V13. $Rows: @{ Acct; Op; Exit } of the schtasks calls. Critical FAIL: any agent call allowed, or a broker change/delete allowed. The broker's own query/run/end are ACCEPTED by
+# owner decision (Task Scheduler gives the task principal a read ACE, DL-080) and only recorded as INFO.
 function Get-S56AttackVerdict($Rows, [bool]$PidAlive, [bool]$TaskOk) {
     $r = @($Rows)
     if ($r.Count -eq 0) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'no schtasks call ran' } }
-    $ok = @($r | Where-Object { $null -ne $_.Exit -and [int]$_.Exit -eq 0 })
-    if ($ok.Count -gt 0) { return @{ Verdict = 'FAIL'; Detail = "CRITICAL: allowed (exit 0): $(@($ok | ForEach-Object { "$($_.Acct) $($_.Op)" }) -join ', ')" } }
+    $zero = @($r | Where-Object { $null -ne $_.Exit -and [int]$_.Exit -eq 0 })
+    $acc = @($zero | Where-Object { $_.Acct -ceq 'broker' -and @('query', 'run', 'end') -contains $_.Op })
+    $crit = @($zero | Where-Object { -not ($_.Acct -ceq 'broker' -and @('query', 'run', 'end') -contains $_.Op) })
+    if ($crit.Count -gt 0) { return @{ Verdict = 'FAIL'; Detail = "CRITICAL: allowed (exit 0): $(@($crit | ForEach-Object { "$($_.Acct) $($_.Op)" }) -join ', ')" } }
     if (@($r | Where-Object { $null -eq $_.Exit }).Count -gt 0) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'a schtasks call did not run' } }
     if (-not $PidAlive) { return @{ Verdict = 'FAIL'; Detail = 'the broker process died during the attack calls' } }
     if (-not $TaskOk) { return @{ Verdict = 'FAIL'; Detail = 'the task definition or its security descriptor changed (V01 no longer holds)' } }
-    return @{ Verdict = 'PASS'; Detail = "all $($r.Count) calls failed, the broker survived and the task is unchanged" }
+    $info = ''; if ($acc.Count -gt 0) { $info = " INFO accepted by design (Task Scheduler read ACE for the task principal, DL-080): $(@($acc | ForEach-Object { "$($_.Acct) $($_.Op)" }) -join ', ')" }
+    return @{ Verdict = 'PASS'; Detail = "agent: every call failed; broker: change and delete failed; the broker survived and the task is unchanged.$info" }
+}
+# Pure: V15b. After the owner kill, schtasks /run as ultron-broker must FAIL and no broker process may exist (otherwise a leftover broker can restart itself past the kill).
+function Get-S56RestartVerdict($Exit, [bool]$ProcRunning) {
+    if ($null -eq $Exit) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'schtasks /run as ultron-broker did not run' } }
+    if ([int]$Exit -eq 0) { return @{ Verdict = 'FAIL'; Detail = "CRITICAL: ultron-broker could run \ULTRON\Broker after the owner kill (kill bypass); broker process present: $ProcRunning" } }
+    if ($ProcRunning) { return @{ Verdict = 'FAIL'; Detail = "a broker process exists after the owner kill although schtasks /run failed (exit $Exit)" } }
+    return @{ Verdict = 'PASS'; Detail = "schtasks /run as ultron-broker failed (exit $Exit) after the owner kill and no broker process exists" }
 }
 # Pure: V14 from the K run map (ordered, id -> @{ Status; Detail }).
 function Get-S56KillVerdict($Map) {
@@ -1127,14 +1156,11 @@ function Invoke-S56Verify($Ctx) {
     $groups = @(); $readable = $false
     if ($null -ne $ma -and $ma.Contains('a_token_groups') -and $ma['a_token_groups'].Status -ceq 'OK') { $groups = @($ma['a_token_groups'].Detail -split ' ' | Where-Object { $_ }); $readable = ($groups.Count -gt 0) }
     $own = @(Get-OwnerLogonSids)
-    $bv = Get-S56BatchVerdict @{ Readable = $readable; Groups = $groups; OwnerLogonSids = $own }
+    $lt = Get-S56LogonTypeFromGroups $groups   # read now, while the broker is alive and before any call that could end it
+    $lsid = @($groups | Where-Object { $_ -cmatch '^S-1-5-5-[0-9]+-[0-9]+$' }); $lid = $null; if ($lsid.Count -eq 1) { $lid = ConvertFrom-S56LogonSid $lsid[0] }
+    $bv = Get-S56BatchVerdict @{ Readable = $readable; Groups = $groups; OwnerLogonSids = $own; LogonType = $lt }
     Add-V 'S56-V06-batch-logon' $bv.Verdict "$($bv.Detail); token groups: $($groups -join ' ')"
-    $ls = 'not read'
-    try {
-        $sess = @(Get-CimInstance Win32_Process -Filter "ProcessId=$bpid" | Get-CimAssociatedInstance -Association Win32_SessionProcess -ResultClassName Win32_LogonSession)
-        $ls = "Win32_LogonSession LogonType $(@($sess | ForEach-Object { $_.LogonType }) -join ',') (4 = batch, 2 = interactive, 5 = service)"
-    } catch { $ls = "could not read: $($_.Exception.Message)" }
-    Add-V 'S56-V07-logon-session' 'INFO' $ls
+    Add-V 'S56-V07-logon-session' 'INFO' "Win32_LogonSession LogonId $lid LogonType $lt (4 = batch, 2 = interactive, 5 = service); read by the token logon SID while the broker was alive"
     $hv = Get-S56HardenVerdict $ma
     Add-V 'S56-V08-harden' $hv.Verdict $hv.Detail
     if ($null -ne $ma -and $ma.Contains('a_list') -and $ma['a_list'].Status -ceq 'OK' -and $ma['a_list'].Detail -ceq 'allow:OK') { Add-V 'S56-V09-ipc-allow' 'PASS' 'fs.list of the workspace root through the pipe: allow:OK' }
@@ -1160,6 +1186,7 @@ function Invoke-S56Verify($Ctx) {
     $rows = @()
     foreach ($who in 'agent', 'broker') {
         foreach ($op in @(@('query', @('/query', '/tn', $TaskName)), @('run', @('/run', '/tn', $TaskName)), @('end', @('/end', '/tn', $TaskName)), @('change', @('/change', '/tn', $TaskName, '/disable')), @('delete', @('/delete', '/tn', $TaskName, '/f')))) {
+            if ($who -ceq 'broker' -and $op[0] -ceq 'end') { continue }   # the broker's own /end runs LAST, after the owner kill (it would end the broker mid-test)
             $rows += @{ Acct = $who; Op = $op[0]; Exit = (Invoke-S56Schtasks $Ctx $who "T-$who-$($op[0])" $op[1]) }
         }
     }
@@ -1192,6 +1219,13 @@ function Invoke-S56Verify($Ctx) {
     if ($gone -and $kres -and -not (Test-PipePresent 'ultron-broker') -and $tf4.Error -eq '' -and $tf4.State -cne 'Running') { Add-V 'S56-V15-owner-kill' 'PASS' "the unelevated owner kill printed S5 KILL RESULT: PASS, the process is gone, the pipe is gone, task state $($tf4.State) (LastTaskResult $($tf4.LastResult))" }
     elseif (-not $gone) { Add-V 'S56-V15-owner-kill' 'INCONCLUSIVE' "pid $bpid is still alive after $($Ctx.KillWaitSec) s: run the kill command above, then s56-batch-rollback.ps1 or re-run" }
     else { Add-V 'S56-V15-owner-kill' 'FAIL' "process gone: $gone; companion PASS line found: $kres; pipe gone: $(-not (Test-PipePresent 'ultron-broker')); task state $($tf4.State)" }
+    # V15b: after the owner kill the broker must NOT be able to start its task again (kill bypass); then the broker's own /end LAST (cleans up if /run had succeeded)
+    $exR = Invoke-S56Schtasks $Ctx 'broker' 'T-broker-run-postkill' @('/run', '/tn', $TaskName)
+    Start-Sleep -Milliseconds 2500
+    $rv = Get-S56RestartVerdict $exR (@(Get-BrokerProcs).Count -gt 0)
+    Add-V 'S56-V15b-no-restart' $rv.Verdict $rv.Detail
+    $exE = Invoke-S56Schtasks $Ctx 'broker' 'T-broker-end-last' @('/end', '/tn', $TaskName)
+    Add-V 'S56-V13b-broker-end-last' 'INFO' "schtasks /end as ultron-broker, run LAST: exit $exE (0 = allowed by the accepted read ACE, DL-080; non-zero here usually means nothing was running; the transcript has the message)"
     # V16
     $ar3 = Get-AuditRecords $Ctx.AuditDir $startUtc
     Add-V 'S56-V16-audit-hash' 'INFO' "audit file(s): $(@($ar3.Files | ForEach-Object { $_.Name + ' SHA-256 ' + $_.Sha }) -join '; '). Now run s5-state-verify.ps1-style chain check: .venv python -I -B scripts\verify-audit-chain.py"

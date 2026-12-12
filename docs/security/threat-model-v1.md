@@ -65,6 +65,7 @@ Out of scope: an attacker with admin rights or physical access to the laptop; at
 - A compromised dependency running inside the broker process could act with broker rights inside `workspace/`. Mitigation: few dependencies, pinned versions, ACLs limit the damage to `workspace/`.
 - Human approval error (TH-14) can only be reduced, not removed.
 - Prompt injection cannot be prevented at the model level; the design relies on the broker and OS to contain it.
+- RR-S56 (2026-12-12, DL-080, owner decision): Task Scheduler gives the task principal (`ultron-broker`) a read ACE `(A;;FR;;;broker)` on `\ULTRON\Broker` and, observed on this machine, that is enough for the broker to `schtasks /query`, `/run` and `/end` its own task; `/change` and `/delete` stay denied and `ultron-agent` is denied everything. Accepted: a compromised broker can end or restart its own task (it cannot alter the task's command, arguments or account, nor delete it). Condition: the owner kill path must end every `ultron-broker` process AND disable the task, otherwise a leftover broker could restart itself past a kill; verify check V15b tests exactly this.
 
 ## 7. Review
 Re-check this model at the 30 h checkpoint and before any new capability (new tool, network access, new data source).

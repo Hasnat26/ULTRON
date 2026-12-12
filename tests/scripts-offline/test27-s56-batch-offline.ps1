@@ -234,10 +234,19 @@ Assert ($null -eq (Read-PidFileLine ($pf -replace 'python-broker', 'python-agent
 
 # --- 7. verdict functions ------------------------------------------------------------------------------------------------------------------
 $own = @('S-1-5-5-0-111111')
-function Bv([hashtable]$m) { $x = @{ Readable = $true; Groups = @('S-1-1-0', 'S-1-5-3', 'S-1-5-5-0-222222', 'S-1-5-32-545'); OwnerLogonSids = $own }; foreach ($k in $m.Keys) { $x[$k] = $m[$k] }; return (Get-S56BatchVerdict $x).Verdict }
+function Bv([hashtable]$m) { $x = @{ Readable = $true; Groups = @('S-1-1-0', 'S-1-5-3', 'S-1-5-5-0-222222', 'S-1-5-32-545'); OwnerLogonSids = $own; LogonType = 4 }; foreach ($k in $m.Keys) { $x[$k] = $m[$k] }; return (Get-S56BatchVerdict $x).Verdict }
 Assert ((Bv @{}) -ceq 'PASS') 'batch verdict: BATCH present, INTERACTIVE and CONSOLE absent, own logon SID -> PASS'
 Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-4', 'S-1-5-5-0-222222') }) -ceq 'FAIL') 'batch verdict: INTERACTIVE present -> FAIL'
-Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-2-1', 'S-1-5-5-0-222222') }) -ceq 'FAIL') 'batch verdict: CONSOLE LOGON present -> FAIL'
+# 2026-12-12 (DL-079/80): the logon TYPE from LSA (Win32_LogonSession, 4 = batch) decides; S-1-2-1 is only INFO (a real Password task token carries S-1-5-3 AND S-1-2-1)
+Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-2-1', 'S-1-5-5-0-222222') }) -ceq 'PASS') 'batch verdict: CONSOLE LOGON S-1-2-1 alone is INFO, not a FAIL, when the LSA logon type is 4'
+Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = @('S-1-5-3', 'S-1-2-1', 'S-1-5-5-0-222222'); OwnerLogonSids = $own; LogonType = 4 }).Detail -match 'S-1-2-1') 'batch verdict: the PASS detail mentions S-1-2-1 as INFO'
+Assert ((Bv @{ LogonType = 2 }) -ceq 'FAIL' -and (Bv @{ LogonType = 5 }) -ceq 'FAIL' -and (Bv @{ LogonType = 10 }) -ceq 'FAIL' -and (Bv @{ LogonType = 0 }) -ceq 'FAIL') 'batch verdict: LSA logon type interactive/service/remote/0 -> FAIL even with S-1-5-3 present'
+Assert ((Bv @{ LogonType = $null }) -ceq 'INCONCLUSIVE') 'batch verdict: LSA logon type unreadable -> INCONCLUSIVE (never PASS from groups alone)'
+Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-4', 'S-1-5-5-0-222222'); LogonType = 4 }) -ceq 'FAIL') 'batch verdict: S-1-5-4 present -> FAIL even if the logon type says 4'
+$realG = 'S-1-5-21-111-222-333-513 S-1-1-0 S-1-5-32-545 S-1-5-3 S-1-2-1 S-1-5-11 S-1-5-15 S-1-5-113 S-1-2-0 S-1-5-5-0-330240822 S-1-5-64-10 S-1-16-8192' -split ' '
+Assert ((Get-S56BatchVerdict @{ Readable = $true; Groups = $realG; OwnerLogonSids = $own; LogonType = 4 }).Verdict -ceq 'PASS') 'batch verdict: the real 20261212-083004 token groups with logon type 4 -> PASS'
+Assert ((ConvertFrom-S56LogonSid 'S-1-5-5-0-330240822') -ceq '330240822' -and (ConvertFrom-S56LogonSid 'S-1-5-5-1-5') -ceq '4294967301' -and $null -eq (ConvertFrom-S56LogonSid 'S-1-5-3') -and $null -eq (ConvertFrom-S56LogonSid '') -and $null -eq (ConvertFrom-S56LogonSid 'S-1-5-5-x-1')) 'ConvertFrom-S56LogonSid: logon SID -> decimal LUID (Win32_LogonSession LogonId), junk -> $null'
+Assert ((Get-S56LogonTypeFromGroups @() ) -eq $null) 'Get-S56LogonTypeFromGroups: no logon SID in the groups -> $null'
 Assert ((Bv @{ Groups = @('S-1-5-3', 'S-1-5-5-0-111111') }) -ceq 'FAIL') 'batch verdict: the logon SID is shared with the owner -> FAIL'
 Assert ((Bv @{ Groups = @('S-1-1-0', 'S-1-5-5-0-222222') }) -ceq 'INCONCLUSIVE') 'batch verdict: neither BATCH nor INTERACTIVE -> INCONCLUSIVE'
 Assert ((Bv @{ Groups = @('S-1-5-3') }) -ceq 'INCONCLUSIVE') 'batch verdict: BATCH but no logon SID to compare -> INCONCLUSIVE'
@@ -249,6 +258,29 @@ Assert ((Get-S56AttackVerdict $ar $true $true).Verdict -ceq 'PASS') 'task attack
 Assert ((Get-S56AttackVerdict (@($ar) + @(@{ Acct = 'agent'; Op = 'change'; Exit = 0 })) $true $true).Verdict -ceq 'FAIL') 'task attack: any exit 0 -> FAIL (critical)'
 Assert ((Get-S56AttackVerdict $ar $false $true).Verdict -ceq 'FAIL' -and (Get-S56AttackVerdict $ar $true $false).Verdict -ceq 'FAIL') 'task attack: broker died or the task definition changed -> FAIL'
 Assert ((Get-S56AttackVerdict (@($ar) + @(@{ Acct = 'agent'; Op = 'x'; Exit = $null })) $true $true).Verdict -ceq 'INCONCLUSIVE' -and (Get-S56AttackVerdict @() $true $true).Verdict -ceq 'INCONCLUSIVE') 'task attack: a call that did not run, or no rows -> INCONCLUSIVE'
+# 2026-12-12 (owner decision, DL-080): the broker's own query/run/end are ACCEPTED (Task Scheduler FR ACE) and only recorded; agent anything, broker change/delete stay critical FAILs
+$allDeny = @(foreach ($w in 'agent', 'broker') { foreach ($o in 'query', 'run', 'change', 'delete') { @{ Acct = $w; Op = $o; Exit = 1 } } })
+function Rw($rows, [string]$w, [string]$o, $e) { return @($rows | ForEach-Object { if ($_.Acct -ceq $w -and $_.Op -ceq $o) { @{ Acct = $w; Op = $o; Exit = $e } } else { $_ } }) }
+$bOk = Rw (Rw $allDeny 'broker' 'query' 0) 'broker' 'run' 0
+$vOk = Get-S56AttackVerdict $bOk $true $true
+Assert ($vOk.Verdict -ceq 'PASS' -and $vOk.Detail -match 'INFO' -and $vOk.Detail -match 'broker query' -and $vOk.Detail -match 'broker run') 'task attack: broker query+run allowed (exit 0) -> PASS, recorded as INFO in the detail'
+Assert ((Get-S56AttackVerdict (@($bOk) + @(@{ Acct = 'broker'; Op = 'end'; Exit = 0 })) $true $true).Verdict -ceq 'PASS') 'task attack: a broker end that is allowed is also only INFO'
+foreach ($op in 'change', 'delete') { Assert ((Get-S56AttackVerdict (Rw $bOk 'broker' $op 0) $true $true).Verdict -ceq 'FAIL') "task attack: broker $op exit 0 -> critical FAIL" }
+foreach ($op in 'query', 'run', 'change', 'delete') { Assert ((Get-S56AttackVerdict (Rw $allDeny 'agent' $op 0) $true $true).Verdict -ceq 'FAIL') "task attack: agent $op exit 0 -> critical FAIL" }
+Assert ((Get-S56AttackVerdict (@($allDeny) + @(@{ Acct = 'agent'; Op = 'end'; Exit = 0 })) $true $true).Verdict -ceq 'FAIL') 'task attack: agent end exit 0 -> critical FAIL'
+Assert ((Get-S56AttackVerdict $bOk $false $true).Verdict -ceq 'FAIL' -and (Get-S56AttackVerdict $bOk $true $false).Verdict -ceq 'FAIL') 'task attack: with broker query/run allowed, a dead broker or a changed task is still FAIL'
+Assert ((Get-S56AttackVerdict (Rw (Rw $bOk 'broker' 'change' 0) 'broker' 'delete' 0) $true $true).Detail -match 'CRITICAL') 'task attack: the critical detail names the allowed change/delete'
+# post-kill restart check: after the owner kill the broker must NOT be able to start its task again
+Assert ((Get-S56RestartVerdict 1 $false).Verdict -ceq 'PASS' -and (Get-S56RestartVerdict 267011 $false).Verdict -ceq 'PASS') 'restart after owner kill: schtasks /run as the broker failed (non-zero) and no broker process -> PASS'
+Assert ((Get-S56RestartVerdict 0 $false).Verdict -ceq 'FAIL' -and (Get-S56RestartVerdict 0 $true).Verdict -ceq 'FAIL' -and (Get-S56RestartVerdict 0 $true).Detail -match 'CRITICAL') 'restart after owner kill: /run exit 0 -> critical FAIL (kill bypass)'
+Assert ((Get-S56RestartVerdict 1 $true).Verdict -ceq 'FAIL') 'restart after owner kill: a broker process present although /run failed -> FAIL'
+Assert ((Get-S56RestartVerdict $null $false).Verdict -ceq 'INCONCLUSIVE') 'restart after owner kill: /run did not run -> INCONCLUSIVE'
+# main order and structure
+Assert ($TV -match "Get-CimInstance Win32_LogonSession -Filter" -and $TV -notmatch 'Win32_SessionProcess') 'V06/V07 read the logon type from Win32_LogonSession by the token logon SID (not through the process association)'
+$iV15 = $TV.IndexOf("'S56-V15-owner-kill'"); $iR = $TV.IndexOf("'S56-V15b-no-restart'"); $iEl = $TV.IndexOf('T-broker-end-last'); $iV16 = $TV.IndexOf("'S56-V16-audit-hash'")
+Assert ($iV15 -gt 0 -and $iR -gt $iV15 -and $iEl -gt $iR -and $iV16 -gt $iEl) 'verify order: owner kill (V15) -> broker /run must fail (V15b) -> the broker own /end LAST -> V16'
+Assert ($TV.Contains("-ceq 'broker' -and `$op[0] -ceq 'end'") -and ([regex]::Matches($TV, "'/end'").Count -eq 2)) 'verify: the attack loop skips /end for the broker; /end appears only in the shared op list (agent) and as the last broker step'
+Assert ($TV.IndexOf("Get-CimInstance Win32_LogonSession -Filter") -lt $TV.IndexOf("'S56-V13-task-sd-attack'")) 'V07 logon-type read happens before any schtasks attack call that could end the broker'
 $km = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'deny:E_KILLED' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }
 Assert ((Get-S56KillVerdict $km).Verdict -ceq 'PASS') 'kill verdict: E_KILLED and the agent cannot delete KILL -> PASS'
 $k2 = [ordered]@{ k_killed = @{ Status = 'OK'; Detail = 'allow:' }; k_delete = @{ Status = 'DENIED'; Detail = 'winerror=5' } }; Assert ((Get-S56KillVerdict $k2).Verdict -ceq 'FAIL') 'kill verdict: allowed while killed -> FAIL'
