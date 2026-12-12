@@ -167,6 +167,51 @@ MutX 'MultipleInstancesPolicy StopExisting' ($g -replace 'IgnoreNew', 'StopExist
 MutX 'two MultipleInstancesPolicy elements' ($g -replace '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>', '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>')
 MutX 'ExecutionTimeLimit absent (default PT72H is not PT0S, so it stays required)' ($g -replace '<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', '')
 MutX 'LogonType absent' ($g -replace '<LogonType>S4U</LogonType>', '')
+# 2026-12-12: the registered task exactly as Task Scheduler stored it (logs\s56-batch-rollback-20261212-081142.transcript.log; SIDs replaced). It omits
+# RunLevel, Enabled, AllowHardTerminate, StartWhenAvailable, AllowStartOnDemand and Hidden; UserId is the SID; Principal/Settings/Triggers/IdleSettings are added or normalised.
+$real = @'
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <SecurityDescriptor>D:P(A;;FA;;;__HS__)(A;;FA;;;BA)(A;;FA;;;SY)</SecurityDescriptor>
+    <Description>ULTRON broker (S5.6 batch-logon proof; on demand only; src\ultron\broker_service.py)</Description>
+    <URI>\ULTRON\Broker</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>__BR__</UserId>
+      <LogonType>Password</LogonType>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+  </Settings>
+  <Triggers />
+  <Actions Context="Author">
+    <Exec>
+      <Command>D:\ULTRON\runtime\python-broker\python.exe</Command>
+      <Arguments>-I -c "import sys;sys.path.insert(0,r'D:\ULTRON\src');from ultron import broker_service as s;sys.exit(s.main([]))"</Arguments>
+      <WorkingDirectory>D:\ULTRON\runtime\python-broker</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+'@
+$real = $real.Replace('__BR__', $SBr).Replace('__HS__', $hs)
+$realSd = "O:BAD:(A;;FA;;;$hs)(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;$SBr)"
+Assert ((Test-BrokerTaskXml $real $SBr $acct 'Password').Ok) 'real Task Scheduler read-back XML (Password logon) passes Test-BrokerTaskXml'
+Assert (-not (Test-BrokerTaskXml $real $SBr $acct 'S4U').Ok) 'real read-back XML does not pass when S4U is expected'
+Assert ((Test-BrokerTaskSddl $realSd $hs $SBr).Ok -and (Test-KillTaskOwner $realSd $hs).Ok) 'real read-back SD (broker FR ACE, owner Administrators) passes the SD and owner checks'
+Assert ((Get-TaskDefVerdict @{ Error = ''; Xml = $real; Sd = $realSd } $hs $SBr $acct).Verdict -ceq 'PASS') 'verify Get-TaskDefVerdict: PASS on the real read-back XML and SD'
+foreach ($mm in @(@('PT0S', 'PT72H'), @('<LogonType>Password</LogonType>', '<LogonType>InteractiveToken</LogonType>'), @('<Settings>', '<Settings><Enabled>false</Enabled>'), @('<Principal id="Author">', '<Principal id="Author"><RunLevel>HighestAvailable</RunLevel>'), @('<Triggers />', '<Triggers><LogonTrigger/></Triggers>'))) {
+    Assert (-not (Test-BrokerTaskXml $real.Replace($mm[0], $mm[1]) $SBr $acct 'Password').Ok) "real read-back XML with '$($mm[1])' is refused"
+}
 
 # --- 6. preflights, rollback decision, pid file -------------------------------------------------------------------------------------------
 $af = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = 'a'; BrokerSid = 'b'; LogonType = 'S4U'; FolderExists = $true; TaskExists = $false; StateExists = $true; BrokerPythonRunning = $false; PipeExists = $false; GitClean = $true; SidFileOk = $true }

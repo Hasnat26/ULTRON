@@ -310,3 +310,25 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Not done (decision):** the COM-property comparison was not adopted: it would replace the whole checker and its 100+ tests; the XML rule is a three-line change with the same effect. If another default-valued element is omitted, add it the same way.
 - **Tests:** test27 210 -> 221 OK / 0 FAIL; pytest 628 passed / 6 skipped. Pins: s56-batch-apply.ps1 `D5541C24...B20F71B`, s56-batch-verify.ps1 `37E3FE75...5844042D`. NOT RUN on the machine; the owner re-runs apply (a stale `\ULTRON\Broker` from 080853 exists: run `s56-batch-rollback.ps1` first, apply refuses an existing task).
 - **Undo:** `git revert` of this commit.
+
+## DL-079 (2026-12-12): S5.6 read-back checker compared against the real stored XML; no further omitted-default failure possible
+- **FACT (transcript `s56-batch-rollback-20261212-081142` read; it prints the registered task as Task Scheduler stores it).** Checker (`Test-BrokerTaskXml`, identical in apply and verify, test-enforced) vs that XML:
+
+| Checker requires | Rule | Real XML | Result |
+|---|---|---|---|
+| Triggers | absent or empty; any child = FAIL | `<Triggers />` | ok |
+| Exec | exactly 1 | 1 | ok |
+| Command | exactly 1, `D:\ULTRON\runtime\python-broker\python.exe` | same | ok |
+| Arguments | exactly 1, `-I -c "<production bootstrap>"` | same | ok |
+| WorkingDirectory | exactly 1, `D:\ULTRON\runtime\python-broker` | same | ok |
+| UserId | exactly 1, broker SID or account name | broker SID | ok |
+| LogonType | exactly 1, equals the expected (Password) | `Password` | ok |
+| RunLevel | absent = LeastPrivilege (default); else exact | absent | ok |
+| ExecutionTimeLimit | exactly 1, `PT0S` (default is PT72H, so required) | `PT0S` | ok |
+| MultipleInstancesPolicy | absent = IgnoreNew (default); else exact | `IgnoreNew` | ok |
+| Enabled | absent = true (default); else exact | absent | ok |
+
+- **Not checked at all (so cannot fail the read-back):** AllowHardTerminate, StartWhenAvailable, AllowStartOnDemand, Hidden, DisallowStartIfOnBatteries, StopIfGoingOnBatteries, IdleSettings, RegistrationInfo. All six the owner listed as omitted are in this group or covered by the default rule; no checker change was needed beyond DL-077/078. ASSUMPTION: schema defaults as in DL-078 (not checked against Microsoft docs). Residual: `AllowStartOnDemand`/`Hidden` are unchecked; a changed value would show up as the verify start failing, not as a read-back failure.
+- **Tests (test-only change, scripts and pins unchanged: apply `D5541C24...B20F71B`, verify `37E3FE75...5844042D`):** test27 222 -> 231 OK / 0 FAIL: the real XML (SIDs replaced) and real SD pass `Test-BrokerTaskXml` (Password), `Test-BrokerTaskSddl`, `Test-KillTaskOwner` and verify's `Get-TaskDefVerdict`; the real XML fails with S4U expected, PT72H, InteractiveToken, explicit Enabled false, HighestAvailable, or a trigger.
+- **Open:** the real apply run. The XML read-back is now proven offline against Task Scheduler's own output; the SD already passed on the machine (DL-078). The stale `\ULTRON\Broker` was removed by rollback `20261212-081142`.
+- **Undo:** `git revert` of this commit.
