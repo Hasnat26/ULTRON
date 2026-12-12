@@ -154,6 +154,18 @@ Assert ($TA.Contains('Test-BrokerTaskSddl $sdBack $H $bSid') -and $TV.Contains('
 Assert ((Test-BrokerTaskXml ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '') $SBr $acct 'S4U').Ok) 'task XML: an absent RunLevel (Task Scheduler read-back) is accepted as LeastPrivilege'
 MutX 'two RunLevel elements' ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel>LeastPrivilege</RunLevel><RunLevel>LeastPrivilege</RunLevel>')
 MutX 'RunLevel HighestAvailable (absent-is-ok does not weaken it)' ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel>HighestAvailable</RunLevel>')
+# 2026-12-12 apply 080853: the read-back XML omits <Enabled> (schema default true); same for MultipleInstancesPolicy (default IgnoreNew)
+Assert ((Test-BrokerTaskXml ($g -replace '<Enabled>true</Enabled>', '') $SBr $acct 'S4U').Ok) 'task XML: an absent Enabled (Task Scheduler read-back) is accepted as true'
+Assert ((Test-BrokerTaskXml ($g -replace '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>', '') $SBr $acct 'S4U').Ok) 'task XML: an absent MultipleInstancesPolicy is accepted as IgnoreNew'
+Assert ((Test-BrokerTaskXml (($g -replace '<Enabled>true</Enabled>', '') -replace '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>', '' -replace '<RunLevel>LeastPrivilege</RunLevel>', '') $SBr $acct 'S4U').Ok) 'task XML: all default-valued elements absent together is accepted'
+MutX 'Enabled false (absent-is-ok does not weaken it)' ($g -replace '<Enabled>true</Enabled>', '<Enabled>false</Enabled>')
+MutX 'Enabled TRUE (exact, case-sensitive)' ($g -replace '<Enabled>true</Enabled>', '<Enabled>TRUE</Enabled>')
+MutX 'two Enabled elements' ($g -replace '<Enabled>true</Enabled>', '<Enabled>true</Enabled><Enabled>true</Enabled>')
+MutX 'Enabled empty' ($g -replace '<Enabled>true</Enabled>', '<Enabled/>')
+MutX 'MultipleInstancesPolicy StopExisting' ($g -replace 'IgnoreNew', 'StopExisting')
+MutX 'two MultipleInstancesPolicy elements' ($g -replace '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>', '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>')
+MutX 'ExecutionTimeLimit absent (default PT72H is not PT0S, so it stays required)' ($g -replace '<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', '')
+MutX 'LogonType absent' ($g -replace '<LogonType>S4U</LogonType>', '')
 
 # --- 6. preflights, rollback decision, pid file -------------------------------------------------------------------------------------------
 $af = @{ Elevated = $true; UserName = 'PC\hasna'; AgentSid = 'a'; BrokerSid = 'b'; LogonType = 'S4U'; FolderExists = $true; TaskExists = $false; StateExists = $true; BrokerPythonRunning = $false; PipeExists = $false; GitClean = $true; SidFileOk = $true }

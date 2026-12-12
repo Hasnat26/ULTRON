@@ -133,10 +133,12 @@ function Test-BrokerTaskXml([string]$Xml, [string]$Sid, [string]$Account, [strin
     $u = @(& $n 'UserId'); if ($u.Count -ne 1 -or ($u[0].InnerText -cne $Sid -and $u[0].InnerText -ine $Account)) { return @{ Ok = $false; Reason = 'UserId is not the ultron-broker account or SID' } }
     if ($LogonType -cne 'S4U' -and $LogonType -cne 'Password') { return @{ Ok = $false; Reason = 'unknown expected logon type' } }
     $l = @(& $n 'LogonType'); if ($l.Count -ne 1 -or $l[0].InnerText -cne $LogonType) { return @{ Ok = $false; Reason = "LogonType is not $LogonType" } }
+    # Task Scheduler drops elements whose value is the schema default on read-back (seen 2026-12-12: RunLevel, Enabled): absent = default, any explicit other value or a duplicate fails.
+    # ExecutionTimeLimit (default PT72H, wanted PT0S), LogonType and the Exec fields are NOT defaults here, so they stay required.
     $r = @(& $n 'RunLevel'); if ($r.Count -gt 1 -or ($r.Count -eq 1 -and $r[0].InnerText -cne 'LeastPrivilege')) { return @{ Ok = $false; Reason = 'RunLevel is not LeastPrivilege' } }
     $t = @(& $n 'ExecutionTimeLimit'); if ($t.Count -ne 1 -or $t[0].InnerText -cne 'PT0S') { return @{ Ok = $false; Reason = 'ExecutionTimeLimit is not PT0S' } }
-    $m = @(& $n 'MultipleInstancesPolicy'); if ($m.Count -ne 1 -or $m[0].InnerText -cne 'IgnoreNew') { return @{ Ok = $false; Reason = 'MultipleInstancesPolicy is not IgnoreNew' } }
-    $en = @(& $n 'Enabled'); if ($en.Count -ne 1 -or $en[0].InnerText -cne 'true') { return @{ Ok = $false; Reason = 'task is not enabled' } }
+    $m = @(& $n 'MultipleInstancesPolicy'); if ($m.Count -gt 1 -or ($m.Count -eq 1 -and $m[0].InnerText -cne 'IgnoreNew')) { return @{ Ok = $false; Reason = 'MultipleInstancesPolicy is not IgnoreNew' } }
+    $en = @(& $n 'Enabled'); if ($en.Count -gt 1 -or ($en.Count -eq 1 -and $en[0].InnerText -cne 'true')) { return @{ Ok = $false; Reason = 'task is not enabled' } }
     return @{ Ok = $true; Reason = 'exact' }
 }
 function Test-S56ApplyPreflight($F) {
