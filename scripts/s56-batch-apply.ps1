@@ -191,7 +191,7 @@ try {
     if (-not $self.Ok) { Stop-Script "built XML fails its own check: $($self.Reason)" }
     $sddl = New-KillTaskSddl $H
     Write-Host $xml
-    Write-Host "task security descriptor to set: $sddl (ultron-agent and ultron-broker get nothing)"
+    Write-Host "task security descriptor to set: $sddl (hasna, Administrators, SYSTEM only; after registration Task Scheduler itself adds a read ACE for the task principal ultron-broker, accepted DL-080; ultron-agent gets nothing)"
     foreach ($f in @("$Repo\src\ultron\broker_service.py", "$Repo\scripts\s56-batch-apply.ps1", "$Repo\scripts\s56-batch-verify.ps1", "$Repo\scripts\s56-batch-rollback.ps1")) { Write-Host ("SHA-256 {0}  {1}" -f (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash, $f.Substring($Repo.Length + 1)) }
     Write-Host 'Effects: ONE scheduled task \ULTRON\Broker (not started). Task Scheduler may grant ultron-broker the batch-logon right on registration (UNVERIFIED); rollback does not revoke it.'
     if ((Read-Host "Type YES (capitals) to register \ULTRON\Broker as ultron-broker with logon type $LogonType (it will NOT be run)") -cne 'YES') { Stop-Script 'not confirmed; nothing created' }

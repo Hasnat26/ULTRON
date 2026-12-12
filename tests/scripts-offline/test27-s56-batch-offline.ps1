@@ -72,6 +72,9 @@ Assert ($TR.Contains('S56 ROLLBACK RESULT:') -and $TR -match 'batch' -and $TR -m
 Assert ($TR -notmatch "ULTRON['\\]*\s*-Confirm.*-TaskPath '\\\\'" -and $TR.Contains("-TaskPath '\ULTRON\'") -and $TR.Contains("-TaskName 'Broker'")) 'rollback names exactly \ULTRON\Broker (never the folder, never KillSwitch)'
 Assert ($TR -notmatch 'KillSwitch') 'rollback never mentions KillSwitch'
 
+# DL-087 item 4: the apply text must not claim the broker "gets nothing" (Task Scheduler adds a read ACE for the task principal after registration, DL-080)
+Assert ($TA -notmatch 'get nothing' -and $TA -match 'read ACE' -and $TA -match 'ultron-broker') 'apply: the SD text does not say ultron-agent/ultron-broker "get nothing"; it names the read ACE Task Scheduler adds for ultron-broker (DL-080)'
+
 # --- 2. copies identical to the originals ------------------------------------------------------------------------------------------------
 $KP = Get-Parsed "$Repo\scripts\kill.ps1"; $K = Get-Parsed "$Repo\scripts\stage4-kill-task.ps1"; $IV = Get-Parsed "$Repo\scripts\s5-ipc-verify.ps1"; $OKP = Get-Parsed "$Repo\scripts\s5-ipc-owner-kill.ps1"
 function Same($P, $Src, [string]$n) { return ($P.Fn.ContainsKey($n) -and $Src.Fn.ContainsKey($n) -and [string]::Equals($P.Fn[$n], $Src.Fn[$n], [StringComparison]::Ordinal)) }
