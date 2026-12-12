@@ -150,6 +150,7 @@ BSd 'not an sddl' $false 'garbage is refused'
 Assert (-not (Test-BrokerTaskSddl ($sd + "(A;;FR;;;$SBr)") $hs '').Ok) 'broker task SD: an empty broker SID is refused'
 Assert (-not (Test-BrokerTaskSddl ($sd + "(A;;FR;;;$SBr)") $hs $SAg).Ok) 'broker task SD: a broker ACE is refused when another SID is passed as the broker'
 Assert (Same $PA $PV 'Test-BrokerTaskSddl') 'Test-BrokerTaskSddl in apply identical to verify'
+Assert (Same $PA $PV 'Test-BrokerTaskXml') 'Test-BrokerTaskXml in apply identical to verify'
 Assert ($TA.Contains('Test-BrokerTaskSddl $sdBack $H $bSid') -and $TV.Contains('Test-BrokerTaskSddl $F.Sd $H $BSid') -and $TA -notmatch 'Test-KillTaskSddl \$sdBack' -and $TV -notmatch 'Test-KillTaskSddl \$F\.Sd') 'apply and verify call the broker SD checker, not the KillSwitch one, on the read-back SD'
 Assert ((Test-BrokerTaskXml ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '') $SBr $acct 'S4U').Ok) 'task XML: an absent RunLevel (Task Scheduler read-back) is accepted as LeastPrivilege'
 MutX 'two RunLevel elements' ($g -replace '<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel>LeastPrivilege</RunLevel><RunLevel>LeastPrivilege</RunLevel>')
