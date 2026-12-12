@@ -23,7 +23,7 @@ Needs: elevated, git clean, task present and Ready (s56-batch-apply.ps1), runtim
 How to run (owner only), from an unelevated prompt:
   Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','D:\ULTRON\scripts\s56-batch-verify.ps1'
 #>
-param([ValidateRange(5, 120)][int]$ReadyTimeout = 30, [ValidateRange(10, 300)][int]$KillWaitSec = 90)
+param([ValidateRange(5, 120)][int]$ReadyTimeout = 30, [ValidateRange(10, 1800)][int]$KillWaitSec = 600)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -811,7 +811,27 @@ def a_token_groups():
         _p.CloseHandle(hp)
 res('a_pid', a_pid)
 res('a_token_user', a_token_user)
+def a_token_authid():
+    hp = _p.OpenProcess(0x1000, False, S['pid'])
+    if not hp:
+        _fail('OpenProcess query')
+    try:
+        tok = HANDLE()
+        if not _v.OpenProcessToken(hp, 0x0008, ctypes.byref(tok)):
+            _fail('OpenProcessToken')
+        try:
+            buf = ctypes.create_string_buffer(256)
+            n = ctypes.c_uint32(0)
+            if not _v.GetTokenInformation(tok, 10, buf, 256, ctypes.byref(n)):   # TokenStatistics
+                _fail('GetTokenInformation TokenStatistics')
+            lo, hi = struct.unpack_from('<II', buf.raw, 8)   # AuthenticationId (LUID) at offset 8
+            return str((hi << 32) | lo)
+        finally:
+            _p.CloseHandle(tok)
+    finally:
+        _p.CloseHandle(hp)
 res('a_token_groups', a_token_groups)
+res('a_token_authid', a_token_authid)
 def mk_proc(mask):
     def f():
         h = _p.OpenProcess(mask, False, S['pid'])
@@ -944,18 +964,21 @@ function Get-S56TaskResultReason([int64]$Code) {
         default { return "unknown result 0x$('{0:X}' -f $Code)" }
     }
 }
-# DL-082/083: the WMI logon-session class lists interactive sessions only, so the broker's batch session is not in it. The owner probe L (python ctypes, run as the elevated owner like H, no compiler)
-# opens the broker PID (PROCESS_QUERY_LIMITED_INFORMATION), its token (TOKEN_QUERY, V08 shows that is allowed), reads TokenStatistics.AuthenticationId (the REAL logon session LUID) and asks
-# LsaGetLogonSessionData for it. The number inside a logon SID (S-1-5-5-0-N) is NOT that LUID (verify 20261212-092625: winerror=1312), so nothing is derived from it. The owner's logon SID is read from its
-# own TokenGroups (SE_GROUP_LOGON_ID, attributes & 0xC0000000 == 0xC0000000), never built from a LUID. UNVERIFIED for the broker's session until the owner's run: a refusal comes back as ERROR winerror=N
-# and V06 stays INCONCLUSIVE with that reason.
-function New-S56LsaCode($ProcessId) {
-    if ("$ProcessId" -cnotmatch '^[0-9]{1,10}\z' -or [uint64]"$ProcessId" -gt 4294967295) { throw "not a pid: '$ProcessId'" }
-    $pidText = ([uint64]"$ProcessId").ToString()
+# DL-082/083/084: the WMI logon-session class lists interactive sessions only, so the broker's batch session is not in it. The broker's token object is readable only by the broker, SYSTEM and ultron-agent (TOKEN_QUERY,
+# broker_harden.py), so the elevated owner gets OpenProcessToken winerror=5 by design (verify 20261212-094656) and NO DACL IS WIDENED. The agent client A reads TokenStatistics.AuthenticationId (a_token_authid) and probe L, run
+# as the elevated owner like H, only asks LsaGetLogonSessionData for that LUID: type and session user SID. Because the LUID comes from the agent side, V06 also requires that the session user SID is ultron-broker and that the LUID
+# is not the owner's own. The number inside a logon SID is NOT the LUID (verify 092625: 1312). The owner's logon SID is read from its own TokenGroups (SE_GROUP_LOGON_ID), never built from a LUID.
+# UNVERIFIED until the owner's run: that the elevated owner may call LsaGetLogonSessionData on the broker's batch session. $Luid = $null: the probe reports the missing LUID as ERROR (V06 INCONCLUSIVE).
+function New-S56LsaCode($Luid) {
+    $luidText = 'None'
+    if ($null -ne $Luid) {
+        if ("$Luid" -cnotmatch '^[0-9]{1,20}\z' -or [decimal]"$Luid" -gt 18446744073709551615) { throw "not a LUID: '$Luid'" }
+        $luidText = ([uint64]"$Luid").ToString()
+    }
     $code = @'
 # ---- run parameters (owner LSA probe L)
 import ctypes, struct, sys
-BROKER_PID = @@PID@@
+BROKER_LUID = @@LUID@@   # AuthenticationId reported by the agent client (a_token_authid); None = missing
 class LUID(ctypes.Structure):
     _fields_ = [('Low', ctypes.c_uint32), ('High', ctypes.c_int32)]
 class USTR(ctypes.Structure):
@@ -972,8 +995,6 @@ adv.LsaNtStatusToWinError.restype = ctypes.c_ulong
 adv.LsaNtStatusToWinError.argtypes = [ctypes.c_uint32]
 adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
 k32.GetCurrentProcess.restype = ctypes.c_void_p
-k32.OpenProcess.restype = ctypes.c_void_p
-k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
 k32.CloseHandle.argtypes = [ctypes.c_void_p]
 k32.LocalFree.argtypes = [ctypes.c_void_p]
 adv.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
@@ -1015,13 +1036,9 @@ def own():
 def own_sids():
     return with_token(k32.GetCurrentProcess(), logon_sids)
 def bro():
-    h = k32.OpenProcess(0x1000, 0, BROKER_PID)   # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        raise OSError('OpenProcess winerror=%d' % ctypes.GetLastError())
-    try:
-        return with_token(h, auth_id)
-    finally:
-        k32.CloseHandle(h)
+    if BROKER_LUID is None:
+        raise OSError('no broker AuthenticationId (a_token_authid missing from the agent client result)')
+    return BROKER_LUID
 def lsa(luid):
     l = LUID(luid & 0xFFFFFFFF, ctypes.c_int32((luid >> 32) & 0xFFFFFFFF).value)
     p = ctypes.c_void_p()
@@ -1029,7 +1046,14 @@ def lsa(luid):
     if st != 0:
         raise OSError('LsaGetLogonSessionData winerror=%d' % adv.LsaNtStatusToWinError(st))
     try:
-        return ctypes.cast(p, ctypes.POINTER(SD)).contents.LogonType
+        d = ctypes.cast(p, ctypes.POINTER(SD)).contents
+        sid = ctypes.c_wchar_p()
+        if not d.Sid or not adv.ConvertSidToStringSidW(d.Sid, ctypes.byref(sid)):
+            return (d.LogonType, '')
+        try:
+            return (d.LogonType, sid.value)
+        finally:
+            k32.LocalFree(sid)
     finally:
         secur.LsaFreeReturnBuffer(p)
 def res(i, f):
@@ -1043,19 +1067,22 @@ res('l_own', own)
 res('l_own_sids', own_sids)
 res('l_bro', bro)
 try:
-    _b = bro()
-    res('l_type', lambda: lsa(_b))
+    _t, _sid = lsa(bro())
+    print('RESULT l_type OK:%d' % _t)
+    print('RESULT l_bro_sid OK:%s' % _sid)
 except Exception as e:
     print('RESULT l_type ERROR:l_bro failed: %s' % e)
-res('l_own_type', lambda: lsa(own()))
+    print('RESULT l_bro_sid ERROR:l_bro failed: %s' % e)
+res('l_own_type', lambda: lsa(own())[0])
+res('l_own_sid', lambda: lsa(own())[1])
 sys.stdout.flush()
 '@
-    return $code.Replace('@@PID@@', $pidText)
+    return $code.Replace('@@LUID@@', $luidText)
 }
-# Pure: the L run's result map -> @{ Type (int or $null); OwnLuid (uint64 or $null); OwnLogonSids (string[], from the owner's TokenGroups); BrokerLuid }; $Info['Error'] says why a Type is missing.
+# Pure: the L run's result map -> @{ Type (int or $null); OwnLuid; OwnLogonSids (string[], from the owner's TokenGroups); BrokerLuid (from the agent client); LsaSid (session user SID from LSA) }; $Info['Error'] says why a Type is missing.
 function Get-S56LsaFromMap($Map, $Info = @{}) {
-    $t = $null; $o = $null; $b = $null; $sids = @()
-    if ($null -eq $Map -or $Map.Count -eq 0) { $Info['Error'] = 'no result lines from the LSA probe'; return @{ Type = $null; OwnLuid = $null; OwnLogonSids = @(); BrokerLuid = $null } }
+    $t = $null; $o = $null; $b = $null; $sids = @(); $ls = ''
+    if ($null -eq $Map -or $Map.Count -eq 0) { $Info['Error'] = 'no result lines from the LSA probe'; return @{ Type = $null; OwnLuid = $null; OwnLogonSids = @(); BrokerLuid = $null; LsaSid = '' } }
     if ($Map.Contains('l_type')) {
         if ($Map['l_type'].Status -ceq 'OK' -and $Map['l_type'].Detail -cmatch '^[0-9]{1,3}\z') { $t = [int]$Map['l_type'].Detail }
         else { $Info['Error'] = "LsaGetLogonSessionData: $($Map['l_type'].Status) $($Map['l_type'].Detail)" }
@@ -1063,7 +1090,17 @@ function Get-S56LsaFromMap($Map, $Info = @{}) {
     if ($Map.Contains('l_own') -and $Map['l_own'].Status -ceq 'OK' -and $Map['l_own'].Detail -cmatch '^[0-9]{1,20}\z') { $o = [uint64]$Map['l_own'].Detail }
     if ($Map.Contains('l_bro') -and $Map['l_bro'].Status -ceq 'OK' -and $Map['l_bro'].Detail -cmatch '^[0-9]{1,20}\z') { $b = [uint64]$Map['l_bro'].Detail }
     if ($Map.Contains('l_own_sids') -and $Map['l_own_sids'].Status -ceq 'OK') { $sids = @($Map['l_own_sids'].Detail -split ' ' | Where-Object { $_ -cmatch '^S-1-5-5-[0-9]+-[0-9]+\z' }) }
-    return @{ Type = $t; OwnLuid = $o; OwnLogonSids = $sids; BrokerLuid = $b }
+    if ($Map.Contains('l_bro_sid') -and $Map['l_bro_sid'].Status -ceq 'OK') { $ls = "$($Map['l_bro_sid'].Detail)" }
+    return @{ Type = $t; OwnLuid = $o; OwnLogonSids = $sids; BrokerLuid = $b; LsaSid = $ls }
+}
+# Pure (DL-084): V15 waits for the companion's result, not for a clock. The result must start a line; Enter ends the wait; $Expired is only the safety ceiling (-KillWaitSec);
+# a pid that is gone without a companion result after 15 s (the owner killed it another way) ends the wait as 'gone-no-result'.
+function Get-S56KillWaitState([bool]$Alive, [string]$ResultText, [bool]$KeyPressed, [bool]$Expired, [int]$GoneForSec) {
+    if ($ResultText -cmatch '(?m)^S5 KILL RESULT: (PASS|FAIL)') { return @{ State = 'result' } }
+    if ($KeyPressed) { return @{ State = 'enter' } }
+    if ($Expired) { return @{ State = 'timeout' } }
+    if (-not $Alive -and $GoneForSec -ge 15) { return @{ State = 'gone-no-result' } }
+    return @{ State = 'wait' }
 }
 # Pure: the logon-type proof. $F: Readable, Groups (SID strings), OwnerLogonSids (logon SIDs of the owner's token), LogonType (LSA, 4 = batch; $null = unreadable).
 # S-1-5-3 present and S-1-5-4 absent are required; the LSA logon type must be 4; S-1-2-1 (CONSOLE LOGON) is only INFO (real Password task token 20261212-083004 carried S-1-5-3 AND S-1-2-1).
@@ -1079,6 +1116,11 @@ function Get-S56BatchVerdict($F) {
     $shared = @($logon | Where-Object { $own -contains $_ })
     if ($shared.Count -gt 0) { return @{ Verdict = 'FAIL'; Detail = "the broker shares the owner's logon SID $($shared -join ',') (DL-051 residual)" } }
     if ($null -eq $F.LogonType) { $why = ''; if ($F.ContainsKey('LogonTypeError') -and $F.LogonTypeError) { $why = " ($($F.LogonTypeError))" }; return @{ Verdict = 'INCONCLUSIVE'; Detail = "the LSA logon type could not be read${why}: BATCH in the groups alone is not accepted" } }
+    # DL-084: the LUID came from the agent side, so the owner-side LSA answer must also name ultron-broker as the session user and must not be the owner's own session
+    if ($null -eq $F.BrokerLuid -or $null -eq $F.OwnLuid) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'the broker or the owner logon session LUID is unknown: the sessions cannot be told apart' } }
+    if ([uint64]$F.BrokerLuid -eq [uint64]$F.OwnLuid) { return @{ Verdict = 'FAIL'; Detail = "the broker AuthenticationId $($F.BrokerLuid) is the owner's own logon session" } }
+    if (-not $F.LsaSid) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'LSA returned no session user SID: the session cannot be tied to ultron-broker' } }
+    if ("$($F.LsaSid)" -cne "$($F.ExpectedSid)") { return @{ Verdict = 'FAIL'; Detail = "the LSA session $($F.BrokerLuid) belongs to $($F.LsaSid), not to ultron-broker $($F.ExpectedSid) (forged or wrong LUID)" } }
     if ([int]$F.LogonType -ne 4) { return @{ Verdict = 'FAIL'; Detail = "the LSA logon type is $($F.LogonType), not 4 (batch)" } }
     $info = ''; if ($g -contains 'S-1-2-1') { $info = ' INFO: CONSOLE LOGON S-1-2-1 is also in the token (not decisive; the LSA logon type is).' }
     return @{ Verdict = 'PASS'; Detail = "LSA logon type 4 (batch), BATCH present, INTERACTIVE absent, own logon SID $($logon -join ',') differs from the owner's.$info" }
@@ -1335,10 +1377,11 @@ function Invoke-S56Verify($Ctx) {
     $groups = @(); $readable = $false
     if ($null -ne $ma -and $ma.Contains('a_token_groups') -and $ma['a_token_groups'].Status -ceq 'OK') { $groups = @($ma['a_token_groups'].Detail -split ' ' | Where-Object { $_ }); $readable = ($groups.Count -gt 0) }
     $ltInfo = @{}
-    $rl = Invoke-S56Run $Ctx 'owner' 'L' (New-S56LsaCode $bpid)   # read now, while the broker is alive and before any call that could end it
+    $authId = $null; if ($null -ne $ma -and $ma.Contains('a_token_authid') -and $ma['a_token_authid'].Status -ceq 'OK' -and $ma['a_token_authid'].Detail -cmatch '^[0-9]{1,20}\z') { $authId = $ma['a_token_authid'].Detail }
+    $rl = Invoke-S56Run $Ctx 'owner' 'L' (New-S56LsaCode $authId)   # read now, while the broker is alive and before any call that could end it
     $lsaR = Get-S56LsaFromMap $rl.Map $ltInfo; $lt = $lsaR.Type
     $own = @($lsaR.OwnLogonSids)
-    $bv = Get-S56BatchVerdict @{ Readable = $readable; Groups = $groups; OwnerLogonSids = $own; LogonType = $lt; LogonTypeError = "$($ltInfo['Error'])" }
+    $bv = Get-S56BatchVerdict @{ Readable = $readable; Groups = $groups; OwnerLogonSids = $own; LogonType = $lt; LsaSid = $lsaR.LsaSid; ExpectedSid = $Ctx.BrokerSid; BrokerLuid = $lsaR.BrokerLuid; OwnLuid = $lsaR.OwnLuid; LogonTypeError = "$($ltInfo['Error'])" }
     Add-V 'S56-V06-batch-logon' $bv.Verdict "$($bv.Detail); token groups: $($groups -join ' ')"
     Add-V 'S56-V07-logon-session' 'INFO' "LsaGetLogonSessionData of the broker token AuthenticationId $($lsaR.BrokerLuid) (own $($lsaR.OwnLuid)) LogonType $lt $($ltInfo['Error']) (4 = batch, 2 = interactive, 5 = service); owner logon SID(s) $($own -join ',')"
     $hv = Get-S56HardenVerdict $ma
@@ -1389,15 +1432,27 @@ function Invoke-S56Verify($Ctx) {
     $pf = Join-Path $Ctx.LogDir "s56-batch-$($Ctx.Stamp).pid"
     Write-Host ''
     Write-Host "NOW: from a normal (unelevated) PowerShell run:  powershell -NoProfile -ExecutionPolicy Bypass -File $Repo\scripts\s5-ipc-owner-kill.ps1 -PidFile $pf" -ForegroundColor Yellow
-    $end = (Get-Date).AddSeconds($Ctx.KillWaitSec)
-    while ((Test-IpcProcAlive $bpid) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
+    Write-Host "WAITING: until the companion prints its S5 KILL RESULT line (or press Enter here to stop waiting; safety ceiling $($Ctx.KillWaitSec) s)." -ForegroundColor Yellow
+    $t0 = Get-Date; $goneAt = $null; $lastBeat = $t0; $kl = @(); $ktext = ''; $state = 'wait'
+    while ($true) {
+        $alive = Test-IpcProcAlive $bpid
+        if (-not $alive -and $null -eq $goneAt) { $goneAt = Get-Date }
+        $kl = @(Get-ChildItem -LiteralPath $Ctx.LogDir -Filter 's5-ipc-owner-kill-*.transcript.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $startUtc } | Sort-Object LastWriteTime)
+        $ktext = ''; if ($kl.Count -gt 0) { $ktext = (Read-IpcFile $kl[$kl.Count - 1].FullName) }
+        $key = $false; try { while ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Enter') { $key = $true } } } catch { }   # stdin redirected: no key
+        $goneFor = 0; if ($null -ne $goneAt) { $goneFor = [int]((Get-Date) - $goneAt).TotalSeconds }
+        $state = (Get-S56KillWaitState $alive $ktext $key (((Get-Date) - $t0).TotalSeconds -ge $Ctx.KillWaitSec) $goneFor).State
+        if ($state -cne 'wait') { break }
+        if (((Get-Date) - $lastBeat).TotalSeconds -ge 15) { $lastBeat = Get-Date; Write-Host "WAITING: $([int]((Get-Date) - $t0).TotalSeconds) s, broker pid $bpid alive: $alive; run the NOW command above from an UNELEVATED prompt, or press Enter here to stop waiting." -ForegroundColor Yellow }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host "wait ended: $state"
     $gone = (-not (Test-IpcProcAlive $bpid))
-    $kl = @(Get-ChildItem -LiteralPath $Ctx.LogDir -Filter 's5-ipc-owner-kill-*.transcript.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $startUtc } | Sort-Object LastWriteTime)
-    $kres = $false; if ($kl.Count -gt 0) { $kres = ((Read-IpcFile $kl[$kl.Count - 1].FullName) -cmatch '(?m)^S5 KILL RESULT: PASS') }
+    $kres = ($ktext -cmatch '(?m)^S5 KILL RESULT: PASS')
     Start-Sleep -Milliseconds 1500
     $tf4 = Get-TaskFacts
     if ($gone -and $kres -and -not (Test-PipePresent 'ultron-broker') -and $tf4.Error -eq '' -and $tf4.State -cne 'Running') { Add-V 'S56-V15-owner-kill' 'PASS' "the unelevated owner kill printed S5 KILL RESULT: PASS, the process is gone, the pipe is gone, task state $($tf4.State) (LastTaskResult $($tf4.LastResult))" }
-    elseif (-not $gone) { Add-V 'S56-V15-owner-kill' 'INCONCLUSIVE' "pid $bpid is still alive after $($Ctx.KillWaitSec) s: run the kill command above, then s56-batch-rollback.ps1 or re-run" }
+    elseif (-not $gone) { Add-V 'S56-V15-owner-kill' 'INCONCLUSIVE' "pid $bpid is still alive (wait ended: $state): run the kill command above, then s56-batch-rollback.ps1 or re-run" }
     else { Add-V 'S56-V15-owner-kill' 'FAIL' "process gone: $gone; companion PASS line found: $kres; pipe gone: $(-not (Test-PipePresent 'ultron-broker')); task state $($tf4.State)" }
     # V15b: after the owner kill the broker must NOT be able to start its task again and no ultron-broker-owned process may remain (kill bypass); then the broker's own /end LAST
     $script:errors = @()
