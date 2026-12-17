@@ -77,6 +77,11 @@ if ($spid -gt 0) {
         } finally { [void][UltronStop]::CloseHandle($h) }
     }
 }
+# M4: close the Explorer windows folder.open opened (windows only, no process is ended); a failure here never blocks the stop
+try {
+    $roots = @((Get-Content -LiteralPath "$Repo\policy\computer.json" -Raw | ConvertFrom-Json).folders)
+    if ($roots.Count) { & "$Repo\scripts\close-folder-windows.ps1" -Roots $roots }
+} catch { Write-Host "Explorer: not closed ($($_.Exception.Message))" }
 # the bootstrap files (they hold the token) can only be deleted once the processes have ended
 for ($i = 0; $i -lt 20; $i++) {
     $left = @(Get-ChildItem -LiteralPath "$Repo\logs" -Filter "ultron-run-$($run.stamp).*.in" -ErrorAction SilentlyContinue)

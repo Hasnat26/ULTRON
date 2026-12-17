@@ -13,6 +13,7 @@ The Broker is the only path from model output to files, network or tools. Tests 
 
 ## Reason codes
 E_UNREGISTERED_TOOL, E_SCHEMA_INVALID, E_ARGS_OVERSIZE, E_PATH_OUTSIDE_WORKSPACE, E_PATH_VARIANT_BLOCKED, E_LEVEL_REQUIRES_APPROVAL, E_AUDIT_UNAVAILABLE (fail closed), E_KILLED, E_SECRET_PATH, E_INTERNAL_ERROR (fail closed; contract detail 8), E_CALLER_UNKNOWN (IPC caller is not ultron-agent; contract detail 10; no response is sent).
+M4/S1 additions (DL-091/092): **E_APP_NOT_ALLOWED** (decision `deny`: `app.open` name is not in policy\computer.json `apps`, or not a valid name); **E_LLM_TIMEOUT** and **E_LLM_BUSY** (decision `allow`, `result` = `{"ok": false, "error": <code>}`: the `llm.ask` call was admitted but did not answer within `Broker.llm_timeout` (40 s) and was abandoned, or a previous abandoned call still runs; the provider's own total time limit comes back as `error: "E_TIMEOUT"`, and an internal failure such as a failed audit write as `E_LLM_UNAVAILABLE`). Also in use, not new: `E_LEVEL_REQUIRES_APPROVAL` for `app.open`/`folder.open` with origin other than `user`.
 
 ## G0 tool registry (read/create in workspace only)
 | Tool | Level | Args |

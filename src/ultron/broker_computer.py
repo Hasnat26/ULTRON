@@ -30,7 +30,7 @@ def _abs_drive(p) -> bool:
 def load(path) -> Computer | None:
     """policy/computer.json {"apps": {name: absolute .exe}, "folders": [absolute roots]}. Anything wrong = None (every M4 tool that needs it denies)."""
     try:
-        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        d = json.loads(Path(path).read_text(encoding="utf-8-sig"))   # utf-8-sig: Windows PowerShell 5.1 and Notepad add a BOM
         if not isinstance(d, dict) or set(d) != {"apps", "folders"} or not isinstance(d["apps"], dict) or not isinstance(d["folders"], list):
             return None
         if not all(APP_NAME.match(k) and _abs_drive(v) and v.lower().endswith(".exe") for k, v in d["apps"].items()):

@@ -43,6 +43,8 @@ Security work follows docs/security/phase-1-security-acceptance-v1.md and docs/s
 - Log hours spent per session in docs/hours-log.md.
 - Security evidence (icacls, transcripts, test output, hashes) must never be reported from Bash output that RTK may condense; read it with Read or the PowerShell tool, or run `rtk bypass <cmd>`.
 - Before /clear or when context is large, run /handoff; at session start read docs\STATUS.md first.
+- After any verifier FAIL, a second verifier pass on the fixes is mandatory before commit (give it the fix diff and fresh test output).
+- In auto mode the RTK hook rewrites Bash `ls`/`cat` and the classifier then refuses the call: use `rtk bypass ls` / `rtk bypass cat`, or the Read/Glob/Grep tools.
 
 ## Model routing (owner decision 2026-12-09; same policy as the user-level CLAUDE.md, this section wins on any difference)
 - The main session is the EXECUTOR (Sonnet). Design and architecture reasoning (ACLs, broker, IPC, policy, threat model) is never done inline.
