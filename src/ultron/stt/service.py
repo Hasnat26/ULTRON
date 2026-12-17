@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import socketserver
 import sys
 import threading
@@ -42,6 +43,7 @@ class SttService:
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
+            timeout = 30
             server_version = "ultron-stt"
             sys_version = ""
 
@@ -70,10 +72,11 @@ class SttService:
                     n = int(self.headers.get("Content-Length", ""))
                 except ValueError:
                     return self._reply(411)
-                pcm = self.rfile.read(n) if 0 <= n <= MAX_BYTES else None   # read first: a refusal then arrives as a status, not a reset
-                if pcm is None:
+                host_ok = self.headers.get("Host") == f"127.0.0.1:{srv.port}"
+                pcm = self.rfile.read(n) if 0 <= n <= (MAX_BYTES if host_ok else 4096) else None   # read first: a refusal then arrives as a status
+                if pcm is None and host_ok:
                     self._drain(n)
-                if self.headers.get("Host") != f"127.0.0.1:{srv.port}":
+                if not host_ok:
                     return self._reply(421)
                 sent = self.headers.get("X-Ultron-Token", "")
                 if not sent or not hmac.compare_digest(sent.encode("utf-8", "replace"), srv.token.encode("utf-8")):
@@ -129,22 +132,27 @@ def find_model_dir(root: str, size: str = "small") -> str:
     return str(snaps[-1])
 
 
-def main(root: str = r"D:\ULTRON\runtime\stt-models") -> int:
+def main(root: str = r"D:\ULTRON\runtime\stt-models", fake: bool = False) -> int:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HOME"] = root
-    token = sys.stdin.readline().strip()
+    m = re.search(r"[A-Za-z0-9_-]{32,}", sys.stdin.readline())   # tolerant of a BOM or CRLF from the launcher's pipe
+    token = m.group(0) if m else ""
     if len(token) < 32:
         sys.stderr.write("ULTRON-STT STARTUP FAIL token: missing or too short\n")
         return 2
     try:
-        import numpy as np
-        from .faster_whisper_engine import make_engine
-        eng = make_engine(find_model_dir(root))
+        if fake:   # launcher test mode only: no model, fixed text
+            def transcribe(pcm: bytes):
+                return {"text": "fake transcript", "language": "en"}
+        else:
+            import numpy as np
+            from .faster_whisper_engine import make_engine
+            eng = make_engine(find_model_dir(root))
 
-        def transcribe(pcm: bytes):
-            audio = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
-            r = eng.transcribe(audio)
-            return {"text": r.text, "language": r.info.language}
+            def transcribe(pcm: bytes):
+                audio = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
+                r = eng.transcribe(audio)
+                return {"text": r.text, "language": r.info.language}
         svc = SttService(transcribe, token)
         port = svc.start()
     except Exception as exc:   # noqa: BLE001

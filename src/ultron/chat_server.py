@@ -88,6 +88,7 @@ class ChatServer:
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
+            timeout = 30   # a client that stalls mid-body frees its thread
             server_version = "ultron"
             sys_version = ""
 
@@ -129,13 +130,16 @@ class ChatServer:
                 return bool(sent) and hmac.compare_digest(sent.encode("utf-8", "replace"), srv.token.encode("utf-8"))
 
             def _handle(self) -> None:
-                self._body = None   # a small body is always read first, so every refusal is seen as a status, not a reset
+                self._body = None
+                bad = self._guard()   # header checks only (Host, Origin, Sec-Fetch-Site): no body is read for a request that fails them, except a small one
+                path = self.path.split("?", 1)[0]
+                cap = STT_MAX_BYTES if (path == "/stt" and not bad) else MAX_BODY
                 try:
                     n = int(self.headers.get("Content-Length", "0"))
-                    if 0 < n <= STT_MAX_BYTES:
-                        self._body = self.rfile.read(n)
-                    elif n > STT_MAX_BYTES:   # drop the excess so the refusal below arrives as a status, not a reset
-                        left = min(n, 2 * STT_MAX_BYTES)
+                    if 0 < n <= cap:
+                        self._body = self.rfile.read(n)   # read first, so every refusal is seen as a status, not a reset
+                    elif n > cap and not bad:
+                        left = min(n, 2 * cap)
                         while left > 0:
                             chunk = self.rfile.read(min(65536, left))
                             if not chunk:
@@ -143,10 +147,8 @@ class ChatServer:
                             left -= len(chunk)
                 except ValueError:
                     pass
-                bad = self._guard()
                 if bad:
                     return self._send(bad)
-                path = self.path.split("?", 1)[0]
                 if self.command not in ("GET", "HEAD", "POST"):
                     return self._send(405, allow="GET, HEAD, POST")
                 if self.command == "POST":
