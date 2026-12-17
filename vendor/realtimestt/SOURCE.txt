@@ -1,0 +1,4 @@
+source:  https://github.com/KoljaB/RealtimeSTT
+commit:  a0ecb7ba650bef7a64cf895c36a5e5be5cda071b
+license: Apache-2.0 (LICENSE and NOTICE kept)
+fetched: 2026-12-17T17:30:37
