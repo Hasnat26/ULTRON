@@ -1,0 +1,6 @@
+{
+ "base_url": "",
+ "model": "auto",
+ "key_env": "ULTRON_LLM_KEY",
+ "limits": {}
+}

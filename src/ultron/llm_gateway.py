@@ -1,0 +1,90 @@
+"""M2 gateway: registry check -> input size -> cost guard -> audit(start, fail closed) -> provider -> guard/audit(done).
+No text of a prompt or reply is ever put in an audit record (sizes, task, the model name the router returned, status only).
+Data-class gate (PROPOSAL, not enforced): when data_class is given and no confirmed registry entry allows it, the audit start record
+carries gate_note='would_refuse' and the call still proceeds."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from .llm_guard import CostGuard, GuardRefused
+from .llm_provider import ProviderError, RateLimited, Reply
+from .llm_registry import Registry
+
+
+class GatewayRefused(Exception):
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code} {detail}".strip())
+        self.code = code
+
+
+class LlmGateway:
+    def __init__(self, provider, guard: CostGuard, registry: Registry, audit, clock=None) -> None:
+        self.provider, self.guard, self.registry, self.audit = provider, guard, registry, audit
+
+    def _rec(self, phase, task, **kw) -> dict:
+        return {"ts": self.guard.clock(), "kind": "llm", "phase": phase, "task": task, **kw}
+
+    def ask(self, task: str, messages: list, *, max_tokens: int | None = None, data_class: str | None = None) -> Reply:
+        L = self.guard.limits
+        if not self.registry.confirmed():
+            raise GatewayRefused("E_REGISTRY", "no provider is confirmed zero-cost in the registry")
+        chars = sum(len(str(m.get("content", ""))) for m in messages)
+        h = hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        try:
+            self.guard.check_input(chars // 4 + 1)
+            call_id = self.guard.reserve(task, h)
+        except GuardRefused as e:
+            try:
+                self.audit(self._rec("refused", task, status=e.code, in_chars=chars))
+            except Exception:   # noqa: BLE001  the call is refused anyway
+                pass
+            raise
+        out_cap = min(max_tokens or L.max_out_tokens, L.max_out_tokens)
+        note = {"gate_note": "would_refuse"} if data_class and not self.registry.allows(data_class) else {}
+        try:
+            self.audit(self._rec("start", task, status="started", in_chars=chars, data_class=data_class, call_id=call_id, **note))
+        except Exception:
+            self.guard.finish(call_id, "audit_fail")
+            raise   # fail closed: no audit record, no call
+        retries = 0
+        while True:
+            try:
+                reply = self.provider.chat(messages, max_tokens=out_cap, timeout=L.provider_timeout)
+            except RateLimited as e:
+                self.guard.cooldown(e.retry_after)
+                self.guard.finish(call_id, "429")
+                self._done(task, call_id, "429", chars, "", 0, 0)
+                raise
+            except ProviderError as e:
+                self.guard.finish(call_id, "error")
+                self._done(task, call_id, "error", chars, "", 0, 0)
+                if e.transient and retries < L.max_retries:
+                    retries += 1
+                    call_id = self.guard.reserve(task, h)   # a retry is a counted call and passes every limit again
+                    continue
+                raise
+            self.guard.finish(call_id, "ok", reply.model, reply.tokens_in, reply.tokens_out)
+            self._done(task, call_id, "ok", chars, reply.model, reply.tokens_in, reply.tokens_out)
+            return reply
+
+    def _done(self, task, call_id, status, chars, model, tin, tout) -> None:
+        self.audit(self._rec("done", task, status=status, in_chars=chars, model=model, tokens_in=tin, tokens_out=tout, call_id=call_id))
+
+
+_CAPS = {"per_day": 500, "per_task": 20, "task_seconds": 120, "max_in_tokens": 20000, "max_out_tokens": 4096, "max_retries": 2, "repeat_max": 10}
+
+
+def from_config(config_path, registry_path, db_path, audit) -> LlmGateway:
+    """policy/llm.json: {base_url, model, key_env, limits:{...}}. Limits can only be LOWERED below the blueprint caps (day 500, task 20, 120 s)."""
+    from pathlib import Path
+
+    from .llm_guard import Limits
+    from .llm_provider import OpenAICompatProvider
+    cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    lim = cfg.get("limits", {})
+    for k, v in lim.items():
+        if k not in Limits.__dataclass_fields__ or not isinstance(v, int) or v < 0 or (k in _CAPS and v > _CAPS[k]):
+            raise ValueError(f"limit {k}={v!r} is unknown or above the cap")
+    provider = OpenAICompatProvider(cfg.get("base_url", ""), cfg.get("model", "auto"), cfg.get("key_env", "ULTRON_LLM_KEY"))
+    return LlmGateway(provider, CostGuard(db_path, Limits(**lim)), Registry.load(registry_path), audit)

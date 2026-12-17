@@ -1,0 +1,13 @@
+[
+ {
+  "provider": "NVIDIA (via FreeLLMAPI) - PLACEHOLDER, owner/CLI must verify and fill",
+  "free_endpoint": "UNVERIFIED",
+  "billing": "UNVERIFIED (card or billing enabled?)",
+  "free_quota": "UNVERIFIED",
+  "paid_fallback": "off",
+  "data_retention": "UNVERIFIED",
+  "last_verified": "never",
+  "zero_cost_confirmed": false,
+  "data_classes_allowed": ["public", "synthetic"]
+ }
+]
