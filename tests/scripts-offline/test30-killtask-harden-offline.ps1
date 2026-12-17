@@ -41,7 +41,8 @@ Assert ($TH.IndexOf('Get-KillHardenDecision') -lt $TH.IndexOf("'/create'") -and 
 Assert ($TH.Contains('S4 KILLTASK HARDEN RESULT:')) 'harden: prints a result line'
 $mainP = $TPR.Substring($TPR.LastIndexOf('# ---- main'))
 Assert ($mainP.IndexOf('IsInRole') -ge 0 -and $TPR.Contains('\hasna$') -and $TPR -match 'elevated') 'probe main: refuses to run ELEVATED and checks hasna'
-Assert ($TPR -match "'/change'" -and $TPR -match "'/enable'" -and $TPR -match "'/query'" -and $TPR -notmatch "'/(tr|delete|run|end|disable|create)'" -and $TPR -notmatch '(?i)Register-|/tr\b') 'probe: schtasks verbs are only /query and the no-op /change /enable (never /tr, /delete, /run, /end, /disable, /create)'
+Assert ($TPR -match "'/change'" -and $TPR -match "'/disable'" -and $TPR -match "'/enable'" -and $TPR -match "'/query'" -and $TPR -notmatch "'/(tr|delete|run|end|create)'" -and $TPR -notmatch '(?i)Register-|/tr\b') 'probe: schtasks verbs are only /query and /change /disable (+ /enable to restore) (never /tr, /delete, /run, /end, /create)'
+Assert ($TPR.IndexOf('$disableRan') -ge 0 -and $TPR.LastIndexOf("'/enable'") -gt $TPR.LastIndexOf('finally')) 'probe: /enable restore sits in the finally block'
 Assert ($TPR.Contains('S4 KILLTASK PROBE RESULT:')) 'probe: prints a result line'
 
 # --- 2. copies identical to the originals ----------------------------------------------------------------------------------------------
@@ -122,10 +123,10 @@ Assert ((Dc @{ TaskExists = $false }).Action -ceq 'stop' -and (Dc @{ CopyOk = $f
 Assert ((Dc @{ CopyOk = $false; CopyReason = 'hash differs' }).Reason -match 'hash differs' -and (Dc @{ TaskExists = $false }).Reason -match 'stage4-kill-task') 'decision: the stop reason says why and what to run first'
 
 # --- 6. the unelevated probe verdict ----------------------------------------------------------------------------------------------------
-function Pv([hashtable]$m) { $f = @{ Exit = 1; Output = 'ERROR: Access is denied.'; XmlSame = $true; SdSame = $true; StateSame = $true }; foreach ($k in $m.Keys) { $f[$k] = $m[$k] }; return (Get-KillTaskProbeVerdict $f) }
-Assert ((Pv @{}).Verdict -ceq 'PASS') 'probe verdict: /change refused with access denied and nothing changed -> PASS'
-Assert ((Pv @{ Exit = 0; Output = 'SUCCESS: The parameters of scheduled task "ULTRON\KillSwitch" have been changed.' }).Verdict -ceq 'FAIL' -and (Pv @{ Exit = 0; Output = 'x' }).Detail -match 'CRITICAL') 'probe verdict: /change SUCCEEDED -> critical FAIL (unelevated hasna can still modify the task)'
-Assert ((Pv @{ XmlSame = $false }).Verdict -ceq 'FAIL' -and (Pv @{ SdSame = $false }).Verdict -ceq 'FAIL' -and (Pv @{ StateSame = $false }).Verdict -ceq 'FAIL') 'probe verdict: the XML, SD or state changed -> FAIL'
-Assert ((Pv @{ Exit = 1; Output = 'ERROR: The system cannot find the file specified.' }).Verdict -ceq 'INCONCLUSIVE' -and (Pv @{ Exit = $null }).Verdict -ceq 'INCONCLUSIVE') 'probe verdict: a failure that is not an access denial, or no run -> INCONCLUSIVE'
+function Pv([hashtable]$m) { $f = @{ Exit = 1; Output = 'ERROR: Access is denied.'; XmlSame = $true; SdSame = $true; EnabledSame = $true }; foreach ($k in $m.Keys) { $f[$k] = $m[$k] }; return (Get-KillTaskProbeVerdict $f) }
+Assert ((Pv @{}).Verdict -ceq 'PASS') 'probe verdict: /disable failed (non-zero) and nothing changed -> PASS'
+Assert ((Pv @{ Exit = 0; Output = 'SUCCESS: The parameters of scheduled task "ULTRON\KillSwitch" have been changed.' }).Verdict -ceq 'FAIL' -and (Pv @{ Exit = 0; Output = 'x' }).Detail -match 'CRITICAL') 'probe verdict: /disable SUCCEEDED -> critical FAIL (unelevated hasna can still modify the task)'
+Assert ((Pv @{ XmlSame = $false }).Verdict -ceq 'FAIL' -and (Pv @{ SdSame = $false }).Verdict -ceq 'FAIL' -and (Pv @{ EnabledSame = $false }).Verdict -ceq 'FAIL') 'probe verdict: the XML, SD or Enabled flag changed -> FAIL'
+Assert ((Pv @{ Exit = 1; Output = 'ERROR: Zugriff verweigert (localized text)' }).Verdict -ceq 'PASS' -and (Pv @{ Exit = 1; Output = 'ERROR: The system cannot find the file specified.' }).Verdict -ceq 'PASS' -and (Pv @{ Exit = $null }).Verdict -ceq 'INCONCLUSIVE') 'probe verdict: the message text does not decide (any non-zero exit passes); no run -> INCONCLUSIVE'
 Assert ((Pv @{}).Detail -match 'not tested' -or (Pv @{}).Detail -match 'run') 'probe verdict: the detail states the run right is not exercised (running it would execute the kill switch)'
 Finish

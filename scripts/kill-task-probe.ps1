@@ -1,10 +1,14 @@
 #Requires -Version 5.1
 #Requires -PSEdition Desktop
 <#
-ULTRON kill-task probe (DL-087). Run UNELEVATED as hasna, after kill-task-harden.ps1. Written 2026-12-12, NOT RUN.
-Proves that an unelevated hasna process can no longer modify the task ULTRON\KillSwitch: it runs the no-op  schtasks /change /tn ULTRON\KillSwitch /enable
-(the task is already enabled, so on a weak SD it succeeds and changes nothing; on the hardened SD it must fail with access denied) and compares the task XML,
-SD and state before and after. It refuses to run elevated (an elevated token would pass anyway) and aborts when the task is not enabled (it never changes state).
+ULTRON kill-task probe (DL-087, fixed 2026-12-17). Run UNELEVATED as hasna, after kill-task-harden.ps1.
+Proves that an unelevated hasna process can no longer modify the task ULTRON\KillSwitch: it runs  schtasks /change /tn ULTRON\KillSwitch /disable
+(a real write; /enable on an enabled task is a no-op that exits 0 even on the hardened SD, which gave a false FAIL on 2026-12-12) and compares the task XML,
+SD and Enabled flag before and after.
+PASS = non-zero exit code AND XML, SD and Enabled all unchanged. The message text (language/version dependent) is printed as extra info only.
+FAIL = exit 0 (hasna can modify the task), or anything changed. If /disable did take effect, the probe re-enables the task in finally and says so.
+Known limit: a non-zero exit for a non-permission reason (service stopped, bad args) also passes, because PASS does not read the message text.
+It refuses to run elevated (an elevated token would pass anyway) and aborts when the task is not enabled.
 It does NOT run the task: the run right is not tested here, because running it would execute the kill switch. s4-kill-e2e.ps1 proves the run.
 How to run (owner only), from an UNELEVATED prompt:
   powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\kill-task-probe.ps1
@@ -33,10 +37,9 @@ function Test-TaskExists([string]$Name) {
 
 function Get-KillTaskProbeVerdict([hashtable]$F) {
     if ($null -eq $F.Exit) { return @{ Verdict = 'INCONCLUSIVE'; Detail = 'the /change probe did not run' } }
-    if ($F.Exit -eq 0) { return @{ Verdict = 'FAIL'; Detail = 'CRITICAL: schtasks /change SUCCEEDED unelevated: hasna can still modify the kill task (the SD is not hardened)' } }
-    if (-not ($F.XmlSame -and $F.SdSame -and $F.StateSame)) { return @{ Verdict = 'FAIL'; Detail = "the task changed although /change failed (xml same $($F.XmlSame), sd same $($F.SdSame), state same $($F.StateSame))" } }
-    if ("$($F.Output)" -match '(?i)access is denied') { return @{ Verdict = 'PASS'; Detail = 'schtasks /change was refused with access denied and the task is unchanged; the run right is not tested here (running it would execute the kill switch)' } }
-    return @{ Verdict = 'INCONCLUSIVE'; Detail = "/change failed but not with access denied: $($F.Output)" }
+    if ($F.Exit -eq 0) { return @{ Verdict = 'FAIL'; Detail = 'CRITICAL: schtasks /change /disable SUCCEEDED unelevated: hasna can still modify the kill task (the SD is not hardened)' } }
+    if (-not ($F.XmlSame -and $F.SdSame -and $F.EnabledSame)) { return @{ Verdict = 'FAIL'; Detail = "the task changed although /change failed (xml same $($F.XmlSame), sd same $($F.SdSame), enabled same $($F.EnabledSame))" } }
+    return @{ Verdict = 'PASS'; Detail = "schtasks /change /disable failed (exit $($F.Exit)) and XML, SD and Enabled are unchanged; message (info only): $("$($F.Output)".Trim()); the run right is not tested here (running it would execute the kill switch)" }
 }
 function Read-KillTaskState {
     $qx = Invoke-Native $Schtasks @('/query', '/tn', $TaskName, '/xml')
@@ -49,7 +52,7 @@ function Read-KillTaskState {
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Start-Transcript -Path (Join-Path $LogDir "kill-task-probe-$stamp.transcript.log") | Out-Null
-$summary = 'S4 KILLTASK PROBE RESULT: not reached (see the error above).'; $exit = 1
+$summary = 'S4 KILLTASK PROBE RESULT: not reached (see the error above).'; $exit = 1; $disableRan = $false
 try {
     Write-Host "ULTRON kill-task probe (stamp $stamp)"
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -58,16 +61,26 @@ try {
     if (-not (Test-TaskExists $TaskName)) { throw "STOPPED: $TaskName not readable here (absent, or the SD gives hasna no read)" }
     $b = Read-KillTaskState
     if (-not $b.Enabled) { $summary = 'S4 KILLTASK PROBE RESULT: INCONCLUSIVE (the task is not enabled: the probe would change state, so it did not run)'; return }
-    $r = Invoke-Native $Schtasks @('/change', '/tn', $TaskName, '/enable')
-    Write-Host "schtasks /change /enable: exit $($r.ExitCode): $($r.Output)"
+    $disableRan = $true
+    $r = Invoke-Native $Schtasks @('/change', '/tn', $TaskName, '/disable')
+    Write-Host "schtasks /change /disable: exit $($r.ExitCode): $($r.Output)"
     $a = Read-KillTaskState
-    $v = Get-KillTaskProbeVerdict @{ Exit = $r.ExitCode; Output = $r.Output; XmlSame = ($a.Xml -ceq $b.Xml); SdSame = ($a.Sd -ceq $b.Sd); StateSame = ($a.State -ceq $b.State) }
+    $v = Get-KillTaskProbeVerdict @{ Exit = $r.ExitCode; Output = $r.Output; XmlSame = ($a.Xml -ceq $b.Xml); SdSame = ($a.Sd -ceq $b.Sd); EnabledSame = ($a.Enabled -eq $b.Enabled) }
     Write-Host "SD now: $($a.Sd)"
     $summary = "S4 KILLTASK PROBE RESULT: $($v.Verdict) ($($v.Detail))"
     if ($v.Verdict -eq 'PASS') { $exit = 0 }
 } catch {
     Write-Host "$_" -ForegroundColor Red
 } finally {
+    if ($disableRan) {
+        # restore: only if /disable took effect; the kill task must never stay disabled
+        try {
+            if (-not (Read-KillTaskState).Enabled) {
+                $e = Invoke-Native $Schtasks @('/change', '/tn', $TaskName, '/enable')
+                $summary += " RESTORE: the task was DISABLED by the probe; /enable exit $($e.ExitCode), enabled now: $((Read-KillTaskState).Enabled)"; $exit = 1
+            }
+        } catch { $summary += " RESTORE CHECK FAILED ($_): verify the task is enabled by hand"; $exit = 1 }
+    }
     Write-Host ''
     Write-Host $summary
     Stop-Transcript | Out-Null
