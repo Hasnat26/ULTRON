@@ -17,6 +17,7 @@ param(
     [switch]$NoBrowser,
     [switch]$NoWait,
     [switch]$NoStt,
+    [switch]$Llm,   # ask for the model key (hidden) and give it to the BROKER process only; use with -Model llm
     [switch]$DryRun,
     [switch]$TestMode,
     [string]$TestRoot = '',
@@ -33,7 +34,7 @@ $PyStt = "$Repo\runtime\python-stt\Scripts\python.exe"
 $KillFlag = "$Repo\runtime\kill\KILL"
 
 # ---- pure helpers (offline-tested by tests\security\test_v01_launcher.py) ------------------------------------------------------------------------------------
-function Test-ModelSpec([string]$Spec) { return $Spec -cmatch '^(stub|ollama:[A-Za-z0-9][A-Za-z0-9._:-]{0,63})$' -and $Spec -notmatch '\.\.' }
+function Test-ModelSpec([string]$Spec) { return $Spec -cmatch '^(stub|llm|ollama:[A-Za-z0-9][A-Za-z0-9._:-]{0,63})$' -and $Spec -notmatch '\.\.' }
 function New-RunToken {
     $b = New-Object byte[] 32
     $r = New-Object Security.Cryptography.RNGCryptoServiceProvider
@@ -112,6 +113,7 @@ function Start-Bg([string]$File, $Cred, [string]$Wd, [string]$Out, [string]$Err,
 # ---- end pure helpers ---------------------------------------------------------------------------------------------------------
 
 function Fail([string]$Text) { throw "STOPPED: $Text" }
+if (Test-Path Env:\ULTRON_LLM_KEY) { Fail 'ULTRON_LLM_KEY is set in this shell; the engine could inherit it. Remove it and use -Llm instead.' }
 if (-not (Test-ModelSpec $Model)) { Fail "unknown -Model '$Model' (use stub or ollama:<name>)" }
 if ($TestMode) {
     if (-not $TestRoot -or $TestRoot -notlike "$Repo\.pytest_tmp\*" -or $TestRoot -match '\.\.') { Fail 'test mode needs -TestRoot below D:\ULTRON\.pytest_tmp' }
@@ -153,7 +155,9 @@ $brokerProc = $null; $engineProc = $null; $sttProc = $null; $sttPort = 0; $stopp
 try {
     Write-Utf8 "$p.broker.in" (Get-BrokerBootstrap $mode $root $leaf)
     Write-Host 'STEP: starting the Tool Broker as ultron-broker ...'
-    $brokerProc = Start-Bg $PyBroker $credBroker "$Repo\runtime\python-broker" "$p.broker.out" "$p.broker.err" "$p.broker.in"
+    if ($Llm) { . "$PSScriptRoot\llm-key.ps1"; Set-LlmKeyEnv }   # key in this process only while the broker is created
+    try { $brokerProc = Start-Bg $PyBroker $credBroker "$Repo\runtime\python-broker" "$p.broker.out" "$p.broker.err" "$p.broker.in" }
+    finally { Remove-Item Env:\ULTRON_LLM_KEY -ErrorAction SilentlyContinue }
     $end = (Get-Date).AddSeconds($ReadySec); $ok = $false
     do { if (Test-BrokerReady (Read-Shared "$p.broker.out") $brokerProc.Id $mode) { $ok = $true; break }; if (-not (Test-Alive $brokerProc.Id)) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $end)
     if (-not $ok) { Fail ("the broker did not report READY. stderr: " + (Read-Shared "$p.broker.err").Trim()) }

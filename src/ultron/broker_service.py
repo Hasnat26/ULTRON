@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime as dt
+import json
 import os
 import re
 import stat
@@ -148,6 +149,20 @@ def _real_dir(path: str) -> bool:
     return stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
+def build_llm(policy_dir: Any, state_dir: Any, audit: Callable[[dict], None]) -> Any:
+    """S1/M2: the model gateway lives in the broker only. None (llm.ask denied) when policy/llm.json has no base_url or anything is unreadable."""
+    from pathlib import Path as _P
+
+    from ultron import llm_gateway
+    try:
+        cfg, reg = _P(policy_dir) / "llm.json", _P(policy_dir) / "provider-registry.json"
+        if not json.loads(cfg.read_text(encoding="utf-8")).get("base_url"):
+            return None
+        return llm_gateway.from_config(cfg, reg, _P(state_dir) / "llm-guard.sqlite", audit)
+    except Exception:   # noqa: BLE001  fail closed: no gateway, llm.ask answers E_LLM_NOT_CONFIRMED
+        return None
+
+
 def _run(argv: list, d: Deps) -> int:
     if tuple(d.version_info[:2]) < MIN_PYTHON:
         raise StartupError("python", f"needs Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]}")
@@ -232,6 +247,14 @@ def _run(argv: list, d: Deps) -> int:
         raise StartupError("pipe", f"cannot create the pipe: {type(exc).__name__}") from None
     broker = Broker(Path(ws), audit_path, Path(kill_dir) / "KILL", [Path(p) for p in secrets])
     broker.audit_chain = chain
+    if mode == "production":   # the key is read from THIS process's environment at call time (llm_provider); the engine never gets it
+
+        def _llm_audit(rec: dict) -> None:
+            if not broker.append_audit(rec):
+                raise RuntimeError("audit unavailable")
+        broker.llm = build_llm(os.path.join(root, "policy"), state_dir, _llm_audit)
+        if broker.llm is None:
+            d.stderr.write("ULTRON-BROKER NOTE llm.ask off: policy\\llm.json has no base_url or the gateway could not start\n")
     if chain is None:
         d.stderr.write("ULTRON-BROKER WARNING audit chain OFF: runtime\\state does not exist\n")
     try:
