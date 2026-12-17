@@ -429,3 +429,41 @@ def test_default_day_offset_is_dhaka_and_config_may_not_exceed_a_day(tmp_path):
     cfg.write_text(json.dumps({"base_url": "http://127.0.0.1:1/v1", "limits": {"day_offset_minutes": 2000}}))
     with pytest.raises(ValueError):
         from_config(cfg, tmp_path / "reg.json", tmp_path / "g.sqlite", audit=lambda r: None)
+
+
+# ---- verifier round (2026-12-17) ----------------------------------------------------------------------------------------------
+def test_configured_endpoint_must_match_a_confirmed_registry_entry(tmp_path):
+    from ultron.llm_gateway import from_config
+    (tmp_path / "reg.json").write_text(json.dumps([dict(GOOD_ENTRY, free_endpoint="http://127.0.0.1:3001/v1")]))
+    cfg = tmp_path / "llm.json"
+    cfg.write_text(json.dumps({"base_url": "http://127.0.0.1:9999/v1", "limits": {}}))
+    gw = from_config(cfg, tmp_path / "reg.json", tmp_path / "g.sqlite", audit=lambda r: None)
+    with pytest.raises(GatewayRefused) as e:
+        gw.ask("t1", MSG)
+    assert e.value.code == "E_REGISTRY"
+
+
+def test_key_env_name_is_fixed(tmp_path):
+    from ultron.llm_gateway import from_config
+    (tmp_path / "reg.json").write_text(json.dumps([GOOD_ENTRY]))
+    cfg = tmp_path / "llm.json"
+    cfg.write_text(json.dumps({"base_url": "http://127.0.0.1:1/v1", "key_env": "PATH", "limits": {}}))
+    with pytest.raises(ValueError):
+        from_config(cfg, tmp_path / "reg.json", tmp_path / "g.sqlite", audit=lambda r: None)
+
+
+def test_router_model_name_is_sanitised_before_it_reaches_the_audit(tmp_path, reg):
+    prov = FakeProvider([Reply(text="x", model='evil"\n{"forged":1}', tokens_in=1, tokens_out=1)])
+    gw, _, recs = mk(tmp_path, reg, prov)
+    with pytest.raises(GatewayRefused):
+        gw.ask("t1", MSG)
+    assert all("forged" not in json.dumps(r) and "\n" not in str(r.get("model", "")) for r in recs)
+    assert any(r.get("model") == "invalid" for r in recs)
+
+
+def test_cooldown_failure_does_not_leave_the_guard_busy(tmp_path, reg, monkeypatch):
+    gw, guard, _ = mk(tmp_path, reg, FakeProvider([RateLimited(5)]))
+    monkeypatch.setattr(guard, "cooldown", lambda s: (_ for _ in ()).throw(RuntimeError("sqlite")))
+    with pytest.raises(RuntimeError):
+        gw.ask("t1", MSG)
+    assert guard._busy.acquire(blocking=False)   # not stuck on E_BUSY

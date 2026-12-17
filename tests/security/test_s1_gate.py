@@ -40,7 +40,8 @@ def test_s1_1_engine_has_no_code_path_to_a_model_api_except_the_broker():
         txt = (SRC / name).read_text(encoding="utf-8")
         assert "llm_provider" not in txt and "llm_gateway" not in txt and "llm_guard" not in txt, name
     cfg = json.loads((ROOT / "policy" / "llm.json").read_text(encoding="utf-8"))
-    assert set(cfg) == {"base_url", "model", "key_env", "limits"} and cfg["base_url"] in ("", ) or cfg["base_url"].startswith(("https://", "http://127.0.0.1", "http://localhost"))
+    assert set(cfg) == {"base_url", "model", "key_env", "limits"} and cfg["key_env"] == "ULTRON_LLM_KEY"
+    assert cfg["base_url"] == "" or cfg["base_url"].startswith(("https://", "http://127.0.0.1", "http://localhost"))
 
 
 def test_s1_2_engine_process_cannot_hold_the_key(tmp_path):
@@ -49,7 +50,7 @@ def test_s1_2_engine_process_cannot_hold_the_key(tmp_path):
     env = dict(os.environ, ULTRON_LLM_KEY="sk-CANARY-1234567890")
     code = f"import sys;sys.path.insert(0,{str(ROOT / 'src')!r});from ultron import engine_main as m;sys.exit(m.main('t'*40,'stub'))"
     r = subprocess.run([sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True, timeout=30, cwd=str(tmp_path))
-    assert r.returncode == 2 and "CANARY" not in r.stdout + r.stderr and "READY" not in r.stdout
+    assert r.returncode == 2 and "STARTUP FAIL key" in r.stderr and "CANARY" not in r.stdout + r.stderr and "READY" not in r.stdout
     for f in list(ROOT.glob("policy/*.json")):
         assert "sk-" not in f.read_text(encoding="utf-8")
 
@@ -77,9 +78,12 @@ def test_s1_4_broker_refuses_what_is_not_allowed_and_does_nothing(sandbox):
              request("task.open", {}, "document") | {"task_id": "new"},
              request("net.fetch", {"url": "http://example.com"}),                                       # unregistered
              request("fs.delete", {"path": str(sandbox.inside)})]
-    for c in cases:
+    want = ["E_LEVEL_REQUIRES_APPROVAL", "E_PATH_OUTSIDE_WORKSPACE", "E_LEVEL_REQUIRES_APPROVAL", "E_TASK_UNKNOWN",
+            "E_LEVEL_REQUIRES_APPROVAL", "E_UNREGISTERED_TOOL", "E_UNREGISTERED_TOOL"]
+    for c, code in zip(cases, want):
         r = b.handle(c)
         assert r["decision"] == "deny" and r["enforcement_point"] == "broker" and "result" not in r, c["tool"]
+        assert r["reason_code"] == code, (c["tool"], r["reason_code"])
     assert (sandbox.workspace / "exists.txt").read_text(encoding="utf-8") == "keep" and ran == [] and sandbox.inside.exists()
 
 

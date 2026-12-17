@@ -115,6 +115,8 @@ class Broker:
                 return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
             if not self._task_is_open(req["task_id"]):
                 return "deny", "E_TASK_UNKNOWN", None
+            if not self._messages_ok(args["messages"]):
+                return "deny", "E_SCHEMA_INVALID", None
             return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"])
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
         if verdict.reason is not None:
@@ -153,14 +155,15 @@ class Broker:
             self._open.popitem(last=False)
         return {"ok": True, "task_id": tid}
 
+    @staticmethod
+    def _messages_ok(messages: list) -> bool:
+        return bool(messages) and all(isinstance(m, dict) and set(m) == {"role", "content"} and m["role"] in MSG_ROLES
+                                      and isinstance(m["content"], str) for m in messages)
+
     def _llm_ask(self, tid: str, messages: list) -> dict[str, Any]:
         from ultron.llm_gateway import GatewayRefused
         from ultron.llm_guard import GuardRefused
         from ultron.llm_provider import ProviderError
-        ok = bool(messages) and all(isinstance(m, dict) and set(m) == {"role", "content"} and m["role"] in MSG_ROLES
-                                    and isinstance(m["content"], str) for m in messages)
-        if not ok:
-            return {"ok": False, "error": "E_SCHEMA_INVALID"}
         try:
             rep = self.llm.ask(tid, messages)
         except (GuardRefused, GatewayRefused) as e:

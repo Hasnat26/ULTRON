@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from .llm_guard import CostGuard, GuardRefused
 from .llm_provider import ProviderError, RateLimited, Reply
 from .llm_registry import Registry
+
+
+_MODEL_OK = re.compile(r"[A-Za-z0-9._:/@-]{1,120}\Z")
 
 
 class GatewayRefused(Exception):
@@ -29,6 +33,9 @@ class LlmGateway:
         L = self.guard.limits
         if not self.registry.confirmed():
             raise GatewayRefused("E_REGISTRY", "no provider is confirmed zero-cost in the registry")
+        base = getattr(self.provider, "base_url", None)   # the endpoint actually called must be the one the owner confirmed as free
+        if base is not None and not any(str(e["free_endpoint"]).rstrip("/") == base for e in self.registry.confirmed()):
+            raise GatewayRefused("E_REGISTRY", "the configured base_url is not the free_endpoint of a confirmed registry entry")
         allowed = self.registry.allowed_models()
         want = getattr(self.provider, "model", "auto")
         if not allowed or (want != "auto" and want not in allowed):   # "auto" needs a non-empty allow-list: the router may pick anything
@@ -56,8 +63,10 @@ class LlmGateway:
             try:
                 reply = self.provider.chat(messages, max_tokens=out_cap, timeout=L.provider_timeout)
             except RateLimited as e:
-                self.guard.cooldown(e.retry_after)
-                self.guard.finish(call_id, "429")
+                try:
+                    self.guard.cooldown(e.retry_after)
+                finally:
+                    self.guard.finish(call_id, "429")
                 self._done(task, call_id, "429", chars, "", 0, 0)
                 raise
             except ProviderError as e:
@@ -72,10 +81,11 @@ class LlmGateway:
                 self.guard.finish(call_id, "error")
                 self._done(task, call_id, "error", chars, "", 0, 0)
                 raise ProviderError("E_INTERNAL: unexpected provider failure") from None
+            reply.model = reply.model if _MODEL_OK.match(reply.model or "") else "invalid"   # router text never reaches the audit raw
             if reply.model not in allowed:   # the router chose something the owner did not allow: drop the text, cool down
-                self.guard.finish(call_id, "model_not_allowed", reply.model[:120], reply.tokens_in, reply.tokens_out)
+                self.guard.finish(call_id, "model_not_allowed", reply.model, reply.tokens_in, reply.tokens_out)
                 self.guard.cooldown(None)
-                self._done(task, call_id, "model_not_allowed", chars, reply.model[:120], reply.tokens_in, reply.tokens_out)
+                self._done(task, call_id, "model_not_allowed", chars, reply.model, reply.tokens_in, reply.tokens_out)
                 raise GatewayRefused("E_MODEL_NOT_ALLOWED", "the provider answered with a model that is not allowed")
             self.guard.finish(call_id, "ok", reply.model, reply.tokens_in, reply.tokens_out)
             self._done(task, call_id, "ok", chars, reply.model, reply.tokens_in, reply.tokens_out)
@@ -99,5 +109,7 @@ def from_config(config_path, registry_path, db_path, audit) -> LlmGateway:
     for k, v in lim.items():
         if k not in Limits.__dataclass_fields__ or not isinstance(v, int) or v < 0 or (k in _CAPS and v > _CAPS[k]):
             raise ValueError(f"limit {k}={v!r} is unknown or above the cap")
-    provider = OpenAICompatProvider(cfg.get("base_url", ""), cfg.get("model", "auto"), cfg.get("key_env", "ULTRON_LLM_KEY"))
+    if cfg.get("key_env", "ULTRON_LLM_KEY") != "ULTRON_LLM_KEY":   # the launcher and the engine tripwire only know this name
+        raise ValueError("key_env must be ULTRON_LLM_KEY")
+    provider = OpenAICompatProvider(cfg.get("base_url", ""), cfg.get("model", "auto"), "ULTRON_LLM_KEY")
     return LlmGateway(provider, CostGuard(db_path, Limits(**lim)), Registry.load(registry_path), audit)

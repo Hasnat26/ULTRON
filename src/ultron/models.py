@@ -134,7 +134,7 @@ class BrokerLlmModel:
         res = dec.get("result") if dec.get("decision") == "allow" else None
         if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("text"), str):
             code = dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error")
-            return {"type": "text", "text": f"The model call was refused ({str(code)[:60]}). Nothing was spent."}
+            return {"type": "text", "text": f"The model call was refused ({str(code)[:60]}).."}
         self.last_model = str(res.get("model", ""))[:120]
         text = res["text"]
         return parse_tool_line(text) or {"type": "text", "text": text.strip()[:8000] or "(empty answer)"}

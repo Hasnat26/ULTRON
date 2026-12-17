@@ -148,3 +148,21 @@ def test_model_not_allowed_never_returns_text(bk):
     bk.llm.provider.chat = lambda m, **k: Reply(text="LEAK", model="paid-x")
     r = ask(bk, open_task(bk)["result"]["task_id"])
     assert r["result"] == {"ok": False, "error": "E_MODEL_NOT_ALLOWED"} and "LEAK" not in json.dumps(r)
+
+
+def test_bad_message_shape_is_denied_not_allowed_then_failed(bk):
+    tid = open_task(bk)["result"]["task_id"]
+    r = ask(bk, tid, [{"role": "root", "content": "x"}])
+    assert r["decision"] == "deny" and r["reason_code"] == "E_SCHEMA_INVALID"
+
+
+def test_refusal_text_never_claims_nothing_was_spent():
+    assert "Nothing was spent" not in (__import__("pathlib").Path(__file__).resolve().parents[2] / "src" / "ultron" / "models.py").read_text(encoding="utf-8")
+
+
+def test_llm_key_helper_is_pinned():
+    from pathlib import Path
+    t = (Path(__file__).resolve().parents[2] / "scripts" / "llm-key.ps1").read_text(encoding="ascii")
+    assert t.count("SecureStringToBSTR") == 1 and "ZeroFreeBSTR" in t and "finally" in t
+    assert not re.search(r"(?i)Write-Host|Out-File|Set-Content|Add-Content|Start-Transcript|\.Password\b|-AsPlainText|ConvertFrom-SecureString|Invoke-Expression|\biex\b", t)
+    assert re.findall(r"\$env:(\w+)\s*=", t) == ["ULTRON_LLM_KEY"]
