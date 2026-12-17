@@ -64,6 +64,10 @@ class LlmGateway:
                     call_id = self.guard.reserve(task, h)   # a retry is a counted call and passes every limit again
                     continue
                 raise
+            except Exception:   # noqa: BLE001  anything else: release the guard, count it, give no detail
+                self.guard.finish(call_id, "error")
+                self._done(task, call_id, "error", chars, "", 0, 0)
+                raise ProviderError("E_INTERNAL: unexpected provider failure") from None
             self.guard.finish(call_id, "ok", reply.model, reply.tokens_in, reply.tokens_out)
             self._done(task, call_id, "ok", chars, reply.model, reply.tokens_in, reply.tokens_out)
             return reply

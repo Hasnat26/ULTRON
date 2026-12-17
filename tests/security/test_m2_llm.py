@@ -214,6 +214,7 @@ def test_data_class_gate_is_recorded_not_enforced(tmp_path, reg):
 class _H(http.server.BaseHTTPRequestHandler):
     seen = []
     mode = "ok"
+    retry = "42"
 
     def log_message(self, *a):
         pass
@@ -223,7 +224,7 @@ class _H(http.server.BaseHTTPRequestHandler):
         _H.seen.append((self.path, dict(self.headers), json.loads(body)))
         if _H.mode == "429":
             self.send_response(429)
-            self.send_header("Retry-After", "42")
+            self.send_header("Retry-After", _H.retry)
             self.end_headers()
         elif _H.mode == "redirect":
             self.send_response(302)
@@ -303,3 +304,37 @@ def test_shipped_registry_and_config_are_safe_by_default():
     assert r.confirmed() == []                       # nothing is usable until the owner confirms zero cost
     c = json.loads((root / "policy" / "llm.json").read_text())
     assert c["base_url"] == "" and "sk-" not in json.dumps(c) and c["key_env"] == "ULTRON_LLM_KEY"   # only the variable NAME is configured
+
+
+def test_unexpected_provider_exception_releases_the_guard_and_is_counted(tmp_path, reg):
+    prov = FakeProvider([RuntimeError("weird internals with sk-secret")])
+    gw, guard, recs = mk(tmp_path, reg, prov)
+    with pytest.raises(ProviderError) as e:
+        gw.ask("t1", MSG)
+    assert "sk-secret" not in str(e.value) and guard.count_today() == 1
+    assert any(r["phase"] == "done" and r["status"] == "error" for r in recs)
+    gw.ask("t2", [{"role": "user", "content": "next"}])   # guard is not stuck on E_BUSY
+
+
+def test_adapter_bad_key_and_odd_retry_after_never_leak_or_crash(server, monkeypatch):
+    monkeypatch.setenv("ULTRON_LLM_KEY", "sk-bad\r\nX-Evil: 1")
+    n = len(_H.seen)
+    with pytest.raises(ProviderError) as e:
+        OpenAICompatProvider(server).chat(MSG, max_tokens=5, timeout=5)
+    assert "sk-bad" not in str(e.value) and "E_BAD_KEY" in str(e.value) and len(_H.seen) == n
+    monkeypatch.setenv("ULTRON_LLM_KEY", "sk-ok")
+    _H.mode = "429"
+    _H.retry = "\u00b2"   # isdigit() is True, int() raises
+    try:
+        with pytest.raises(RateLimited) as e2:
+            OpenAICompatProvider(server).chat(MSG, max_tokens=5, timeout=5)
+        assert e2.value.retry_after is None
+    finally:
+        _H.retry = "42"
+
+
+def test_run_ultron_kills_the_stt_process_tree_on_start_failure():
+    from pathlib import Path
+    t = Path(__file__).resolve().parents[2].joinpath("scripts", "run-ultron.ps1").read_text()
+    body = t.split("function Start-Stt")[1].split("\n}\n")[0]
+    assert "taskkill.exe /PID $proc.Id /T /F" in body and "$proc.Kill()" not in body

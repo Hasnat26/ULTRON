@@ -4,14 +4,17 @@ Standard library only. The key is read from an environment variable at call time
 in an exception text. Redirects and system proxies are disabled so the key cannot be sent anywhere but the configured base_url."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 MAX_RESPONSE = 1_048_576
+_KEY_OK = re.compile(r"[\x21-\x7e]{1,512}\Z")   # printable ASCII only: no CR/LF header injection, and http.client never sees a bad value
 
 
 @dataclass
@@ -57,6 +60,8 @@ class OpenAICompatProvider:
         key = os.environ.get(self.key_env, "")
         if not key:
             raise ProviderError(f"E_NO_KEY: environment variable {self.key_env} is not set for this account")
+        if not _KEY_OK.match(key):
+            raise ProviderError("E_BAD_KEY: the key has characters that are not allowed in a header")
         body = json.dumps({"model": self.model, "messages": messages, "max_tokens": int(max_tokens)}).encode("utf-8")
         req = urllib.request.Request(self.base_url + "/chat/completions", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
@@ -66,9 +71,9 @@ class OpenAICompatProvider:
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 ra = e.headers.get("Retry-After", "") if e.headers else ""
-                raise RateLimited(int(ra) if ra.isdigit() else None) from None
+                raise RateLimited(int(ra) if ra.isascii() and ra.isdigit() and len(ra) < 7 else None) from None
             raise ProviderError(f"E_HTTP {e.code}", transient=e.code >= 500) from None
-        except (urllib.error.URLError, OSError, TimeoutError) as e:
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as e:
             raise ProviderError(f"E_NETWORK {type(e).__name__}", transient=True) from None
         if len(raw) > MAX_RESPONSE:
             raise ProviderError("E_RESPONSE_TOO_BIG")

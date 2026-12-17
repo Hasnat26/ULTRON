@@ -84,7 +84,7 @@ function Start-Stt([bool]$Fake, [string]$SttToken, [int]$Sec) {
         $port = Get-SttReadyPort $t.Result
         if ($port -le 0) { throw 'no valid READY line' }
         return @{ Proc = $proc; Port = $port }
-    } catch { try { $proc.Kill() } catch { }; throw }
+    } catch { try { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null } catch { }; throw }   # the venv python is a launcher: kill its child too
 }
 function Get-ReadyPort([string]$Text, [int]$ExpectedPid) {
     $m = [regex]::Match("$Text", "(?m)^ULTRON-ENGINE READY pid=$ExpectedPid port=([0-9]{2,5})\s*$")
