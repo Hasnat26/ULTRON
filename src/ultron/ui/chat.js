@@ -2,16 +2,16 @@
   "use strict";
   var KEY = "ultron-token";
   var EXPIRED = "Session expired, restart ULTRON";
-  // Bangla labels as escapes so every served asset stays plain ASCII
-  var BN = {
-    ready: "\u09aa\u09cd\u09b0\u09b8\u09cd\u09a4\u09c1\u09a4",
-    listen: "\u09b6\u09c1\u09a8\u099b\u09bf...",
-    think: "\u09ad\u09be\u09ac\u099b\u09bf...",
-    write: "\u09b2\u09bf\u0996\u099b\u09bf...",
-    error: "\u09a4\u09cd\u09b0\u09c1\u099f\u09bf",
-    unknown: "\u0985\u099c\u09be\u09a8\u09be",
-    stopped: "\u09ac\u09a8\u09cd\u09a7",
-    mic: "\u09ae\u09be\u0987\u0995"
+  // UI labels are English for everyone; the model still replies in the user's language
+  var LABEL = {
+    ready: "Ready",
+    listen: "Listening...",
+    think: "Thinking...",
+    write: "Transcribing...",
+    error: "Error",
+    unknown: "Unknown",
+    stopped: "Stopped",
+    mic: "Mic"
   };
   var SERVER_STATES = { idle: 1, listening: 1, thinking: 1, speaking: 1, killed: 1, unknown: 1 };
   var token = "";
@@ -53,7 +53,7 @@
     if (kill) { av = "stopped"; } else if (expired) { av = "error"; } else if (unknown) { av = "unknown"; }
     else if (rec) { av = "listening"; } else if (busy) { av = "thinking"; } else if (errored) { av = "error"; }
     else { av = SERVER_STATES[srv.state] ? srv.state : "unknown"; }
-    label = { idle: BN.ready, listening: BN.listen, thinking: BN.think, speaking: BN.write, error: BN.error, stopped: BN.stopped, unknown: BN.unknown }[av];
+    label = { idle: LABEL.ready, listening: LABEL.listen, thinking: LABEL.think, speaking: LABEL.write, error: LABEL.error, stopped: LABEL.stopped, unknown: LABEL.unknown }[av];
     if (av === "thinking" && busy) { label += " " + secs() + "s"; }
     avatar.className = "avatar av-" + av;
     statusEl.textContent = label;
@@ -61,7 +61,7 @@
     else if (expired) { banner.textContent = EXPIRED; banner.className = "expired"; }
     else if (unknown) { banner.textContent = "STATE UNKNOWN - ULTRON status is not confirmed"; banner.className = "unknown"; }
     else { banner.textContent = ""; banner.className = "hidden"; }
-    mic.textContent = sttBusy ? "..." : (rec ? BN.listen : BN.mic);
+    mic.textContent = sttBusy ? "..." : (rec ? LABEL.listen : LABEL.mic);
   }
 
   function poll() {

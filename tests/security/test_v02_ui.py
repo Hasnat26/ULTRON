@@ -18,10 +18,10 @@ UI = ROOT / "src" / "ultron" / "ui"
 HARNESS = Path(__file__).with_name("v02_ui_harness.js")
 NODE = shutil.which("node")
 TOKEN = "T" * 43
-BN_MIC = "\u09ae\u09be\u0987\u0995"            # মাইক
-BN_LISTEN = "\u09b6\u09c1\u09a8\u099b\u09bf"   # শুনছি
-BN_WRITE = "\u09b2\u09bf\u0996\u099b\u09bf"    # লিখছি
-BN_THINK = "\u09ad\u09be\u09ac\u099b\u09bf"    # ভাবছি
+EN_MIC = "Mic"
+EN_LISTEN = "Listening..."
+EN_WRITE = "Transcribing..."
+EN_THINK = "Thinking..."
 EXPIRED = "Session expired, restart ULTRON"
 OK_STATE = {"status": 200, "json": {"state": "idle", "kill": "clear"}}
 
@@ -118,13 +118,13 @@ def test_server_unknown_state_is_explicit_not_kill():
     assert o["banner"]["text"].startswith("STATE UNKNOWN") and "av-unknown" in o["avatar"]
 
 
-# ---- behaviour: Bangla labels and avatar states -------------------------------------------------------------------------------------
-def test_mic_button_and_status_are_bangla():
+# ---- behaviour: English labels and avatar states -------------------------------------------------------------------------------------
+def test_mic_button_and_status_are_english():
     o = run_ui(hash="#" + TOKEN, fetch={"/state": OK_STATE})
-    assert o["mic"] == BN_MIC and "av-idle" in o["avatar"] and o["status"] and re.search(r"[\u0980-\u09ff]", o["status"])
+    assert o["mic"] == EN_MIC and "av-idle" in o["avatar"] and o["status"] == "Ready"
 
 
-@pytest.mark.parametrize("state,word,cls", [("thinking", BN_THINK, "av-thinking"), ("speaking", BN_WRITE, "av-speaking"), ("listening", BN_LISTEN, "av-listening")])
+@pytest.mark.parametrize("state,word,cls", [("thinking", EN_THINK, "av-thinking"), ("speaking", EN_WRITE, "av-speaking"), ("listening", EN_LISTEN, "av-listening")])
 def test_status_text_and_avatar_follow_the_engine_state(state, word, cls):
     o = run_ui(hash="#" + TOKEN, fetch={"/state": {"status": 200, "json": {"state": state, "kill": "clear"}}})
     assert word in o["status"] and cls in o["avatar"]
@@ -139,7 +139,7 @@ def test_english_command_hints_are_kept():
 def test_thinking_shows_elapsed_seconds_and_stop_cancels_the_request_only():
     o = run_ui(hash="#" + TOKEN, now=1000, fetch={"/state": OK_STATE, "/chat": {"pending": True}},
                actions=[{"type": "type", "text": "hello"}, {"type": "click", "id": "send"}, {"type": "now", "value": 8000}, {"type": "interval"}])
-    assert BN_THINK in o["status"] and "7" in o["status"] and "av-thinking" in o["avatar"]
+    assert EN_THINK in o["status"] and "7" in o["status"] and "av-thinking" in o["avatar"]
     chat = [f for f in o["fetches"] if f["url"] == "/chat"][0]
     assert chat["signal"] is True and chat["token"] == TOKEN
     o = run_ui(hash="#" + TOKEN, now=1000, fetch={"/state": OK_STATE, "/chat": {"pending": True}, "/stop": {"status": 200, "json": {}}},
