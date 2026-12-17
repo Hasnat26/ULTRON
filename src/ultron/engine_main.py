@@ -33,8 +33,11 @@ def make_model(spec: str, broker=None, task=None):
     raise ValueError("model spec must be 'stub' or 'ollama:<model name>'")
 
 
+LLM_CLIENT_TIMEOUT = 330.0   # outer ceiling: the broker answers first (model budget <= 300 s, + 10 s); the engine may not read policy\, so it cannot know the setting
+
+
 def client_for(spec: str) -> BrokerClient:
-    return BrokerClient(timeout=90.0) if spec in ("llm", "freellm") else BrokerClient()   # an llm.ask can take (retries+1) x provider_timeout
+    return BrokerClient(timeout=LLM_CLIENT_TIMEOUT) if spec in ("llm", "freellm") else BrokerClient()
 
 
 def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None, stt_port: int = 0, stt_token: str = ""):

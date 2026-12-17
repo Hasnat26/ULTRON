@@ -136,8 +136,9 @@ def test_broker_service_builds_the_gateway_only_when_configured(tmp_path):
 
 
 def test_provider_timeout_fits_inside_the_engine_call_timeout():
+    # v0.2: ONE budget (retries share it), so the provider budget < broker wait (+10) < engine client ceiling (330 >= 300 max + 10)
     from ultron import engine_main
     from ultron.llm_guard import Limits
     lim = Limits()
     cli = engine_main.client_for("llm")
-    assert (lim.max_retries + 1) * lim.provider_timeout < cli.timeout and engine_main.client_for("stub").timeout < cli.timeout
+    assert lim.provider_timeout + 10 < cli.timeout and engine_main.client_for("stub").timeout < cli.timeout

@@ -1,11 +1,39 @@
 (function () {
   "use strict";
+  var KEY = "ultron-token";
+  var EXPIRED = "Session expired, restart ULTRON";
+  // Bangla labels as escapes so every served asset stays plain ASCII
+  var BN = {
+    ready: "\u09aa\u09cd\u09b0\u09b8\u09cd\u09a4\u09c1\u09a4",
+    listen: "\u09b6\u09c1\u09a8\u099b\u09bf...",
+    think: "\u09ad\u09be\u09ac\u099b\u09bf...",
+    write: "\u09b2\u09bf\u0996\u099b\u09bf...",
+    error: "\u09a4\u09cd\u09b0\u09c1\u099f\u09bf",
+    unknown: "\u0985\u099c\u09be\u09a8\u09be",
+    stopped: "\u09ac\u09a8\u09cd\u09a7",
+    mic: "\u09ae\u09be\u0987\u0995"
+  };
+  var SERVER_STATES = { idle: 1, listening: 1, thinking: 1, speaking: 1, killed: 1, unknown: 1 };
   var token = "";
   try { token = decodeURIComponent((location.hash || "").replace(/^#/, "")); } catch (e) { token = ""; }
+  if (token) {
+    try { sessionStorage.setItem(KEY, token); } catch (e) { /* storage blocked: the token then lives only in this page */ }
+    history.replaceState(null, "", location.pathname);
+  } else {
+    try { token = sessionStorage.getItem(KEY) || ""; } catch (e) { token = ""; }
+  }
   var logEl = document.getElementById("log");
   var msg = document.getElementById("msg");
   var send = document.getElementById("send");
-  var busy = false;
+  var mic = document.getElementById("mic");
+  var statusEl = document.getElementById("status");
+  var banner = document.getElementById("banner");
+  var avatar = document.getElementById("avatar");
+  var busy = false, halted = false, errored = false, expired = false, netdown = false, sttBusy = false;
+  var srv = { state: "unknown", kill: "unknown" };
+  var turnId = 0, ctl = null, t0 = 0, ticker = null;
+  var rec = null;
+  var MAX_SAMPLES = 16000 * 60;
 
   function add(cls, text) {
     var d = document.createElement("div");
@@ -15,37 +43,97 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  function secs() { return Math.max(0, Math.floor((Date.now() - t0) / 1000)); }
+
+  // One place decides what the page shows. Priority: real kill > expired session > unknown > own mic/request > engine state.
+  function render() {
+    var kill = srv.kill === "active" || srv.state === "killed";
+    var unknown = netdown || srv.state === "unknown" || srv.kill === "unknown";
+    var av, label;
+    if (kill) { av = "stopped"; } else if (expired) { av = "error"; } else if (unknown) { av = "unknown"; }
+    else if (rec) { av = "listening"; } else if (busy) { av = "thinking"; } else if (errored) { av = "error"; }
+    else { av = SERVER_STATES[srv.state] ? srv.state : "unknown"; }
+    label = { idle: BN.ready, listening: BN.listen, thinking: BN.think, speaking: BN.write, error: BN.error, stopped: BN.stopped, unknown: BN.unknown }[av];
+    if (av === "thinking" && busy) { label += " " + secs() + "s"; }
+    avatar.className = "avatar av-" + av;
+    statusEl.textContent = label;
+    if (kill) { banner.textContent = "KILL SWITCH ACTIVE - nothing will run"; banner.className = "kill"; }
+    else if (expired) { banner.textContent = EXPIRED; banner.className = "expired"; }
+    else if (unknown) { banner.textContent = "STATE UNKNOWN - ULTRON status is not confirmed"; banner.className = "unknown"; }
+    else { banner.textContent = ""; banner.className = "hidden"; }
+    mic.textContent = sttBusy ? "..." : (rec ? BN.listen : BN.mic);
+  }
+
+  function poll() {
+    fetch("/state", { headers: { "X-Ultron-Token": token }, cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) { expired = true; netdown = false; return null; }
+        if (!r.ok) { netdown = true; return null; }
+        expired = false; netdown = false;
+        return r.json();
+      })
+      .then(function (d) {
+        if (d) { srv = { state: SERVER_STATES[d.state] ? d.state : "unknown", kill: (d.kill === "active" || d.kill === "clear") ? d.kill : "unknown" }; }
+        render();
+      })
+      .catch(function () { netdown = true; render(); })
+      .then(function () { window.setTimeout(poll, expired ? 3000 : 500); });
+  }
+
+  function finish() {
+    busy = false;
+    ctl = null;
+    if (ticker !== null) { window.clearInterval(ticker); ticker = null; }
+    send.disabled = false;
+    render();
+    msg.focus();
+  }
+
   function submit() {
     var text = msg.value.trim();
-    if (!text || busy) { return; }
+    var id;
+    if (!text || busy || halted) { return; }
     busy = true;
+    errored = false;
     send.disabled = true;
     msg.value = "";
     add("u", text);
+    id = ++turnId;
+    ctl = new AbortController();
+    t0 = Date.now();
+    ticker = window.setInterval(render, 1000);
+    render();
     fetch("/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Ultron-Token": token },
       body: JSON.stringify({ text: text }),
-      cache: "no-store"
+      cache: "no-store",
+      signal: ctl.signal
     })
-      .then(function (r) { if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); })
+      .then(function (r) {
+        if (r.status === 401) { expired = true; throw new Error("expired"); }
+        if (!r.ok) { throw new Error("HTTP " + r.status); }
+        return r.json();
+      })
       .then(function (d) {
         var i, s, line;
+        if (id !== turnId) { return; }
         for (i = 0; i < d.steps.length; i++) {
           s = d.steps[i];
           line = "tool " + s.tool + " " + s.detail + " -> " + (s.decision === "allow" ? "allowed by broker" : "DENIED by broker: " + s.reason_code);
           add(s.decision === "allow" ? "t" : "t deny", line);
         }
         add("a", d.reply);
-        if (d.model) { add("t", "model: " + d.model); }
+        if (d.model) { add("t", "model: " + d.model + " \u00b7 " + Number(d.elapsed || 0).toFixed(1) + "s"); }
       })
-      .catch(function (e) { add("t deny", "No answer from ULTRON (" + e.message + "). It may have been stopped or killed."); })
-      .then(function () { busy = false; send.disabled = false; msg.focus(); });
+      .catch(function (e) {
+        if (id !== turnId) { return; }
+        if (expired) { add("t deny", EXPIRED); return; }
+        errored = true;
+        add("t deny", "No answer from ULTRON (" + e.message + ") after " + secs() + "s. It may have been stopped or killed.");
+      })
+      .then(function () { if (id === turnId) { finish(); } });
   }
-
-  var mic = document.getElementById("mic");
-  var rec = null;
-  var MAX_SAMPLES = 16000 * 60;
 
   function micToggle() {
     if (rec) { recStop(); } else if (!mic.disabled) { micStart(); }
@@ -78,7 +166,7 @@
           mute.connect(ctx.destination);
           rec = r;
           mic.classList.add("rec");
-          mic.textContent = "REC";
+          render();
         }).catch(function (e) {
           stream.getTracks().forEach(function (t) { t.stop(); });
           if (ctx) { ctx.close(); }
@@ -86,7 +174,7 @@
         });
       })
       .catch(function (e) { add("t deny", "Microphone not started (" + (e && e.name ? e.name : "error") + ")."); })
-      .then(function () { mic.disabled = false; });
+      .then(function () { mic.disabled = false; render(); });
   }
 
   function recStop() {
@@ -96,8 +184,7 @@
     r.stream.getTracks().forEach(function (t) { t.stop(); });
     r.ctx.close();
     mic.classList.remove("rec");
-    mic.textContent = "MIC";
-    if (r.n < 1600) { add("t", "Recording too short, nothing sent."); return; }
+    if (r.n < 1600) { add("t", "Recording too short, nothing sent."); render(); return; }
     pcm = new Int16Array(Math.min(r.n, MAX_SAMPLES));
     for (i = 0; i < r.chunks.length && off < pcm.length; i++) {
       for (j = 0; j < r.chunks[i].length && off < pcm.length; j++) {
@@ -108,30 +195,49 @@
     }
     r.chunks = [];
     mic.disabled = true;
-    mic.textContent = "...";
+    sttBusy = true;
+    render();
     fetch("/stt", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Ultron-Token": token }, body: pcm.buffer, cache: "no-store" })
-      .then(function (resp) { if (!resp.ok) { throw new Error(resp.status === 429 ? "busy, try again" : "HTTP " + resp.status); } return resp.json(); })
+      .then(function (resp) {
+        if (resp.status === 401) { expired = true; throw new Error("expired"); }
+        if (!resp.ok) { throw new Error(resp.status === 429 ? "busy, try again" : "HTTP " + resp.status); }
+        return resp.json();
+      })
       .then(function (d) {
         msg.value = (msg.value ? msg.value + " " : "") + d.text;
         add("t", "Transcript (" + (d.language || "?") + ", " + d.duration + " s) is in the box. Check it, edit it, then press SEND yourself.");
         msg.focus();
       })
-      .catch(function (e) { add("t deny", "Speech-to-text failed (" + e.message + "). Nothing was sent."); })
-      .then(function () { mic.disabled = false; mic.textContent = "MIC"; });
+      .catch(function (e) { add("t deny", expired ? EXPIRED : "Speech-to-text failed (" + e.message + "). Nothing was sent."); })
+      .then(function () { mic.disabled = false; sttBusy = false; render(); });
   }
 
   function stop() {
+    if (halted) { return; }
+    if (busy) {   // while a request is pending STOP only cancels the wait; press it again when idle to stop the engine
+      turnId++;
+      if (ctl) { ctl.abort(); }
+      add("t deny", "Request cancelled. The model may still be finishing in the background; a new ask may answer busy until it ends (at most the model time limit).");
+      finish();
+      return;
+    }
     fetch("/stop", { method: "POST", headers: { "X-Ultron-Token": token }, cache: "no-store" })
-      .then(function () { add("t deny", "ULTRON engine stopped. Close this tab. (The broker is stopped by the run window or stop-ultron.ps1.)"); })
+      .then(function (r) {
+        if (r.status === 401) { expired = true; render(); add("t deny", EXPIRED); return; }
+        add("t deny", "ULTRON engine stopped. Close this tab. (The broker is stopped by the run window or stop-ultron.ps1.)");
+      })
       .catch(function () { add("t deny", "Could not reach ULTRON; it may already be stopped."); });
     send.disabled = true;
-    busy = true;
+    halted = true;
   }
 
   document.getElementById("stop").addEventListener("click", stop);
   send.addEventListener("click", submit);
   mic.addEventListener("click", micToggle);
   msg.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { submit(); } });
-  add("a", "ULTRON v0.1 ready. Type: list files, read <name>, create <name> with <text>.");
+  document.addEventListener("visibilitychange", function () { document.body.classList.toggle("paused", document.hidden); });
+  add("a", "ULTRON v0.2 ready. Type: list files, read <name>, create <name> with <text>.");
+  render();
+  poll();
   msg.focus();
 })();

@@ -2,7 +2,7 @@
 
 Browser-facing rules are the orb gateway's (DL-055/056): exact Host, foreign Origin and cross-site fetch refused, per-start token
 compared with hmac.compare_digest, security headers (CSP etc.) on EVERY response, assets in memory and SHA-256 pinned (a mismatch
-refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /orb.js /orb.css, GET /state (token), POST /chat (token), POST /stt (token; raw PCM to the local STT service, text back, never a chat turn), POST /stop (token; only when the
+refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /stt-worklet.js, GET /state (token), POST /chat (token), POST /stt (token; raw PCM to the local STT service, text back, never a chat turn), POST /stop (token; only when the
 engine process gave an on_stop callback: the owner's way to end the engine).
 This module never imports the broker or the pipe: the engine object it is given is its only way to anything.
 """
@@ -22,8 +22,6 @@ _ASSETS = {
     "/": ("chat.html", "text/html; charset=utf-8"),
     "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
     "/chat.css": ("chat.css", "text/css; charset=utf-8"),
-    "/orb.js": ("orb.js", "text/javascript; charset=utf-8"),
-    "/orb.css": ("orb.css", "text/css; charset=utf-8"),
     "/stt-worklet.js": ("stt-worklet.js", "text/javascript; charset=utf-8"),
 }
 STATES = ("idle", "listening", "thinking", "speaking", "killed", "unknown")
@@ -51,7 +49,10 @@ def _clean_reply(r) -> dict:
         steps.append({k: str(s.get(k, ""))[:80] for k in ("tool", "decision", "reason_code")})
         a = s.get("args")
         steps[-1]["detail"] = str(a.get("path", "") if isinstance(a, dict) else "")[:200]
-    return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed")), "model": str(r.get("model") or "")[:120]}
+    el = r.get("elapsed")
+    el = round(float(el), 1) if isinstance(el, (int, float)) and not isinstance(el, bool) and 0 <= el < 1e300 and el == el else 0.0   # nan, bool, negative: 0
+    return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed")), "model": str(r.get("model") or "")[:120],
+            "elapsed": min(el, 9999.0)}
 
 
 class _Server(ThreadingHTTPServer):

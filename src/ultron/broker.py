@@ -59,7 +59,7 @@ class Broker:
         self.computer: Any = None  # M4: broker_computer.Computer (policy/computer.json) or None = app.open/folder.open/file.search denied
         self.launcher: Any = None  # M4: broker_launch.Launcher, built lazily on the first allowed launch (tests inject a fake)
         self.sampler: Callable[[], dict] = lambda: broker_computer.sample(os.fspath(self.workspace_root))
-        self.llm_timeout: float = 40.0  # S1: total seconds the broker waits for one llm.ask; the pipe serves one connection at a time
+        self.llm_timeout: Optional[float] = None  # seconds the broker waits for one llm.ask; None (production) = the gateway budget (policy/llm.json timeout_seconds) + 10; tests set a number
         self._audit_lock = threading.Lock()  # an abandoned llm.ask worker writes audit records while the main thread serves the next request
         self._llm_lock = threading.Lock()  # held while a (possibly abandoned) provider call is still running
         self.llm: Any = None  # S1: LlmGateway, built by the service; None = llm.ask denied
@@ -216,6 +216,15 @@ class Broker:
         return bool(messages) and all(isinstance(m, dict) and set(m) == {"role", "content"} and m["role"] in MSG_ROLES
                                       and isinstance(m["content"], str) for m in messages)
 
+    def _llm_wait(self) -> float:
+        if self.llm_timeout is not None:
+            return self.llm_timeout
+        try:
+            from ultron.llm_gateway import BROKER_MARGIN_SECONDS
+            return float(self.llm.guard.limits.provider_timeout) + BROKER_MARGIN_SECONDS
+        except Exception:   # noqa: BLE001  a gateway without a guard: the old fixed wait
+            return 40.0
+
     def _llm_ask(self, tid: str, messages: list) -> dict[str, Any]:
         """Run the gateway call in a worker and wait at most llm_timeout. A call that overruns is abandoned (its own provider timeout ends it
         soon after) and keeps _llm_lock until it ends, so a second llm.ask answers E_LLM_BUSY instead of running beside it."""
@@ -235,7 +244,7 @@ class Broker:
         except Exception:   # noqa: BLE001  never leak the lock
             self._llm_lock.release()
             return {"ok": False, "error": "E_LLM_UNAVAILABLE"}
-        t.join(self.llm_timeout)
+        t.join(self._llm_wait())
         if t.is_alive():
             discard.set()   # shortcut: a reply that passes the gateway's discard check just before this set (milliseconds: SQLite + audit write) is still audited ok
         return box.get("out") or {"ok": False, "error": "E_LLM_TIMEOUT"}

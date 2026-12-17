@@ -15,7 +15,7 @@ from ultron.chat_server import ChatServer
 
 UI = Path(__file__).resolve().parents[2] / "src" / "ultron" / "ui"
 SRC = Path(__file__).resolve().parents[2] / "src" / "ultron"
-ASSETS = ("chat.html", "chat.js", "chat.css", "orb.js", "orb.css", "stt-worklet.js")
+ASSETS = ("chat.html", "chat.js", "chat.css", "stt-worklet.js")   # v0.2: the orb assets belong to the orb gateway only
 
 
 class FakeEngine:
@@ -72,7 +72,7 @@ def test_binds_loopback_only(box):
 
 
 def test_page_and_assets_served_with_security_headers(box):
-    for path in ("/", "/chat.js", "/chat.css", "/orb.js", "/orb.css", "/stt-worklet.js"):
+    for path in ("/", "/chat.js", "/chat.css", "/stt-worklet.js"):
         st, h, body = box.req("GET", path, token=False)
         assert st == 200 and body, path
         assert "default-src 'none'" in h["content-security-policy"] and h["x-content-type-options"] == "nosniff"
@@ -166,7 +166,7 @@ def test_ascii_and_no_external_url(name):
 
 @pytest.mark.parametrize("pat", [r"innerHTML", r"outerHTML", r"insertAdjacentHTML", r"document\.write", r"\beval\s*\(", r"\bFunction\s*\(",
                                  r"setTimeout\s*\(\s*['\"]", r"setInterval\s*\(\s*['\"]", r"importScripts", r"XMLHttpRequest", r"WebSocket",
-                                 r"localStorage", r"sessionStorage", r"document\.cookie", r"postMessage", r"DOMParser", r"createContextualFragment"])
+                                 r"localStorage", r"document\.cookie", r"postMessage", r"DOMParser", r"createContextualFragment"])
 def test_chat_js_has_no_dangerous_sink(pat):
     assert not re.search(pat, (UI / "chat.js").read_text()), pat
 

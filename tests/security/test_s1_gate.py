@@ -40,7 +40,7 @@ def test_s1_1_engine_has_no_code_path_to_a_model_api_except_the_broker():
         txt = (SRC / name).read_text(encoding="utf-8")
         assert "llm_provider" not in txt and "llm_gateway" not in txt and "llm_guard" not in txt, name
     cfg = json.loads((ROOT / "policy" / "llm.json").read_text(encoding="utf-8"))
-    assert set(cfg) == {"base_url", "model", "key_env", "limits"} and cfg["key_env"] == "ULTRON_LLM_KEY"
+    assert set(cfg) == {"base_url", "model", "key_env", "timeout_seconds", "limits"} and cfg["key_env"] == "ULTRON_LLM_KEY"
     assert cfg["base_url"] == "" or cfg["base_url"].startswith(("https://", "http://127.0.0.1", "http://localhost"))
 
 

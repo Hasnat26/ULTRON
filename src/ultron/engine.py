@@ -110,9 +110,11 @@ class Engine:
         nonce = self._nonce()
         messages = [{"role": "user", "content": text}]
         reply = ""
+        waited = 0.0
         for _ in range(self.max_steps + 1):
             try:
                 out = self.model.next(messages)
+                waited += float(getattr(self.model, "last_elapsed", 0.0) or 0.0)
             except Exception as exc:   # noqa: BLE001
                 reply = f"The model failed ({type(exc).__name__})."
                 break
@@ -142,4 +144,4 @@ class Engine:
                              "reason_code": dec.get("reason_code"), "result": result, "data": self._wrap(nonce, tool, dec, result)})
         self._speak_until = time.monotonic() + self._speak_seconds
         self._set("speaking")
-        return {"reply": reply[:MAX_REPLY], "steps": steps, "killed": False, "model": getattr(self.model, "last_model", "") or ""}
+        return {"reply": reply[:MAX_REPLY], "steps": steps, "killed": False, "model": getattr(self.model, "last_model", "") or "", "elapsed": round(waited, 1)}

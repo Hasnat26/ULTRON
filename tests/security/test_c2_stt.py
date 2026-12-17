@@ -319,7 +319,7 @@ def test_stt_language_default_bn_and_configurable():
 
 def test_make_transcribe_passes_language_to_engine():
     from ultron.stt.service import make_transcribe
-    import numpy as np
+    np = pytest.importorskip("numpy")   # numpy is not in .venv (pre-existing env gap, unrelated to v0.2)
     seen = {}
 
     class Eng:

@@ -1,16 +1,82 @@
-#chat { position: fixed; left: 50%; transform: translateX(-50%); bottom: 9vh; width: min(760px, 94vw); max-height: 62vh; display: flex; flex-direction: column; font-family: Consolas, "Courier New", monospace; color: #ffd9a0; }
-#log { overflow-y: auto; padding: 0.5rem; background: rgba(5, 3, 2, 0.72); border: 1px solid #6b3a00; border-bottom: 0; min-height: 4rem; }
-.m { margin: 0.4rem 0; white-space: pre-wrap; word-break: break-word; }
-.u { color: #ffffff; }
-.u::before { content: "> "; color: #ff8a00; }
-.a { color: #ffb347; }
-.t { color: #9a7a4a; font-size: 0.85rem; }
-.t.deny { color: #ff6b5e; }
+:root { --bg: #080B10; --panel: #151C26; --panel2: #10151D; --line: #283442; --crimson: #FF304C; --blue: #35A5FF; --green: #30DCA0; --amber: #FFB547; --text: #E4EAF2; --dim: #8996A6; --eye: #8a2236; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Segoe UI", "Nirmala UI", system-ui, sans-serif; overflow: hidden; }
+body { display: flex; flex-direction: column; align-items: center; }
+#banner { width: 100%; padding: 0.55rem 1rem; text-align: center; font-weight: 600; letter-spacing: 0.05em; border-bottom: 1px solid var(--line); }
+#banner.hidden { display: none; }
+#banner.kill { background: #3a0a12; color: #ff8a98; border-color: var(--crimson); }
+#banner.unknown, #banner.expired { background: #33260c; color: var(--amber); border-color: var(--amber); }
+#top { width: min(820px, 94vw); display: flex; align-items: baseline; gap: 0.8rem; padding: 0.7rem 0 0.2rem; }
+#logo { font-weight: 700; letter-spacing: 0.35em; color: var(--text); }
+#sub { color: var(--dim); font-size: 0.8rem; }
+#stage { display: flex; flex-direction: column; align-items: center; flex: 0 0 auto; padding: 0.4rem 0 0.2rem; }
+#status { min-height: 1.6rem; margin-top: 0.2rem; font-size: 1.05rem; letter-spacing: 0.08em; color: var(--text); }
+
+/* avatar: original geometric android face (no film likeness), plain CSS/SVG, state classes av-* set by chat.js from real state */
+.avatar svg { display: block; }
+.avatar .ring { fill: none; stroke: var(--line); stroke-width: 1.5; transform-box: fill-box; transform-origin: center; }
+.avatar .r1 { stroke-dasharray: 3 9; }
+.avatar .r2 { stroke-dasharray: 40 18 6 18; }
+.avatar .head { fill: url(#gm); stroke: var(--line); stroke-width: 2; }
+.avatar .plate { fill: #1b2430; stroke: var(--line); stroke-width: 1.5; }
+.avatar .trace { fill: none; stroke: var(--eye); stroke-width: 1.5; opacity: 0.7; }
+.avatar .eye { fill: var(--eye); opacity: 0.9; transform-box: fill-box; transform-origin: center; }
+.avatar .mouth { fill: var(--eye); opacity: 0.5; transform-box: fill-box; transform-origin: center; }
+.avatar .scan rect { fill: var(--blue); opacity: 0; }
+
+.av-idle { --eye: #8a2236; }
+.av-idle .eye { animation: breathe 5s ease-in-out infinite; }
+.av-idle .r2 { animation: spin 90s linear infinite; }
+
+.av-listening { --eye: #FF304C; }
+.av-listening .eye { opacity: 1; }
+.av-listening .r1 { stroke: var(--crimson); animation: pulse 1.2s ease-in-out infinite; }
+.av-listening .trace { opacity: 1; }
+
+.av-thinking { --eye: #35A5FF; }
+.av-thinking .r1 { stroke: var(--blue); animation: spin 14s linear infinite; }
+.av-thinking .r2 { stroke: var(--blue); animation: spin 8s linear infinite reverse; }
+.av-thinking .scan rect { opacity: 0.7; animation: scan 2.2s ease-in-out infinite; }
+
+.av-speaking { --eye: #FF304C; }
+.av-speaking .eye { opacity: 1; }
+.av-speaking .mouth { opacity: 1; animation: talk 0.45s ease-in-out infinite; }
+.av-speaking .r1 { stroke: var(--crimson); }
+
+.av-error { --eye: #FFB547; }
+.av-error .eye { opacity: 1; animation: pulse 1.6s ease-in-out infinite; }
+.av-error .r1, .av-error .r2 { stroke: var(--amber); }
+
+.av-stopped { --eye: #5c6672; }
+.av-stopped .eye, .av-stopped .mouth, .av-stopped .trace { opacity: 0.5; }
+
+.av-unknown { --eye: #4b5666; }
+.av-unknown .r1, .av-unknown .r2 { stroke-dasharray: 2 8; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes breathe { 0%, 100% { opacity: 0.55; } 50% { opacity: 0.95; } }
+@keyframes scan { 0% { transform: translateY(0); } 50% { transform: translateY(150px); } 100% { transform: translateY(0); } }
+@keyframes talk { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(2.4); } }
+@media (prefers-reduced-motion: reduce) { .avatar *, .avatar { animation: none !important; transition: none !important; } }
+.paused .avatar * { animation-play-state: paused !important; }
+
+/* chat */
+#chat { width: min(820px, 94vw); flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding-bottom: 1rem; }
+#log { flex: 1 1 auto; overflow-y: auto; padding: 0.6rem 0.8rem; background: var(--panel2); border: 1px solid var(--line); border-bottom: 0; min-height: 4rem; }
+.m { margin: 0.4rem 0; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+.u { color: var(--text); }
+.u::before { content: "> "; color: var(--crimson); }
+.a { color: #cfe3ff; }
+.t { color: var(--dim); font-size: 0.85rem; }
+.t.deny { color: var(--amber); }
 #bar { display: flex; }
-#msg { flex: 1; padding: 0.7rem; background: #0b0603; color: #ffd9a0; border: 1px solid #ff8a00; font: inherit; outline: none; }
-#send { padding: 0 1.2rem; background: #ff8a00; color: #050302; border: 0; font: inherit; font-weight: bold; cursor: pointer; }
-#send:disabled { background: #6b3a00; cursor: default; }
-#stop { padding: 0 1rem; background: #3a0a0a; color: #ff6b5e; border: 1px solid #ff3b30; font: inherit; cursor: pointer; }
-#mic { padding: 0 1rem; background: #0b0603; color: #ffb347; border: 1px solid #ff8a00; font: inherit; cursor: pointer; }
-#mic.rec { background: #b00020; color: #ffffff; border-color: #ff3b30; }
-#mic:disabled { color: #6b3a00; cursor: default; }
+#msg { flex: 1; padding: 0.7rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); font: inherit; outline: none; }
+#msg:focus, button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 0 1rem; }
+#send { background: var(--crimson); color: #fff; border-color: var(--crimson); font-weight: 700; }
+#send:disabled { background: #5a1a26; border-color: #5a1a26; cursor: default; }
+#stop { background: #2a0d14; color: #ff8a98; border-color: var(--crimson); }
+#mic.rec { background: #5a1a26; color: #fff; border-color: var(--crimson); }
+#mic:disabled { color: var(--dim); cursor: default; }
+@media (max-width: 560px) { #sub { display: none; } .avatar svg { width: 150px; height: 150px; } }

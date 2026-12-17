@@ -2,19 +2,36 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ULTRON</title>
-<link rel="stylesheet" href="/orb.css">
 <link rel="stylesheet" href="/chat.css">
 </head>
 <body>
-<canvas id="orb" width="900" height="900"></canvas>
-<div id="kill-banner" role="alert">KILL SWITCH ACTIVE OR STATE UNKNOWN</div>
-<div id="status">UNKNOWN</div>
-<div id="chat">
-<div id="log" aria-live="polite"></div>
-<div id="bar"><input id="msg" type="text" maxlength="2000" autocomplete="off" placeholder="list files | read name.txt | create name.txt with text"><button id="mic" type="button" title="Record, press again to stop. The text lands in the box; you press SEND yourself.">MIC</button><button id="send" type="button">SEND</button><button id="stop" type="button">STOP</button></div>
+<div id="banner" class="hidden" role="alert"></div>
+<header id="top"><span id="logo">ULTRON</span><span id="sub">Obsidian Command Interface</span></header>
+<main id="stage">
+<div id="avatar" class="avatar av-unknown" role="img" aria-label="ULTRON avatar">
+<svg viewBox="0 0 240 240" width="220" height="220" focusable="false" aria-hidden="true">
+<defs>
+<linearGradient id="gm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a3442"/><stop offset="1" stop-color="#10151d"/></linearGradient>
+</defs>
+<circle class="ring r1" cx="120" cy="120" r="114"/>
+<circle class="ring r2" cx="120" cy="120" r="102"/>
+<g class="scan"><rect x="52" y="40" width="136" height="3"/></g>
+<polygon class="head" points="120,26 186,54 198,120 178,186 120,212 62,186 42,120 54,54"/>
+<polygon class="plate" points="120,38 172,60 120,76 68,60"/>
+<path class="trace" d="M62 150 L86 150 L96 160 M178 150 L154 150 L144 160 M120 76 L120 96"/>
+<polygon class="eye eye-l" points="70,104 106,98 108,114 78,120"/>
+<polygon class="eye eye-r" points="170,104 134,98 132,114 162,120"/>
+<rect class="mouth" x="100" y="160" width="40" height="6" rx="2"/>
+</svg>
 </div>
+<div id="status" aria-live="polite">&#x985;&#x99C;&#x9BE;&#x09A8;&#x9BE;</div>
+</main>
+<section id="chat">
+<div id="log" aria-live="polite"></div>
+<div id="bar"><input id="msg" type="text" maxlength="2000" autocomplete="off" placeholder="list files | read name.txt | create name.txt with text"><button id="mic" type="button" title="Record, press again to stop. The text lands in the box; you press SEND yourself.">&#x9AE;&#x9BE;&#x987;&#x995;</button><button id="send" type="button">SEND</button><button id="stop" type="button" title="While ULTRON is thinking: cancel the wait. Otherwise: stop the engine.">STOP</button></div>
+</section>
 <script src="/chat.js"></script>
-<script src="/orb.js"></script>
 </body>
 </html>
