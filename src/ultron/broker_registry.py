@@ -42,6 +42,8 @@ REGISTRY: dict[str, ToolSpec] = {
     "fs.list": ToolSpec("fs.list", 1, {"path": str}),
     "fs.read": ToolSpec("fs.read", 1, {"path": str, "max_bytes": int}),
     "fs.create": ToolSpec("fs.create", 2, {"path": str, "content": str}),
+    "task.open": ToolSpec("task.open", 0, {}),                    # S1: broker mints the task id (contract detail 13)
+    "llm.ask": ToolSpec("llm.ask", 1, {"messages": list}),        # S1: the only model-call path
 }
 
 

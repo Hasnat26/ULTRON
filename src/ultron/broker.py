@@ -7,9 +7,12 @@ redacted), executors. Standard library only.
 from __future__ import annotations
 
 import os
+import secrets
 import stat
 import sys
+import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -20,6 +23,9 @@ ENFORCEMENT_POINT = "broker"
 ALLOW = "OK"  # contract detail 1
 INTERNAL = "E_INTERNAL_ERROR"  # plan v1.3 contract item 9: any unexpected Exception inside the broker
 MIN_PYTHON = (3, 12)
+TASK_TABLE_MAX = 4096
+TASK_TTL_SECONDS = 600  # PROPOSED: a broker-issued task id stops working after this
+MSG_ROLES = frozenset({"system", "user", "assistant"})
 
 
 def require_python(version_info) -> None:
@@ -47,6 +53,9 @@ class Broker:
         self.kill_state_path = kill_state_path
         self.secret_paths = tuple(secret_paths)
         self._tasks = broker_taint.TaskTable()  # S5.4: in-memory, record-only; not a check or side effect
+        self._open: OrderedDict[str, float] = OrderedDict()  # S1: broker-issued task ids (in memory: a restart forgets them = refused)
+        self._now: Callable[[], float] = time.monotonic
+        self.llm: Any = None  # S1: LlmGateway, built by the service; None = llm.ask denied
         self.audit_chain: Any = None  # DL-061: set by the service to an AuditChain; None = unchained records (tests, legacy)
 
     def append_audit(self, record: dict[str, Any]) -> bool:
@@ -92,6 +101,21 @@ class Broker:
         except Rejected as exc:
             return "deny", exc.reason_code, None
         args = req["args"]
+        if spec.name == "task.open":                              # no path: branch before the path guard
+            if req["task_id"] != "new":
+                return "deny", "E_SCHEMA_INVALID", None
+            if req["origin"] != "user":                           # a turn is opened by the user's chat, never by the model
+                return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+            return "allow", ALLOW, self._open_task
+        if spec.name == "llm.ask":
+            gw = self.llm
+            if gw is None or not gw.registry.confirmed():
+                return "deny", "E_LLM_NOT_CONFIRMED", None
+            if req["origin"] != "user":                           # the model or a document may not spend calls
+                return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+            if not self._task_is_open(req["task_id"]):
+                return "deny", "E_TASK_UNKNOWN", None
+            return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"])
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
         if verdict.reason is not None:
             return "deny", verdict.reason, None
@@ -110,6 +134,42 @@ class Broker:
         if spec.name == "fs.create":
             return "allow", ALLOW, lambda: broker_tools.fs_create(resolved, args["content"])
         return "deny", "E_UNREGISTERED_TOOL", None  # registry and executors out of step: fail closed
+
+    # -- S1 executors ---------------------------------------------------------------------------------
+
+    def _task_is_open(self, tid: str) -> bool:
+        t = self._open.get(tid)
+        if t is None:
+            return False
+        if self._now() - t > TASK_TTL_SECONDS:
+            self._open.pop(tid, None)
+            return False
+        return True
+
+    def _open_task(self) -> dict[str, Any]:
+        tid = secrets.token_hex(16)
+        self._open[tid] = self._now()
+        while len(self._open) > TASK_TABLE_MAX:
+            self._open.popitem(last=False)
+        return {"ok": True, "task_id": tid}
+
+    def _llm_ask(self, tid: str, messages: list) -> dict[str, Any]:
+        from ultron.llm_gateway import GatewayRefused
+        from ultron.llm_guard import GuardRefused
+        from ultron.llm_provider import ProviderError
+        ok = bool(messages) and all(isinstance(m, dict) and set(m) == {"role", "content"} and m["role"] in MSG_ROLES
+                                    and isinstance(m["content"], str) for m in messages)
+        if not ok:
+            return {"ok": False, "error": "E_SCHEMA_INVALID"}
+        try:
+            rep = self.llm.ask(tid, messages)
+        except (GuardRefused, GatewayRefused) as e:
+            return {"ok": False, "error": e.code}
+        except ProviderError as e:
+            return {"ok": False, "error": str(e).split(":")[0].split(" ")[0][:40] or "E_PROVIDER"}
+        except Exception:   # noqa: BLE001  e.g. the gateway's audit write failed: fail closed, no detail
+            return {"ok": False, "error": "E_LLM_UNAVAILABLE"}
+        return {"ok": True, "text": rep.text, "model": rep.model}
 
     # -- entry point ----------------------------------------------------------------------------------
 
