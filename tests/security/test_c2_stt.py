@@ -264,17 +264,30 @@ def test_mic_path_never_sends_or_calls_chat():
     assert "msg.value" in mic_src   # the transcript lands in the editable box
 
 
-def test_engine_main_wires_stt_only_when_env_is_complete(monkeypatch, tmp_path):
+def test_engine_main_wires_stt_only_when_port_and_token_are_valid(tmp_path):
     from ultron import engine_main
-    monkeypatch.delenv("ULTRON_STT_PORT", raising=False)
-    monkeypatch.delenv("ULTRON_STT_TOKEN", raising=False)
-    assert engine_main.build("t" * 43, "stub", workspace=str(tmp_path))[0].stt is None
-    monkeypatch.setenv("ULTRON_STT_PORT", "5555")
-    monkeypatch.setenv("ULTRON_STT_TOKEN", "short")   # too short: still off
-    assert engine_main.build("t" * 43, "stub", workspace=str(tmp_path))[0].stt is None
-    monkeypatch.setenv("ULTRON_STT_TOKEN", "s" * 43)
-    c = engine_main.build("t" * 43, "stub", workspace=str(tmp_path))[0].stt
+    ws = str(tmp_path)
+    assert engine_main.build("t" * 43, "stub", workspace=ws)[0].stt is None
+    assert engine_main.build("t" * 43, "stub", workspace=ws, stt_port=5555, stt_token="short")[0].stt is None   # token too short: off
+    assert engine_main.build("t" * 43, "stub", workspace=ws, stt_port=0, stt_token="s" * 43)[0].stt is None
+    c = engine_main.build("t" * 43, "stub", workspace=ws, stt_port=5555, stt_token="s" * 43)[0].stt
     assert c is not None and c.port == 5555
+
+
+def test_service_main_accepts_token_with_bom_and_serves_fake():
+    import subprocess
+    code = "import sys;sys.path.insert(0,r'%s');from ultron.stt.service import main;sys.exit(main(fake=True))" % (ROOT / "src")
+    p = subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        p.stdin.write(b"\xef\xbb\xbf" + b"k" * 43 + b"\r\n")
+        p.stdin.flush()
+        line = p.stdout.readline().decode()
+        m = re.match(r"ULTRON-STT READY port=(\d+)\s*$", line)
+        assert m and "k" * 43 not in line
+        st, body = _req(int(m.group(1)), "POST", "/transcribe", PCM, OCT, token="k" * 43)
+        assert st == 200 and json.loads(body)["text"] == "fake transcript"
+    finally:
+        p.kill()
 
 
 def test_busy_service_is_429_not_500(chat, stt_service):

@@ -30,12 +30,12 @@ def make_model(spec: str):
     raise ValueError("model spec must be 'stub' or 'ollama:<model name>'")
 
 
-def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None):
+def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None, stt_port: int = 0, stt_token: str = ""):
     engine = Engine(broker or BrokerClient(), make_model(model_spec), workspace)
     stt = None
-    if os.environ.get("ULTRON_STT_PORT", "").isdigit() and len(os.environ.get("ULTRON_STT_TOKEN", "")) >= 32:   # optional C2 voice input
+    if isinstance(stt_port, int) and 1024 <= stt_port <= 65535 and isinstance(stt_token, str) and len(stt_token) >= 32:   # optional C2 voice input
         from ultron.stt.client import SttClient
-        stt = SttClient(int(os.environ["ULTRON_STT_PORT"]), os.environ["ULTRON_STT_TOKEN"])
+        stt = SttClient(stt_port, stt_token)
     return ChatServer(engine, token, on_stop, stt=stt), engine
 
 
@@ -43,7 +43,8 @@ def _stop_soon() -> None:
     threading.Timer(0.4, lambda: os._exit(0)).start()
 
 
-def main(token: str, model_spec: str = "stub", test_pipe: str | None = None, test_workspace: str | None = None) -> int:
+def main(token: str, model_spec: str = "stub", test_pipe: str | None = None, test_workspace: str | None = None,
+         stt_port: int = 0, stt_token: str = "") -> int:
     if not isinstance(token, str) or len(token) < 32:
         sys.stderr.write("ULTRON-ENGINE STARTUP FAIL token: missing or too short\n")
         return 2
@@ -54,7 +55,7 @@ def main(token: str, model_spec: str = "stub", test_pipe: str | None = None, tes
             if not _TEST_PIPE.match(test_pipe) or not test_workspace or ".pytest_tmp" not in test_workspace:
                 raise ValueError("test arguments refused")
             broker, ws = BrokerClient(test_pipe), test_workspace
-        srv, _ = build(token, model_spec, broker, ws, _stop_soon)
+        srv, _ = build(token, model_spec, broker, ws, _stop_soon, stt_port, stt_token)
         port = srv.start()
     except Exception as exc:   # noqa: BLE001
         sys.stderr.write("ULTRON-ENGINE STARTUP FAIL %s: %s\n" % (type(exc).__name__, re.sub(r"[^\x20-\x7e]", "?", str(exc))[:200]))

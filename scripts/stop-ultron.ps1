@@ -62,6 +62,21 @@ if ($bpid -gt 0) {
         } finally { [void][UltronStop]::CloseHandle($h) }
     }
 }
+# STT service (runs as you, DL-088): stopped only if the pid's image is exactly the STT venv python; its child (the base python) goes with it (taskkill /T)
+$SttPy = "$Repo\runtime\python-stt\Scripts\python.exe"
+$spid = 0; if ($run.PSObject.Properties.Name -contains 'sttPid') { $spid = [int]$run.sttPid }
+if ($spid -gt 0) {
+    $h = [UltronStop]::OpenProcess(0x101001, $false, [uint32]$spid)
+    if ($h -eq [IntPtr]::Zero) { Write-Host "STT: pid $spid is not running." }
+    else {
+        try {
+            $sb = New-Object Text.StringBuilder 520; $n = [uint32]520
+            [void][UltronStop]::QueryFullProcessImageNameW($h, 0, $sb, [ref]$n)
+            if (-not [string]::Equals($sb.ToString(), $SttPy, [StringComparison]::OrdinalIgnoreCase)) { Write-Host "STT: pid $spid is now another program ($($sb.ToString())); NOT touched." }
+            else { [void](& taskkill.exe /PID $spid /T /F 2>&1); [void][UltronStop]::WaitForSingleObject($h, 5000); Write-Host "STT: stopped (pid $spid)." }
+        } finally { [void][UltronStop]::CloseHandle($h) }
+    }
+}
 # the bootstrap files (they hold the token) can only be deleted once the processes have ended
 for ($i = 0; $i -lt 20; $i++) {
     $left = @(Get-ChildItem -LiteralPath "$Repo\logs" -Filter "ultron-run-$($run.stamp).*.in" -ErrorAction SilentlyContinue)

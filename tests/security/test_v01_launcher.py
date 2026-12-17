@@ -119,9 +119,19 @@ def test_full_start_chat_stop(root):
         assert any(x.get("origin") == "model" and x.get("tool") == "fs.create" and x["decision"] == "allow" for x in recs)
         assert any(x.get("origin") == "model" and x["decision"] == "deny" for x in recs)
         assert post("/stop", tok="wrong")[0] == 401
+        # C2 voice: the launcher started the STT service (test mode = fake transcriber) and wired it into the engine
+        assert run["sttPid"] > 0 and alive(run["sttPid"]) and "sttToken" not in run
+        c = http.client.HTTPConnection("127.0.0.1", run["port"], timeout=15)
+        c.request("POST", "/stt", b"\x01\x00" * 1600, {"X-Ultron-Token": run["token"], "Content-Type": "application/octet-stream"})
+        resp = c.getresponse()
+        assert resp.status == 200 and json.loads(resp.read())["text"] == "fake transcript"
+        # the STT token is in no run record or output file; it exists only in the engine bootstrap (.in, hasna-only logs\\, removed by stop-ultron.ps1)
+        assert not any("stt_token" in f.read_text(errors="ignore") for f in REPO.joinpath("logs").glob(f"ultron-run-{run['stamp']}.*") if f.suffix != ".in")
     finally:
         s = ps("stop-ultron.ps1", "-RunFile", str(rec))
     assert "Engine: asked to stop" in s.stdout and "Broker: stopped" in s.stdout, s.stdout + s.stderr
+    assert "STT: stopped" in s.stdout, s.stdout
+    stt_pid = run["sttPid"]
     assert not rec.exists()
     assert not list(REPO.joinpath("logs").glob(f"ultron-run-{run['stamp']}.*")) or all(
         not p.name.endswith(".in") for p in REPO.joinpath("logs").glob(f"ultron-run-{run['stamp']}.*")), "bootstrap files with the token must be gone"
@@ -129,4 +139,13 @@ def test_full_start_chat_stop(root):
         if not alive(run["brokerPid"]) and not alive(run["enginePid"]):
             break
         time.sleep(0.25)
-    assert not alive(run["brokerPid"]) and not alive(run["enginePid"])
+    assert not alive(run["brokerPid"]) and not alive(run["enginePid"]) and not alive(stt_pid)
+
+
+def test_stt_token_never_in_argv_or_run_record_or_dryrun():
+    t = (REPO / "scripts" / "run-ultron.ps1").read_text()
+    assert "sttToken" not in t.split("$run = @{")[1].split("\n")[0]            # run record has the pid, never the token
+    assert "ArgumentList" not in t.split("function Start-Stt")[1].split("\n}\n")[0]   # token goes over a stdin pipe, not argv
+    assert "RedirectStandardInput = $true" in t.split("function Start-Stt")[1] or "RedirectStandardInput=$true" in t
+    r = ps("run-ultron.ps1", "-DryRun")
+    assert r.returncode == 0 and "STT service" in r.stdout and not re.search(r"[A-Za-z0-9_-]{43}", r.stdout.replace("x" * 43, ""))

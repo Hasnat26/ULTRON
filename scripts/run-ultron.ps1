@@ -16,6 +16,7 @@ param(
     [string]$Model = 'stub',
     [switch]$NoBrowser,
     [switch]$NoWait,
+    [switch]$NoStt,
     [switch]$DryRun,
     [switch]$TestMode,
     [string]$TestRoot = '',
@@ -28,6 +29,7 @@ $Repo = 'D:\ULTRON'
 $LogDir = "$Repo\logs"
 $PyAgent = "$Repo\runtime\python-agent\python.exe"
 $PyBroker = "$Repo\runtime\python-broker\python.exe"
+$PyStt = "$Repo\runtime\python-stt\Scripts\python.exe"
 $KillFlag = "$Repo\runtime\kill\KILL"
 
 # ---- pure helpers (offline-tested by tests\security\test_v01_launcher.py) ------------------------------------------------------------------------------------
@@ -46,12 +48,43 @@ function Get-BrokerBootstrap([string]$Mode, [string]$Root, [string]$Leaf) {
     if ($Leaf -cnotmatch '^ultron-test-[0-9a-f]{16}\z') { throw 'bad test pipe leaf' }
     return ("import sys,threading;sys.path.insert(0,r'D:\ULTRON\src');from ultron import broker_service as s;d=s.Deps(stdin=type('B',(),{'read':lambda self:threading.Event().wait()})());sys.exit(s.main(['--test-root',$(ConvertTo-PyStr $Root),'--test-pipe','$Leaf'],d))")
 }
-function Get-EngineBootstrap([string]$Token, [string]$Spec, [string]$Leaf, [string]$Workspace) {
+function Get-EngineBootstrap([string]$Token, [string]$Spec, [string]$Leaf, [string]$Workspace, [int]$SttPort = 0, [string]$SttToken = '') {
     if ($Token -cnotmatch '^[A-Za-z0-9_-]{43}\z') { throw 'bad token' }
     if (-not (Test-ModelSpec $Spec)) { throw 'bad model spec' }
     $tail = ''
     if ($Leaf) { $tail = ",r'\\.\pipe\$Leaf',$(ConvertTo-PyStr $Workspace)" }
+    if ($SttPort -gt 0) {
+        if ($SttToken -cnotmatch '^[A-Za-z0-9_-]{43}\z' -or $SttPort -lt 1024 -or $SttPort -gt 65535) { throw 'bad stt port or token' }
+        $tail += ",stt_port=$SttPort,stt_token='$SttToken'"
+    }
     return "import sys;sys.path.insert(0,r'D:\ULTRON\src');from ultron import engine_main as m;sys.exit(m.main('$Token','$Spec'$tail))"
+}
+function Get-SttBootstrap([bool]$Fake) {
+    $a = ''; if ($Fake) { $a = 'fake=True' }
+    return "import sys;sys.path.insert(0,r'D:\ULTRON\src');from ultron.stt.service import main;sys.exit(main($a))"
+}
+function Get-SttReadyPort([string]$Text) {
+    $m = [regex]::Match("$Text", '(?m)^ULTRON-STT READY port=([0-9]{4,5})\s*$')
+    if ($m.Success) { return [int]$m.Groups[1].Value }
+    return 0
+}
+# Starts the STT service as the current user (hasna, DL-088). The token goes over a stdin PIPE (never a file, never argv, never the run record).
+function Start-Stt([bool]$Fake, [string]$SttToken, [int]$Sec) {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $PyStt
+    $psi.Arguments = '-I -c "' + (Get-SttBootstrap $Fake) + '"'
+    $psi.WorkingDirectory = "$Repo\runtime"
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $proc.StandardInput.WriteLine($SttToken); $proc.StandardInput.Flush()
+        $t = $proc.StandardOutput.ReadLineAsync()
+        if (-not $t.Wait($Sec * 1000)) { throw 'no READY line in time' }
+        $port = Get-SttReadyPort $t.Result
+        if ($port -le 0) { throw 'no valid READY line' }
+        return @{ Proc = $proc; Port = $port }
+    } catch { try { $proc.Kill() } catch { }; throw }
 }
 function Get-ReadyPort([string]$Text, [int]$ExpectedPid) {
     $m = [regex]::Match("$Text", "(?m)^ULTRON-ENGINE READY pid=$ExpectedPid port=([0-9]{2,5})\s*$")
@@ -101,7 +134,9 @@ if (-not $TestMode) {
 }
 if ($DryRun) {
     Write-Host 'DRY RUN: all read-only checks passed. Broker bootstrap:'; Write-Host (Get-BrokerBootstrap $mode $root $leaf)
-    Write-Host 'Engine bootstrap (token hidden):'; Write-Host (Get-EngineBootstrap ('x' * 43) $Model $leaf $workspace)
+    Write-Host 'Engine bootstrap (token hidden):'; Write-Host (Get-EngineBootstrap ('x' * 43) $Model $leaf $workspace 54321 ('x' * 43))
+    Write-Host 'STT service bootstrap (token comes over stdin):'; Write-Host (Get-SttBootstrap $TestMode)
+    if (-not (Test-Path -LiteralPath $PyStt)) { Write-Host "NOTE: $PyStt missing; the launcher would start without voice input." }
     return
 }
 $credBroker = $null; $credAgent = $null
@@ -114,7 +149,7 @@ if (-not $TestMode) {
 if (-not (Test-Path -LiteralPath $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 $p = "$LogDir\ultron-run-$stamp"
 $token = New-RunToken
-$brokerProc = $null; $engineProc = $null; $stopper = "$Repo\scripts\stop-ultron.ps1"
+$brokerProc = $null; $engineProc = $null; $sttProc = $null; $sttPort = 0; $stopper = "$Repo\scripts\stop-ultron.ps1"
 try {
     Write-Utf8 "$p.broker.in" (Get-BrokerBootstrap $mode $root $leaf)
     Write-Host 'STEP: starting the Tool Broker as ultron-broker ...'
@@ -123,7 +158,20 @@ try {
     do { if (Test-BrokerReady (Read-Shared "$p.broker.out") $brokerProc.Id $mode) { $ok = $true; break }; if (-not (Test-Alive $brokerProc.Id)) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $end)
     if (-not $ok) { Fail ("the broker did not report READY. stderr: " + (Read-Shared "$p.broker.err").Trim()) }
     Write-Host "OK: broker READY (pid $($brokerProc.Id))"
-    Write-Utf8 "$p.engine.in" (Get-EngineBootstrap $token $Model $leaf $workspace)
+    if (-not $NoStt) {
+        if (-not (Test-Path -LiteralPath $PyStt)) { Write-Host "WARN: $PyStt missing; starting without voice input." -ForegroundColor Yellow }
+        else {
+            try {
+                Write-Host 'STEP: starting the STT service (as you, 127.0.0.1) ...'
+                $sttTok = New-RunToken
+                $r = Start-Stt $TestMode $sttTok $ReadySec
+                $sttProc = $r.Proc; $sttPort = $r.Port
+                Write-Host "OK: STT READY (pid $($sttProc.Id), port $sttPort)"
+            } catch { Write-Host "WARN: STT service did not start ($($_.Exception.Message)); continuing without voice input." -ForegroundColor Yellow; $sttPort = 0; $sttTok = '' }
+        }
+    }
+    if ($sttPort -le 0) { $sttTok = '' }
+    Write-Utf8 "$p.engine.in" (Get-EngineBootstrap $token $Model $leaf $workspace $sttPort $sttTok)
     Write-Host 'STEP: starting the engine and chat page as ultron-agent ...'
     $engineProc = Start-Bg $PyAgent $credAgent "$Repo\runtime\python-agent" "$p.engine.out" "$p.engine.err" "$p.engine.in"
     $end = (Get-Date).AddSeconds($ReadySec); $port = 0
@@ -132,15 +180,15 @@ try {
     Write-Host "OK: engine READY (pid $($engineProc.Id), port $port)"
 } catch {
     Write-Host "FAILED: $($_.Exception.Message)" -ForegroundColor Red
-    $partial = @{ stamp = $stamp; mode = $mode; token = $token; port = 0; brokerPid = $(if ($brokerProc) { $brokerProc.Id } else { 0 }); enginePid = $(if ($engineProc) { $engineProc.Id } else { 0 }) }
+    $partial = @{ stamp = $stamp; mode = $mode; token = $token; port = 0; brokerPid = $(if ($brokerProc) { $brokerProc.Id } else { 0 }); enginePid = $(if ($engineProc) { $engineProc.Id } else { 0 }); sttPid = $(if ($sttProc) { $sttProc.Id } else { 0 }) }
     Write-Utf8 "$p.json" (($partial | ConvertTo-Json))
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $stopper -RunFile "$p.json" | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
 # The running children keep their stdin file open, so Windows may refuse to delete it now; stop-ultron.ps1 deletes the bootstrap
 # files and the run record. They sit in logs\ (you only; ultron-agent is denied there), like the run record that holds the token.
-foreach ($f in "$p.broker.in", "$p.engine.in") { try { Remove-Item -LiteralPath $f -ErrorAction Stop } catch { } }
-$run = @{ stamp = $stamp; mode = $mode; token = $token; port = $port; brokerPid = $brokerProc.Id; enginePid = $engineProc.Id; model = $Model }
+foreach ($f in "$p.broker.in", "$p.engine.in") { try { Remove-Item -LiteralPath $f -ErrorAction Stop } catch { try { Write-Utf8 $f '' } catch { } } }   # the child already read it; if deletion is refused, blank it (it holds the STT token)
+$run = @{ stamp = $stamp; mode = $mode; token = $token; port = $port; brokerPid = $brokerProc.Id; enginePid = $engineProc.Id; sttPid = $(if ($sttProc) { $sttProc.Id } else { 0 }); model = $Model }
 Write-Utf8 "$p.json" (($run | ConvertTo-Json))
 $url = "http://127.0.0.1:$port/#$token"
 Write-Host ''
