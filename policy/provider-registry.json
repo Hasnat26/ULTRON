@@ -1,14 +1,14 @@
 [
  {
-  "provider": "NVIDIA (via FreeLLMAPI) - PLACEHOLDER, owner/CLI must verify and fill",
-  "free_endpoint": "UNVERIFIED",
-  "billing": "UNVERIFIED (card or billing enabled?)",
-  "free_quota": "UNVERIFIED",
+  "provider": "FreeLLMAPI router (local, model auto)",
+  "free_endpoint": "http://127.0.0.1:31415/v1",
+  "billing": "none: owner confirmed 2026-12-18 that the router uses only free providers",
+  "free_quota": "per upstream provider; ULTRON's own caps apply (llm_guard)",
   "paid_fallback": "off",
-  "data_retention": "UNVERIFIED",
-  "last_verified": "never",
-  "zero_cost_confirmed": false,
+  "data_retention": "UNVERIFIED (upstream free providers may log or train on prompts: public/synthetic data only)",
+  "last_verified": "2026-12-18",
+  "zero_cost_confirmed": true,
   "data_classes_allowed": ["public", "synthetic"],
-  "allowed_models": []
+  "allowed_models": ["*"]
  }
 ]

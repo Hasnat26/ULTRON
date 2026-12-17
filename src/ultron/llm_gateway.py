@@ -89,7 +89,7 @@ class LlmGateway:
                 self._done(task, call_id, "discarded", chars, "", reply.tokens_in, reply.tokens_out)
                 raise GatewayRefused("E_DISCARDED", "the caller stopped waiting")
             reply.model = reply.model if _MODEL_OK.match(reply.model or "") else "invalid"   # router text never reaches the audit raw
-            if reply.model not in allowed:   # the router chose something the owner did not allow: drop the text, cool down
+            if reply.model not in allowed and "*" not in allowed:   # the router chose something the owner did not allow ("*" = owner confirmed the whole router, any well-formed name passes): drop the text, cool down
                 self.guard.finish(call_id, "model_not_allowed", reply.model, reply.tokens_in, reply.tokens_out)
                 self.guard.cooldown(None)
                 self._done(task, call_id, "model_not_allowed", chars, reply.model, reply.tokens_in, reply.tokens_out)
@@ -105,7 +105,7 @@ class LlmGateway:
 _CAPS = {"per_minute": 20, "day_offset_minutes": 840, "provider_timeout": 25, "per_day": 500, "per_task": 20, "task_seconds": 120, "max_in_tokens": 20000, "max_out_tokens": 4096, "max_retries": 2, "repeat_max": 10}
 
 
-def from_config(config_path, registry_path, db_path, audit) -> LlmGateway:
+def from_config(config_path, registry_path, db_path, audit, key_file=None) -> LlmGateway:
     """policy/llm.json: {base_url, model, key_env, limits:{...}}. Limits can only be LOWERED below the blueprint caps (day 500, task 20, 120 s)."""
     from pathlib import Path
 
@@ -118,5 +118,5 @@ def from_config(config_path, registry_path, db_path, audit) -> LlmGateway:
             raise ValueError(f"limit {k}={v!r} is unknown or above the cap")
     if cfg.get("key_env", "ULTRON_LLM_KEY") != "ULTRON_LLM_KEY":   # the launcher and the engine tripwire only know this name
         raise ValueError("key_env must be ULTRON_LLM_KEY")
-    provider = OpenAICompatProvider(cfg.get("base_url", ""), cfg.get("model", "auto"), "ULTRON_LLM_KEY")
+    provider = OpenAICompatProvider(cfg.get("base_url", ""), cfg.get("model", "auto"), "ULTRON_LLM_KEY", key_file)
     return LlmGateway(provider, CostGuard(db_path, Limits(**lim)), Registry.load(registry_path), audit)

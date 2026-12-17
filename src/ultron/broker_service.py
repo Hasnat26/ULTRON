@@ -158,7 +158,7 @@ def build_llm(policy_dir: Any, state_dir: Any, audit: Callable[[dict], None]) ->
         cfg, reg = _P(policy_dir) / "llm.json", _P(policy_dir) / "provider-registry.json"
         if not json.loads(cfg.read_text(encoding="utf-8")).get("base_url"):
             return None
-        return llm_gateway.from_config(cfg, reg, _P(state_dir) / "llm-guard.sqlite", audit)
+        return llm_gateway.from_config(cfg, reg, _P(state_dir) / "llm-guard.sqlite", audit, str(_P(state_dir).parent / "secrets" / "llm.key"))
     except Exception:   # noqa: BLE001  fail closed: no gateway, llm.ask answers E_LLM_NOT_CONFIRMED
         return None
 

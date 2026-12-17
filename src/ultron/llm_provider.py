@@ -43,18 +43,26 @@ def _int(v, default=0) -> int:
 
 
 class OpenAICompatProvider:
-    def __init__(self, base_url: str, model: str = "auto", key_env: str = "ULTRON_LLM_KEY") -> None:
+    def __init__(self, base_url: str, model: str = "auto", key_env: str = "ULTRON_LLM_KEY", key_file: str | None = None) -> None:
         u = urlsplit(base_url or "")
         loop = u.hostname in ("127.0.0.1", "localhost", "::1")
         if (u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or u.query or u.fragment
                 or (u.scheme == "http" and not loop)):
             raise ProviderError("E_BASE_URL: need https://host/... (http only for loopback), no credentials")
-        self.base_url, self.model, self.key_env = base_url.rstrip("/"), model, key_env
+        self.base_url, self.model, self.key_env, self.key_file = base_url.rstrip("/"), model, key_env, key_file
 
     def chat(self, messages, *, max_tokens: int, timeout: float) -> Reply:
         key = os.environ.get(self.key_env, "")
+        if not key and self.key_file:   # owner-filled file readable by the broker account only (scripts\llm-key-set.ps1); the env var wins
+            try:
+                with open(self.key_file, encoding="ascii") as f:
+                    key = f.read(600).strip()
+            except OSError:
+                key = ""
+            except ValueError:   # not ASCII
+                raise ProviderError("E_BAD_KEY: the key file is not plain printable ASCII") from None
         if not key:
-            raise ProviderError(f"E_NO_KEY: environment variable {self.key_env} is not set for this account")
+            raise ProviderError("E_NO_KEY: no model key (environment variable or key file)")
         if not _KEY_OK.match(key):
             raise ProviderError("E_BAD_KEY: the key has characters that are not allowed in a header")
         body = json.dumps({"model": self.model, "messages": messages, "max_tokens": int(max_tokens)}).encode("utf-8")
@@ -81,6 +89,8 @@ class OpenAICompatProvider:
                 if r.status == 429:
                     ra = r.getheader("Retry-After", "") or ""
                     raise RateLimited(int(ra) if ra.isascii() and ra.isdigit() and len(ra) < 7 else None)
+                if r.status in (401, 403):
+                    raise ProviderError("E_AUTH: the router rejected the key")
                 if not 200 <= r.status < 300:
                     raise ProviderError(f"E_HTTP {r.status}", transient=r.status >= 500)
                 parts, size = [], 0

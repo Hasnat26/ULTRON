@@ -4,7 +4,7 @@
 ULTRON v0.1 launcher: starts the real Tool Broker (as ultron-broker) and the engine + chat page (as ultron-agent), prints the chat URL.
 Run from a NORMAL (not admin) PowerShell, ONE command:
     powershell -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\run-ultron.ps1
-Options: -Model stub (default, offline) | ollama:<name> (local Ollama on this PC); -NoBrowser; -NoWait (return at once);
+Options: -Model stub (default, offline) | freellm (router, key from scripts\llm-key-set.ps1 or -Llm) | ollama:<name> (local Ollama on this PC); -NoBrowser; -NoWait (return at once);
          -DryRun (read-only checks only, starts nothing, asks for no password).
 You type the two account passwords into Windows' own credential prompts; they are SecureStrings handed to Start-Process and are
 never printed, stored or logged. The browser URL holds a one-time token after the # sign (kept in logs\ultron-run-<stamp>.json,
@@ -34,7 +34,7 @@ $PyStt = "$Repo\runtime\python-stt\Scripts\python.exe"
 $KillFlag = "$Repo\runtime\kill\KILL"
 
 # ---- pure helpers (offline-tested by tests\security\test_v01_launcher.py) ------------------------------------------------------------------------------------
-function Test-ModelSpec([string]$Spec) { return $Spec -cmatch '^(stub|llm|ollama:[A-Za-z0-9][A-Za-z0-9._:-]{0,63})$' -and $Spec -notmatch '\.\.' }
+function Test-ModelSpec([string]$Spec) { return $Spec -cmatch '^(stub|llm|freellm|ollama:[A-Za-z0-9][A-Za-z0-9._:-]{0,63})$' -and $Spec -notmatch '\.\.' }
 function New-RunToken {
     $b = New-Object byte[] 32
     $r = New-Object Security.Cryptography.RNGCryptoServiceProvider
@@ -114,7 +114,7 @@ function Start-Bg([string]$File, $Cred, [string]$Wd, [string]$Out, [string]$Err,
 
 function Fail([string]$Text) { throw "STOPPED: $Text" }
 if (Test-Path Env:\ULTRON_LLM_KEY) { Fail 'ULTRON_LLM_KEY is set in this shell; the engine could inherit it. Remove it and use -Llm instead.' }
-if (-not (Test-ModelSpec $Model)) { Fail "unknown -Model '$Model' (use stub or ollama:<name>)" }
+if (-not (Test-ModelSpec $Model)) { Fail "unknown -Model '$Model' (use stub, freellm or ollama:<name>)" }
 if ($TestMode) {
     if (-not $TestRoot -or $TestRoot -notlike "$Repo\.pytest_tmp\*" -or $TestRoot -match '\.\.') { Fail 'test mode needs -TestRoot below D:\ULTRON\.pytest_tmp' }
 }

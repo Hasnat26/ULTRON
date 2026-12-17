@@ -303,9 +303,9 @@ def test_shipped_registry_and_config_are_safe_by_default():
     from pathlib import Path
     root = Path(__file__).resolve().parents[2]
     r = Registry.load(root / "policy" / "provider-registry.json")
-    assert r.confirmed() == []                       # nothing is usable until the owner confirms zero cost
+    assert len(r.confirmed()) == 1 and r.confirmed()[0]["paid_fallback"] == "off"   # owner confirmed FreeLLMAPI 2026-12-18 (see test_s1_freellm.py)
     c = json.loads((root / "policy" / "llm.json").read_text())
-    assert c["base_url"] == "" and "sk-" not in json.dumps(c) and c["key_env"] == "ULTRON_LLM_KEY"   # only the variable NAME is configured
+    assert "sk-" not in json.dumps(c) and c["key_env"] == "ULTRON_LLM_KEY"   # only the variable NAME is configured
 
 
 def test_unexpected_provider_exception_releases_the_guard_and_is_counted(tmp_path, reg):

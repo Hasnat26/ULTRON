@@ -2,7 +2,7 @@
 
 Launched by scripts\\run-ultron.ps1 with a stdin bootstrap: main(token, model_spec). The launcher (not the engine) creates the token.
 Prints one line `ULTRON-ENGINE READY pid=N port=P` (never the token) and then serves until the process is stopped
-(scripts\\stop-ultron.ps1 or the kill switch). Model spec: `stub` or `ollama:<model>` (local Ollama on 127.0.0.1 only).
+(scripts\\stop-ultron.ps1 or the kill switch). Model spec: `stub`, `llm`/`freellm` (via the broker) or `ollama:<model>` (local Ollama on 127.0.0.1 only).
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ _OLLAMA = re.compile(r"ollama:([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\Z")
 def make_model(spec: str, broker=None, task=None):
     if spec == "stub":
         return StubModel()
-    if spec == "llm" and broker is not None and task is not None:
+    if spec in ("llm", "freellm") and broker is not None and task is not None:
         return BrokerLlmModel(broker, task)
     m = _OLLAMA.match(spec or "")
     if m and ".." not in m.group(1):
@@ -34,7 +34,7 @@ def make_model(spec: str, broker=None, task=None):
 
 
 def client_for(spec: str) -> BrokerClient:
-    return BrokerClient(timeout=90.0) if spec == "llm" else BrokerClient()   # an llm.ask can take (retries+1) x provider_timeout
+    return BrokerClient(timeout=90.0) if spec in ("llm", "freellm") else BrokerClient()   # an llm.ask can take (retries+1) x provider_timeout
 
 
 def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None, stt_port: int = 0, stt_token: str = ""):
