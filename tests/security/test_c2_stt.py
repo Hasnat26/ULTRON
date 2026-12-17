@@ -178,6 +178,8 @@ def test_engine_is_cpu_int8_bn_and_offline(monkeypatch, tmp_path):
     assert seen["init"]["device"] == "cpu" and seen["init"]["compute_type"] == "int8"
     assert seen["init"]["model_size_or_path"] == str(tmp_path) and seen["init"].get("local_files_only") is True
     assert seen["tr"]["language"] == "bn" and r.text == "হ্যালো"
+    assert seen["tr"]["beam_size"] == 1   # speed: greedy decode
+    assert eng.load_seconds >= 0
 
 
 def test_make_engine_refuses_missing_model_dir(tmp_path):
@@ -330,3 +332,16 @@ def test_make_transcribe_passes_language_to_engine():
 
     out = make_transcribe(Eng(), np, "bn")(b"\x00\x00" * 160)
     assert seen["lang"] == "bn" and out["language"] == "bn"
+
+
+def test_stt_logs_timing_per_request_without_text(capsys):
+    from ultron.stt.service import SttService
+    svc = SttService(lambda pcm: {"text": "গোপন কথা", "language": "bn"}, token="s" * 43)
+    svc.model_load_s = 1.5
+    port = svc.start()
+    try:
+        assert _req(port, "POST", "/transcribe", PCM, OCT, token="s" * 43)[0] == 200
+    finally:
+        svc.stop()
+    err = capsys.readouterr().err
+    assert re.search(r"audio_s=0\.1 transcribe_s=\d+\.\d+ model_load_s=1\.5", err) and "গোপন" not in err

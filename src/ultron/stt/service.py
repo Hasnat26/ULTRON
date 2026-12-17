@@ -2,7 +2,7 @@
 
 POST /transcribe: body = raw 16 kHz mono int16 little-endian PCM (application/octet-stream), max 60 s, header X-Ultron-Token.
 One request at a time (a second one gets 429). Audio lives only in the request's local variable: nothing is written to disk, nothing is
-logged, nothing is sent anywhere (no network client is imported; HF_HUB_OFFLINE=1 is set before the engine loads).
+logged except timing numbers, nothing is sent anywhere (no network client is imported; HF_HUB_OFFLINE=1 is set before the engine loads).
 Start: `python -m ultron.stt.service` with the token on stdin; prints `ULTRON-STT READY port=N` (never the token).
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ import re
 import socketserver
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,6 +35,7 @@ class SttService:
         self.token = token
         self.bound_host = "127.0.0.1"
         self.port = 0
+        self.model_load_s = 0.0   # set by main(); repeated on every timing line
         self._httpd = None
         self._thread = None
         self._busy = threading.Lock()
@@ -94,7 +96,13 @@ class SttService:
                 if not srv._busy.acquire(blocking=False):
                     return self._reply(429)
                 try:
+                    t0 = time.perf_counter()
                     out = srv.transcribe(pcm)
+                    try:   # a broken stderr must not fail the transcription
+                        sys.stderr.write("ULTRON-STT audio_s=%.1f transcribe_s=%.2f model_load_s=%s\n" % (n / 2 / RATE, time.perf_counter() - t0, srv.model_load_s))   # numbers only, never text
+                        sys.stderr.flush()
+                    except OSError:
+                        pass
                 except Exception:   # noqa: BLE001  no detail leaves the process
                     return self._reply(500, {"error": "stt_failed"})
                 finally:
@@ -163,8 +171,10 @@ def main(root: str = r"D:\ULTRON\runtime\stt-models", fake: bool = False) -> int
         else:
             import numpy as np
             from .faster_whisper_engine import make_engine
-            transcribe = make_transcribe(make_engine(find_model_dir(root)), np, stt_language(os.environ))
+            eng = make_engine(find_model_dir(root))
+            transcribe = make_transcribe(eng, np, stt_language(os.environ))
         svc = SttService(transcribe, token)
+        svc.model_load_s = 0.0 if fake else eng.load_seconds
         port = svc.start()
     except Exception as exc:   # noqa: BLE001
         sys.stderr.write("ULTRON-STT STARTUP FAIL %s\n" % type(exc).__name__)
