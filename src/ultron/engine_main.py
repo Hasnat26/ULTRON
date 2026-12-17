@@ -32,7 +32,11 @@ def make_model(spec: str):
 
 def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None):
     engine = Engine(broker or BrokerClient(), make_model(model_spec), workspace)
-    return ChatServer(engine, token, on_stop), engine
+    stt = None
+    if os.environ.get("ULTRON_STT_PORT", "").isdigit() and len(os.environ.get("ULTRON_STT_TOKEN", "")) >= 32:   # optional C2 voice input
+        from ultron.stt.client import SttClient
+        stt = SttClient(int(os.environ["ULTRON_STT_PORT"]), os.environ["ULTRON_STT_TOKEN"])
+    return ChatServer(engine, token, on_stop, stt=stt), engine
 
 
 def _stop_soon() -> None:

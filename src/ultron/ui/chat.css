@@ -11,3 +11,6 @@
 #send { padding: 0 1.2rem; background: #ff8a00; color: #050302; border: 0; font: inherit; font-weight: bold; cursor: pointer; }
 #send:disabled { background: #6b3a00; cursor: default; }
 #stop { padding: 0 1rem; background: #3a0a0a; color: #ff6b5e; border: 1px solid #ff3b30; font: inherit; cursor: pointer; }
+#mic { padding: 0 1rem; background: #0b0603; color: #ffb347; border: 1px solid #ff8a00; font: inherit; cursor: pointer; }
+#mic.rec { background: #b00020; color: #ffffff; border-color: #ff3b30; }
+#mic:disabled { color: #6b3a00; cursor: default; }

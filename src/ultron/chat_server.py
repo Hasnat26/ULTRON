@@ -2,7 +2,7 @@
 
 Browser-facing rules are the orb gateway's (DL-055/056): exact Host, foreign Origin and cross-site fetch refused, per-start token
 compared with hmac.compare_digest, security headers (CSP etc.) on EVERY response, assets in memory and SHA-256 pinned (a mismatch
-refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /orb.js /orb.css, GET /state (token), POST /chat (token), POST /stop (token; only when the
+refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /orb.js /orb.css, GET /state (token), POST /chat (token), POST /stt (token; raw PCM to the local STT service, text back, never a chat turn), POST /stop (token; only when the
 engine process gave an on_stop callback: the owner's way to end the engine).
 This module never imports the broker or the pipe: the engine object it is given is its only way to anything.
 """
@@ -24,11 +24,13 @@ _ASSETS = {
     "/chat.css": ("chat.css", "text/css; charset=utf-8"),
     "/orb.js": ("orb.js", "text/javascript; charset=utf-8"),
     "/orb.css": ("orb.css", "text/css; charset=utf-8"),
+    "/stt-worklet.js": ("stt-worklet.js", "text/javascript; charset=utf-8"),
 }
 STATES = ("idle", "listening", "thinking", "speaking", "killed", "unknown")
 KILLS = ("active", "clear", "unknown")
 MAX_BODY = 4096
 MAX_TEXT = 2000
+STT_MAX_BYTES = 16000 * 60 * 2   # 60 s of 16 kHz mono int16 (C2 design)
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; "
         "form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'")
 _SEC = (("Content-Security-Policy", _CSP), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
@@ -59,8 +61,9 @@ class _Server(ThreadingHTTPServer):
 
 
 class ChatServer:
-    def __init__(self, engine, token: str | None = None, on_stop=None) -> None:
+    def __init__(self, engine, token: str | None = None, on_stop=None, stt=None) -> None:
         self.engine = engine
+        self.stt = stt   # SttClient or None (then /stt answers 503)
         self.on_stop = on_stop
         self.token = token or secrets.token_urlsafe(32)
         self.bound_host = "127.0.0.1"
@@ -129,8 +132,15 @@ class ChatServer:
                 self._body = None   # a small body is always read first, so every refusal is seen as a status, not a reset
                 try:
                     n = int(self.headers.get("Content-Length", "0"))
-                    if 0 < n <= MAX_BODY:
+                    if 0 < n <= STT_MAX_BYTES:
                         self._body = self.rfile.read(n)
+                    elif n > STT_MAX_BYTES:   # drop the excess so the refusal below arrives as a status, not a reset
+                        left = min(n, 2 * STT_MAX_BYTES)
+                        while left > 0:
+                            chunk = self.rfile.read(min(65536, left))
+                            if not chunk:
+                                break
+                            left -= len(chunk)
                 except ValueError:
                     pass
                 bad = self._guard()
@@ -145,6 +155,8 @@ class ChatServer:
                             return self._send(401)
                         srv.on_stop()   # only schedules the exit; the answer below is still sent
                         return self._json(200, {"stopping": True})
+                    if path == "/stt":
+                        return self._stt()
                     if path != "/chat":
                         return self._send(405 if path in _ASSETS or path == "/state" else 404, allow="GET, HEAD")
                     return self._chat()
@@ -159,9 +171,35 @@ class ChatServer:
                     except Exception:
                         raw = None
                     return self._json(200, clean_state(raw))
-                if path == "/chat":
+                if path in ("/chat", "/stt"):
                     return self._send(405, allow="POST")
                 return self._send(404)
+
+            def _stt(self) -> None:
+                if not self._authed():
+                    return self._send(401)
+                if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/octet-stream":
+                    return self._send(415)
+                try:
+                    n = int(self.headers.get("Content-Length", ""))
+                except ValueError:
+                    return self._send(411)
+                if n > STT_MAX_BYTES:
+                    return self._json(413, {"error": "too_long"})
+                if n < 2 or n % 2:
+                    return self._json(400, {"error": "bad_audio"})
+                pcm = self._body
+                if pcm is None or len(pcm) != n:
+                    return self._json(400, {"error": "bad_audio"})
+                if srv.stt is None:
+                    return self._json(503, {"error": "stt_unavailable"})
+                try:
+                    out = srv.stt.transcribe(pcm)
+                except Exception as exc:   # noqa: BLE001  no detail to the browser
+                    if getattr(exc, "status", 0) == 429:
+                        return self._json(429, {"error": "stt_busy"})
+                    return self._json(500, {"error": "stt_failed"})
+                self._json(200, out)
 
             def _chat(self) -> None:
                 if not self._authed():
@@ -175,7 +213,7 @@ class ChatServer:
                 if n < 1 or n > MAX_BODY:
                     return self._send(413 if n > MAX_BODY else 400)
                 raw = self._body
-                if raw is None or len(raw) != n:
+                if raw is None or len(raw) != n:   # n <= MAX_BODY here, so the pre-read body is the whole body
                     return self._send(400)
                 try:
                     obj = json.loads(raw.decode("utf-8"))

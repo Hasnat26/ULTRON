@@ -15,7 +15,7 @@ from ultron.chat_server import ChatServer
 
 UI = Path(__file__).resolve().parents[2] / "src" / "ultron" / "ui"
 SRC = Path(__file__).resolve().parents[2] / "src" / "ultron"
-ASSETS = ("chat.html", "chat.js", "chat.css", "orb.js", "orb.css")
+ASSETS = ("chat.html", "chat.js", "chat.css", "orb.js", "orb.css", "stt-worklet.js")
 
 
 class FakeEngine:
@@ -72,7 +72,7 @@ def test_binds_loopback_only(box):
 
 
 def test_page_and_assets_served_with_security_headers(box):
-    for path in ("/", "/chat.js", "/chat.css", "/orb.js", "/orb.css"):
+    for path in ("/", "/chat.js", "/chat.css", "/orb.js", "/orb.css", "/stt-worklet.js"):
         st, h, body = box.req("GET", path, token=False)
         assert st == 200 and body, path
         assert "default-src 'none'" in h["content-security-policy"] and h["x-content-type-options"] == "nosniff"
