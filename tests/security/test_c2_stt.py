@@ -305,3 +305,28 @@ def test_ui_mic_failure_paths_release_the_mic():
     js = (UI / "chat.js").read_text(encoding="utf-8")
     assert "mic.disabled = true;\n    navigator.mediaDevices.getUserMedia" in js   # no second capture while one is starting
     assert re.search(r"getTracks\(\)\.forEach\(function \(t\) \{ t\.stop\(\); \}\);\n          if \(ctx\) \{ ctx\.close", js)   # AudioContext failure stops the tracks
+
+
+# ---- language: forced Bangla by default, configurable (owner hands-on: bn was detected as hi) ------------------------------------------------------------
+def test_stt_language_default_bn_and_configurable():
+    from ultron.stt.service import stt_language
+    assert stt_language({}) == "bn"
+    assert stt_language({"ULTRON_STT_LANGUAGE": "en"}) == "en"
+    assert stt_language({"ULTRON_STT_LANGUAGE": " EN "}) == "en"
+    assert stt_language({"ULTRON_STT_LANGUAGE": "auto"}) is None   # explicit opt-in to detection
+    assert stt_language({"ULTRON_STT_LANGUAGE": "../x"}) == "bn"   # junk never reaches the model
+
+
+def test_make_transcribe_passes_language_to_engine():
+    from ultron.stt.service import make_transcribe
+    import numpy as np
+    seen = {}
+
+    class Eng:
+        def transcribe(self, audio, language=None):
+            seen["lang"] = language
+            from ultron.stt.engine_base import TranscriptionInfo, TranscriptionResult
+            return TranscriptionResult(text="x", info=TranscriptionInfo(language=language, language_probability=1.0))
+
+    out = make_transcribe(Eng(), np, "bn")(b"\x00\x00" * 160)
+    assert seen["lang"] == "bn" and out["language"] == "bn"

@@ -132,6 +132,22 @@ def find_model_dir(root: str, size: str = "small") -> str:
     return str(snaps[-1])
 
 
+def stt_language(env) -> str | None:
+    """Forced language for Whisper: default "bn" (auto-detect mislabelled Bangla as Hindi). ULTRON_STT_LANGUAGE=<2-3 letter code> or "auto" (None)."""
+    v = (env.get("ULTRON_STT_LANGUAGE") or "bn").strip().lower()
+    if v == "auto":
+        return None
+    return v if re.fullmatch(r"[a-z]{2,3}", v) else "bn"
+
+
+def make_transcribe(eng, np, language):
+    def transcribe(pcm: bytes):
+        audio = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
+        r = eng.transcribe(audio, language=language)
+        return {"text": r.text, "language": r.info.language}
+    return transcribe
+
+
 def main(root: str = r"D:\ULTRON\runtime\stt-models", fake: bool = False) -> int:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HOME"] = root
@@ -147,12 +163,7 @@ def main(root: str = r"D:\ULTRON\runtime\stt-models", fake: bool = False) -> int
         else:
             import numpy as np
             from .faster_whisper_engine import make_engine
-            eng = make_engine(find_model_dir(root))
-
-            def transcribe(pcm: bytes):
-                audio = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
-                r = eng.transcribe(audio)
-                return {"text": r.text, "language": r.info.language}
+            transcribe = make_transcribe(make_engine(find_model_dir(root)), np, stt_language(os.environ))
         svc = SttService(transcribe, token)
         port = svc.start()
     except Exception as exc:   # noqa: BLE001
