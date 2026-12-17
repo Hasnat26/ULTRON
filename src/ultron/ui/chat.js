@@ -7,7 +7,7 @@
     ready: "Ready",
     listen: "Listening...",
     think: "Thinking...",
-    write: "Transcribing...",
+    write: "Speaking...",
     error: "Error",
     unknown: "Unknown",
     stopped: "Stopped",
