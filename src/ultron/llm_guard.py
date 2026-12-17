@@ -1,7 +1,7 @@
 """M2 cost guard (blueprint B2): persistent counters in SQLite, limits, cooldown after 429. Lives with the broker, outside the LLM.
 Every attempt (incl. retries and failures) is written as a row BEFORE the provider is called, so a crash cannot hide a call and counts
 survive a restart. One call at a time (in-process lock). Refusals carry a code: E_COOLDOWN E_BUSY E_INPUT_SIZE E_DAY_LIMIT E_TASK_LIMIT
-E_TASK_TIME E_REPEAT. ASSUMPTION: a single broker process owns the file (cross-process locking is not built)."""
+E_MINUTE_LIMIT E_TASK_TIME E_REPEAT. ASSUMPTION: a single broker process owns the file (cross-process locking is not built)."""
 from __future__ import annotations
 
 import sqlite3
@@ -14,6 +14,8 @@ from dataclasses import dataclass
 class Limits:
     per_day: int = 500
     per_task: int = 20
+    per_minute: int = 10         # global, across all tasks
+    day_offset_minutes: int = 360   # local day = UTC+6 (Asia/Dhaka, no DST); a fixed offset because no tz database is installed
     max_in_tokens: int = 6000
     max_out_tokens: int = 1024
     task_seconds: int = 120
@@ -44,7 +46,7 @@ class CostGuard:
         return _Ctx(c)
 
     def _day(self) -> int:
-        return int(self.clock() // 86400)
+        return int((self.clock() + self.limits.day_offset_minutes * 60) // 86400)
 
     def count_today(self) -> int:
         with self._db() as db:
@@ -65,6 +67,8 @@ class CostGuard:
                     raise GuardRefused("E_COOLDOWN", f"{int(row[0] - now)} s left after a 429")
                 if db.execute("SELECT COUNT(*) FROM calls WHERE day=?", (self._day(),)).fetchone()[0] >= L.per_day:
                     raise GuardRefused("E_DAY_LIMIT", f"{L.per_day} calls today")
+                if db.execute("SELECT COUNT(*) FROM calls WHERE ts>?", (now - 60,)).fetchone()[0] >= L.per_minute:
+                    raise GuardRefused("E_MINUTE_LIMIT", f"{L.per_minute} calls per minute")
                 if db.execute("SELECT COUNT(*) FROM calls WHERE task=?", (task,)).fetchone()[0] >= L.per_task:
                     raise GuardRefused("E_TASK_LIMIT", f"{L.per_task} calls for this task")
                 t = db.execute("SELECT first_ts FROM tasks WHERE task=?", (task,)).fetchone()

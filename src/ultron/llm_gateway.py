@@ -29,6 +29,10 @@ class LlmGateway:
         L = self.guard.limits
         if not self.registry.confirmed():
             raise GatewayRefused("E_REGISTRY", "no provider is confirmed zero-cost in the registry")
+        allowed = self.registry.allowed_models()
+        want = getattr(self.provider, "model", "auto")
+        if not allowed or (want != "auto" and want not in allowed):   # "auto" needs a non-empty allow-list: the router may pick anything
+            raise GatewayRefused("E_MODEL_NOT_ALLOWED", "configured model is not in allowed_models")
         chars = sum(len(str(m.get("content", ""))) for m in messages)
         h = hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         try:
@@ -68,6 +72,11 @@ class LlmGateway:
                 self.guard.finish(call_id, "error")
                 self._done(task, call_id, "error", chars, "", 0, 0)
                 raise ProviderError("E_INTERNAL: unexpected provider failure") from None
+            if reply.model not in allowed:   # the router chose something the owner did not allow: drop the text, cool down
+                self.guard.finish(call_id, "model_not_allowed", reply.model[:120], reply.tokens_in, reply.tokens_out)
+                self.guard.cooldown(None)
+                self._done(task, call_id, "model_not_allowed", chars, reply.model[:120], reply.tokens_in, reply.tokens_out)
+                raise GatewayRefused("E_MODEL_NOT_ALLOWED", "the provider answered with a model that is not allowed")
             self.guard.finish(call_id, "ok", reply.model, reply.tokens_in, reply.tokens_out)
             self._done(task, call_id, "ok", chars, reply.model, reply.tokens_in, reply.tokens_out)
             return reply
@@ -76,7 +85,7 @@ class LlmGateway:
         self.audit(self._rec("done", task, status=status, in_chars=chars, model=model, tokens_in=tin, tokens_out=tout, call_id=call_id))
 
 
-_CAPS = {"per_day": 500, "per_task": 20, "task_seconds": 120, "max_in_tokens": 20000, "max_out_tokens": 4096, "max_retries": 2, "repeat_max": 10}
+_CAPS = {"per_minute": 20, "day_offset_minutes": 840, "provider_timeout": 25, "per_day": 500, "per_task": 20, "task_seconds": 120, "max_in_tokens": 20000, "max_out_tokens": 4096, "max_retries": 2, "repeat_max": 10}
 
 
 def from_config(config_path, registry_path, db_path, audit) -> LlmGateway:

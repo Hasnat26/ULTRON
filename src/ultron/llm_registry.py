@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-FIELDS = ("provider", "free_endpoint", "billing", "free_quota", "paid_fallback", "data_retention", "last_verified", "zero_cost_confirmed", "data_classes_allowed")
+FIELDS = ("provider", "free_endpoint", "billing", "free_quota", "paid_fallback", "data_retention", "last_verified", "zero_cost_confirmed", "data_classes_allowed", "allowed_models")
 
 
 class RegistryError(Exception):
@@ -31,12 +31,16 @@ class Registry:
                 raise RegistryError(f"entry {i}: missing fields {[k for k in FIELDS if not isinstance(e, dict) or k not in e]}")
             if str(e["paid_fallback"]).lower() != "off":
                 raise RegistryError(f"entry {i} ({e['provider']}): paid_fallback must be 'off'")
-            if not isinstance(e["zero_cost_confirmed"], bool) or not isinstance(e["data_classes_allowed"], list):
+            if not isinstance(e["zero_cost_confirmed"], bool) or not isinstance(e["data_classes_allowed"], list) \
+                    or not isinstance(e["allowed_models"], list) or not all(isinstance(m, str) and m for m in e["allowed_models"]):
                 raise RegistryError(f"entry {i}: bad types")
         return cls(data)
 
     def confirmed(self) -> list:
         return [e for e in self.entries if e["zero_cost_confirmed"]]
+
+    def allowed_models(self) -> set:
+        return {m for e in self.confirmed() for m in e["allowed_models"]}
 
     def allows(self, data_class: str) -> bool:
         return any(data_class in e["data_classes_allowed"] for e in self.confirmed())

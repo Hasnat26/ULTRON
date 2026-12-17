@@ -8,6 +8,7 @@
   "data_retention": "UNVERIFIED",
   "last_verified": "never",
   "zero_cost_confirmed": false,
-  "data_classes_allowed": ["public", "synthetic"]
+  "data_classes_allowed": ["public", "synthetic"],
+  "allowed_models": []
  }
 ]

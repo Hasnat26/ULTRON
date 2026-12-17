@@ -15,10 +15,12 @@ from ultron.llm_registry import Registry, RegistryError
 
 MSG = [{"role": "user", "content": "hello"}]
 GOOD_ENTRY = {"provider": "nvidia", "free_endpoint": "via FreeLLMAPI", "billing": "none", "free_quota": "unknown", "paid_fallback": "off",
-              "data_retention": "unknown", "last_verified": "2026-12-17", "zero_cost_confirmed": True, "data_classes_allowed": ["public", "synthetic"]}
+              "data_retention": "unknown", "last_verified": "2026-12-17", "zero_cost_confirmed": True, "data_classes_allowed": ["public", "synthetic"], "allowed_models": ["fake-model-x"]}
 
 
 class FakeProvider:
+    model = "auto"
+
     def __init__(self, script=None):
         self.script = list(script or [])
         self.calls = []
@@ -338,3 +340,92 @@ def test_run_ultron_kills_the_stt_process_tree_on_start_failure():
     t = Path(__file__).resolve().parents[2].joinpath("scripts", "run-ultron.ps1").read_text()
     body = t.split("function Start-Stt")[1].split("\n}\n")[0]
     assert "taskkill.exe /PID $proc.Id /T /F" in body and "$proc.Kill()" not in body
+
+
+# ---- 2026-12-17 owner fixes: per-minute limit, allowed_models, local-day boundary ------------------------------------------
+def test_minute_limit_refuses_before_the_provider(tmp_path, reg):
+    gw, _, _ = mk(tmp_path, reg, limits=Limits(per_minute=2, repeat_max=99))
+    gw.ask("t1", [{"role": "user", "content": "a"}])
+    gw.ask("t2", [{"role": "user", "content": "b"}])
+    n = len(gw.provider.calls)
+    with pytest.raises(GuardRefused) as e:
+        gw.ask("t3", [{"role": "user", "content": "c"}])
+    assert e.value.code == "E_MINUTE_LIMIT" and len(gw.provider.calls) == n
+
+
+def test_minute_limit_counts_across_tasks_and_frees_after_a_minute(tmp_path, reg):
+    now = [1000.0]
+    gw, _, _ = mk(tmp_path, reg, limits=Limits(per_minute=1), clock=lambda: now[0])
+    gw.ask("t1", MSG)
+    with pytest.raises(GuardRefused):
+        gw.ask("t2", [{"role": "user", "content": "x"}])
+    now[0] += 61
+    gw.ask("t3", [{"role": "user", "content": "y"}])
+
+
+def test_registry_requires_allowed_models_list_of_str(tmp_path):
+    for bad in (None, "x", [1]):
+        p = tmp_path / "r.json"
+        e = dict(GOOD_ENTRY)
+        if bad is None:
+            del e["allowed_models"]
+        else:
+            e["allowed_models"] = bad
+        p.write_text(json.dumps([e]))
+        with pytest.raises(RegistryError):
+            Registry.load(p)
+
+
+def test_auto_is_refused_when_no_model_is_allowed(tmp_path):
+    p = tmp_path / "r.json"
+    p.write_text(json.dumps([dict(GOOD_ENTRY, allowed_models=[])]))
+    gw, guard, _ = mk(tmp_path, Registry.load(p))
+    with pytest.raises(GatewayRefused) as e:
+        gw.ask("t1", MSG)
+    assert e.value.code == "E_MODEL_NOT_ALLOWED" and gw.provider.calls == [] and guard.count_today() == 0
+
+
+def test_named_model_must_be_allowed_before_the_call(tmp_path, reg):
+    prov = FakeProvider()
+    prov.model = "gpt-paid-9"
+    gw, _, _ = mk(tmp_path, reg, prov)
+    with pytest.raises(GatewayRefused) as e:
+        gw.ask("t1", MSG)
+    assert e.value.code == "E_MODEL_NOT_ALLOWED" and prov.calls == []
+
+
+def test_returned_model_not_allowed_drops_the_text_audits_and_cools_down(tmp_path, reg):
+    prov = FakeProvider([Reply(text="SECRET-ANSWER", model="expensive-model", tokens_in=1, tokens_out=1)])
+    gw, guard, recs = mk(tmp_path, reg, prov)
+    with pytest.raises(GatewayRefused) as e:
+        gw.ask("t1", MSG)
+    assert e.value.code == "E_MODEL_NOT_ALLOWED" and "SECRET-ANSWER" not in str(e.value)
+    assert any(r["phase"] == "done" and r["status"] == "model_not_allowed" and r["model"] == "expensive-model" for r in recs)
+    assert "SECRET-ANSWER" not in json.dumps(recs)
+    n = len(prov.calls)
+    with pytest.raises(GuardRefused) as e2:
+        gw.ask("t2", [{"role": "user", "content": "again"}])
+    assert e2.value.code == "E_COOLDOWN" and len(prov.calls) == n
+
+
+def test_day_boundary_uses_the_configured_offset(tmp_path, reg):
+    # 17:59:59Z and 18:00:01Z are 23:59:59 and 00:00:01 in UTC+6 (Asia/Dhaka)
+    t0 = 1_800_000_000 - (1_800_000_000 % 86400) + 17 * 3600 + 59 * 60 + 59
+    now = [float(t0)]
+    gw, guard, _ = mk(tmp_path, reg, limits=Limits(per_day=1, day_offset_minutes=360), clock=lambda: now[0])
+    gw.ask("a", MSG)
+    with pytest.raises(GuardRefused) as e:
+        gw.ask("b", [{"role": "user", "content": "z"}])
+    assert e.value.code == "E_DAY_LIMIT"
+    now[0] += 2   # 18:00:01Z = a new local day
+    gw.ask("c", [{"role": "user", "content": "w"}])
+
+
+def test_default_day_offset_is_dhaka_and_config_may_not_exceed_a_day(tmp_path):
+    from ultron.llm_gateway import from_config
+    assert Limits().day_offset_minutes == 360
+    (tmp_path / "reg.json").write_text(json.dumps([GOOD_ENTRY]))
+    cfg = tmp_path / "llm.json"
+    cfg.write_text(json.dumps({"base_url": "http://127.0.0.1:1/v1", "limits": {"day_offset_minutes": 2000}}))
+    with pytest.raises(ValueError):
+        from_config(cfg, tmp_path / "reg.json", tmp_path / "g.sqlite", audit=lambda r: None)
