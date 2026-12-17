@@ -163,6 +163,14 @@ def build_llm(policy_dir: Any, state_dir: Any, audit: Callable[[dict], None]) ->
         return None
 
 
+def build_computer(policy_dir: Any) -> Any:
+    """M4: policy/computer.json (allowed apps and folders). None = app.open, folder.open and file.search deny. The agent cannot write policy\\."""
+    from pathlib import Path as _P
+
+    from ultron import broker_computer
+    return broker_computer.load(_P(policy_dir) / "computer.json")
+
+
 def _run(argv: list, d: Deps) -> int:
     if tuple(d.version_info[:2]) < MIN_PYTHON:
         raise StartupError("python", f"needs Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]}")
@@ -247,6 +255,7 @@ def _run(argv: list, d: Deps) -> int:
         raise StartupError("pipe", f"cannot create the pipe: {type(exc).__name__}") from None
     broker = Broker(Path(ws), audit_path, Path(kill_dir) / "KILL", [Path(p) for p in secrets])
     broker.audit_chain = chain
+    broker.computer = build_computer(os.path.join(root, "policy"))
     if mode == "production":   # the key is read from THIS process's environment at call time (llm_provider); the engine never gets it
 
         def _llm_audit(rec: dict) -> None:

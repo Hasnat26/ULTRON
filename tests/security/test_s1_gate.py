@@ -16,7 +16,7 @@ from conftest import request
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "ultron"
 AGENT_SIDE = ["engine.py", "models.py", "chat_server.py", "engine_main.py", "broker_client.py", "gateway.py", "key_tripwire.py"]
-BROKER_SIDE = [p.name for p in SRC.glob("*.py") if p.name.startswith(("broker", "llm_", "audit_chain"))]
+BROKER_SIDE = [p.name for p in SRC.glob("*.py") if p.name.startswith(("broker", "llm_", "audit_chain")) and p.name != "broker_launch.py"]   # the ONE spawner: job object, tested in test_s1_remainder.py
 
 
 def imports(path: Path) -> set:
@@ -57,7 +57,7 @@ def test_s1_2_engine_process_cannot_hold_the_key(tmp_path):
 
 def test_s1_3_no_broker_code_can_start_a_child_process():
     """Offline part (RR-S56b, static): no broker-side module can spawn a process, so STOP (process kill) leaves no orphan children.
-    OWNER-RUN part (not proven here): kill-task-run-proof.ps1 and s4-kill-e2e.ps1 on the real machine; a job object is NOT built (UNVERIFIED/open)."""
+    OWNER-RUN part (not proven here): kill-task-run-proof.ps1 and s4-kill-e2e.ps1 on the real machine; the one spawner (broker_launch.py, job object KILL_ON_JOB_CLOSE) is tested for real in test_s1_remainder.py."""
     banned = {"subprocess", "multiprocessing", "pty", "concurrent"}
     for name in BROKER_SIDE + ["broker_service.py"]:
         assert not banned & imports(SRC / name), name

@@ -10,13 +10,14 @@ import os
 import secrets
 import stat
 import sys
+import threading
 import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from ultron import broker_audit, broker_paths, broker_registry, broker_taint, broker_tools
+from ultron import broker_audit, broker_computer, broker_paths, broker_registry, broker_taint, broker_tools
 from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
@@ -55,14 +56,21 @@ class Broker:
         self._tasks = broker_taint.TaskTable()  # S5.4: in-memory, record-only; not a check or side effect
         self._open: OrderedDict[str, float] = OrderedDict()  # S1: broker-issued task ids (in memory: a restart forgets them = refused)
         self._now: Callable[[], float] = time.monotonic
+        self.computer: Any = None  # M4: broker_computer.Computer (policy/computer.json) or None = app.open/folder.open/file.search denied
+        self.launcher: Any = None  # M4: broker_launch.Launcher, built lazily on the first allowed launch (tests inject a fake)
+        self.sampler: Callable[[], dict] = lambda: broker_computer.sample(os.fspath(self.workspace_root))
+        self.llm_timeout: float = 40.0  # S1: total seconds the broker waits for one llm.ask; the pipe serves one connection at a time
+        self._audit_lock = threading.Lock()  # an abandoned llm.ask worker writes audit records while the main thread serves the next request
+        self._llm_lock = threading.Lock()  # held while a (possibly abandoned) provider call is still running
         self.llm: Any = None  # S1: LlmGateway, built by the service; None = llm.ask denied
         self.audit_chain: Any = None  # DL-061: set by the service to an AuditChain; None = unchained records (tests, legacy)
 
     def append_audit(self, record: dict[str, Any]) -> bool:
         """The one place a record reaches the audit file: chained when an AuditChain is attached. False = fail closed."""
-        if self.audit_chain is not None:
-            return self.audit_chain.append(self.audit_path, record) is True
-        return broker_audit.append_record(self.audit_path, record)
+        with self._audit_lock:
+            if self.audit_chain is not None:
+                return self.audit_chain.append(self.audit_path, record) is True
+            return broker_audit.append_record(self.audit_path, record)
 
     # -- checks ---------------------------------------------------------------------------------------
 
@@ -118,6 +126,8 @@ class Broker:
             if not self._messages_ok(args["messages"]):
                 return "deny", "E_SCHEMA_INVALID", None
             return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"])
+        if spec.name in ("app.open", "folder.open", "system.status", "file.search"):
+            return self._decide_computer(spec, req)
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
         if verdict.reason is not None:
             return "deny", verdict.reason, None
@@ -136,6 +146,52 @@ class Broker:
         if spec.name == "fs.create":
             return "allow", ALLOW, lambda: broker_tools.fs_create(resolved, args["content"])
         return "deny", "E_UNREGISTERED_TOOL", None  # registry and executors out of step: fail closed
+
+    # -- M4 P2-lite: no LLM, every call user-initiated, policy/computer.json decides what is allowed ----------------------
+
+    def _allowed_dir(self, raw: str) -> tuple[Optional[str], Optional[str]]:
+        """(resolved, None) when raw lies under an allowed root and is not a secret path; else (None, reason)."""
+        reason = broker_paths.OUTSIDE
+        for root in (self.computer.roots if self.computer else []):
+            v = broker_paths.check_path(raw, root)
+            if v.reason is None:
+                return (None, "E_SECRET_PATH") if broker_paths.is_secret(v.resolved, self.secret_paths) else (v.resolved, None)
+            if v.reason == broker_paths.VARIANT:
+                return None, v.reason
+        return None, reason
+
+    def _decide_computer(self, spec: Any, req: dict) -> tuple[str, str, Optional[Callable[[], dict[str, Any]]]]:
+        args = req["args"]
+        if spec.name == "system.status":
+            return "allow", ALLOW, lambda: {"ok": True, **self.sampler()}
+        if spec.name in ("app.open", "folder.open") and req["origin"] != "user":   # started by the owner's own words only
+            return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+        if spec.name == "app.open":
+            exe = self.computer.apps.get(args["app"]) if self.computer else None
+            if not broker_computer.APP_NAME.match(args["app"]) or exe is None:
+                return "deny", "E_APP_NOT_ALLOWED", None
+            return "allow", ALLOW, lambda: self._launch(exe)
+        resolved, why = self._allowed_dir(args["path"] if spec.name == "folder.open" else args["root"])
+        if why is not None:
+            return "deny", why, None
+        if spec.name == "folder.open":
+            return "allow", ALLOW, lambda: self._open_folder(resolved)
+        return "allow", ALLOW, lambda: broker_computer.search(
+            resolved, args["query"], lambda p: broker_paths.is_secret(os.path.realpath(p), self.secret_paths))
+
+    def _launcher(self) -> Any:
+        if self.launcher is None:
+            from ultron.broker_launch import Launcher
+            self.launcher = Launcher()
+        return self.launcher
+
+    def _launch(self, exe: str) -> dict[str, Any]:
+        return {"ok": True} if self._launcher().start([exe]) else {"ok": False, "error": "launch_failed"}
+
+    def _open_folder(self, resolved: str) -> dict[str, Any]:
+        if not os.path.isdir(resolved):
+            return {"ok": False, "error": "not_a_folder"}
+        return {"ok": True} if self._launcher().open_folder(resolved) else {"ok": False, "error": "open_failed"}
 
     # -- S1 executors ---------------------------------------------------------------------------------
 
@@ -161,6 +217,27 @@ class Broker:
                                       and isinstance(m["content"], str) for m in messages)
 
     def _llm_ask(self, tid: str, messages: list) -> dict[str, Any]:
+        """Run the gateway call in a worker and wait at most llm_timeout. A call that overruns is abandoned (its own provider timeout ends it
+        soon after) and keeps _llm_lock until it ends, so a second llm.ask answers E_LLM_BUSY instead of running beside it."""
+        if not self._llm_lock.acquire(blocking=False):
+            return {"ok": False, "error": "E_LLM_BUSY"}
+        box: dict[str, Any] = {}
+
+        def work() -> None:
+            try:
+                box["out"] = self._llm_ask_now(tid, messages)
+            finally:
+                self._llm_lock.release()
+        t = threading.Thread(target=work, daemon=True)
+        try:
+            t.start()
+        except Exception:   # noqa: BLE001  never leak the lock
+            self._llm_lock.release()
+            return {"ok": False, "error": "E_LLM_UNAVAILABLE"}
+        t.join(self.llm_timeout)
+        return box.get("out") or {"ok": False, "error": "E_LLM_TIMEOUT"}
+
+    def _llm_ask_now(self, tid: str, messages: list) -> dict[str, Any]:
         from ultron.llm_gateway import GatewayRefused
         from ultron.llm_guard import GuardRefused
         from ultron.llm_provider import ProviderError
@@ -216,7 +293,7 @@ class Broker:
         """Taint after a SUCCESSFUL fs.read / fs.list. Never raises, never changes the response."""
         try:
             if task_key is not None and isinstance(outcome, dict) and outcome.get("ok") is True \
-                    and request["tool"] in ("fs.read", "fs.list"):
+                    and request["tool"] in ("fs.read", "fs.list", "file.search"):
                 self._tasks.mark_tainted(task_key)
         except Exception:
             pass

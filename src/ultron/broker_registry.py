@@ -44,6 +44,10 @@ REGISTRY: dict[str, ToolSpec] = {
     "fs.create": ToolSpec("fs.create", 2, {"path": str, "content": str}),
     "task.open": ToolSpec("task.open", 0, {}),                    # S1: broker mints the task id (contract detail 13)
     "llm.ask": ToolSpec("llm.ask", 1, {"messages": list}),        # S1: the only model-call path
+    "app.open": ToolSpec("app.open", 1, {"app": str}),            # M4: a NAME from policy/computer.json, never a path or an argument
+    "folder.open": ToolSpec("folder.open", 1, {"path": str}),
+    "system.status": ToolSpec("system.status", 0, {}),
+    "file.search": ToolSpec("file.search", 0, {"root": str, "query": str}),
 }
 
 
@@ -115,3 +119,10 @@ def check_schema(spec: ToolSpec, args: dict[str, Any]) -> None:
             raise Rejected("E_SCHEMA_INVALID")
         if len(args["path"]) > PATH_MAX_CHARS:
             raise Rejected("E_ARGS_OVERSIZE")
+    if "query" in args:
+        if not args["query"] or any(c in args["query"] for c in '\\/:*?"<>|') or ".." in args["query"] or not args["query"].isprintable():
+            raise Rejected("E_SCHEMA_INVALID")
+        if len(args["query"]) > 64:
+            raise Rejected("E_ARGS_OVERSIZE")
+    if "app" in args and (not args["app"] or len(args["app"]) > 32):
+        raise Rejected("E_SCHEMA_INVALID")

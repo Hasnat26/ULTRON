@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -66,8 +67,18 @@ class OpenAICompatProvider:
         req = urllib.request.Request(self.base_url + "/chat/completions", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
         try:
+            end = time.monotonic() + timeout   # TOTAL limit: urllib's timeout is per socket read, so a slow drip would never trip it
             with self._opener.open(req, timeout=timeout) as r:
-                raw = r.read(MAX_RESPONSE + 1)
+                parts, size = [], 0
+                while size <= MAX_RESPONSE:
+                    if time.monotonic() > end:
+                        raise ProviderError("E_TIMEOUT: total time limit", transient=False)
+                    c = r.read1(min(8192, MAX_RESPONSE + 1 - size))   # read1: returns what has arrived; read(n) would wait for n bytes
+                    if not c:
+                        break
+                    parts.append(c)
+                    size += len(c)
+                raw = b"".join(parts)
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 ra = e.headers.get("Retry-After", "") if e.headers else ""
