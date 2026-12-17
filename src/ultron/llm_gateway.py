@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 
 from .llm_guard import CostGuard, GuardRefused
 from .llm_provider import ProviderError, RateLimited, Reply
@@ -29,7 +30,8 @@ class LlmGateway:
     def _rec(self, phase, task, **kw) -> dict:
         return {"ts": self.guard.clock(), "kind": "llm", "phase": phase, "task": task, **kw}
 
-    def ask(self, task: str, messages: list, *, max_tokens: int | None = None, data_class: str | None = None) -> Reply:
+    def ask(self, task: str, messages: list, *, max_tokens: int | None = None, data_class: str | None = None, discard=None) -> Reply:
+        """discard: an Event the caller sets when it stopped waiting (the broker's per-call timeout); a reply that arrives after that is audited 'discarded', never 'ok'."""
         L = self.guard.limits
         if not self.registry.confirmed():
             raise GatewayRefused("E_REGISTRY", "no provider is confirmed zero-cost in the registry")
@@ -59,9 +61,10 @@ class LlmGateway:
             self.guard.finish(call_id, "audit_fail")
             raise   # fail closed: no audit record, no call
         retries = 0
+        end = time.monotonic() + L.provider_timeout   # ONE budget for the first try and every retry (<= the broker's llm_timeout)
         while True:
             try:
-                reply = self.provider.chat(messages, max_tokens=out_cap, timeout=L.provider_timeout)
+                reply = self.provider.chat(messages, max_tokens=out_cap, timeout=max(0.1, end - time.monotonic()))
             except RateLimited as e:
                 try:
                     self.guard.cooldown(e.retry_after)
@@ -72,7 +75,7 @@ class LlmGateway:
             except ProviderError as e:
                 self.guard.finish(call_id, "error")
                 self._done(task, call_id, "error", chars, "", 0, 0)
-                if e.transient and retries < L.max_retries:
+                if e.transient and retries < L.max_retries and time.monotonic() < end:
                     retries += 1
                     call_id = self.guard.reserve(task, h)   # a retry is a counted call and passes every limit again
                     continue
@@ -81,6 +84,10 @@ class LlmGateway:
                 self.guard.finish(call_id, "error")
                 self._done(task, call_id, "error", chars, "", 0, 0)
                 raise ProviderError("E_INTERNAL: unexpected provider failure") from None
+            if discard is not None and discard.is_set():   # nobody is waiting any more: record it, hand nothing back
+                self.guard.finish(call_id, "discarded", reply.model if _MODEL_OK.match(reply.model or "") else "invalid", reply.tokens_in, reply.tokens_out)
+                self._done(task, call_id, "discarded", chars, "", reply.tokens_in, reply.tokens_out)
+                raise GatewayRefused("E_DISCARDED", "the caller stopped waiting")
             reply.model = reply.model if _MODEL_OK.match(reply.model or "") else "invalid"   # router text never reaches the audit raw
             if reply.model not in allowed:   # the router chose something the owner did not allow: drop the text, cool down
                 self.guard.finish(call_id, "model_not_allowed", reply.model, reply.tokens_in, reply.tokens_out)

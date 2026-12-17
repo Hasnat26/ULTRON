@@ -222,10 +222,11 @@ class Broker:
         if not self._llm_lock.acquire(blocking=False):
             return {"ok": False, "error": "E_LLM_BUSY"}
         box: dict[str, Any] = {}
+        discard = threading.Event()   # set when we stop waiting: a late reply is then audited 'discarded'
 
         def work() -> None:
             try:
-                box["out"] = self._llm_ask_now(tid, messages)
+                box["out"] = self._llm_ask_now(tid, messages, discard)
             finally:
                 self._llm_lock.release()
         t = threading.Thread(target=work, daemon=True)
@@ -235,14 +236,16 @@ class Broker:
             self._llm_lock.release()
             return {"ok": False, "error": "E_LLM_UNAVAILABLE"}
         t.join(self.llm_timeout)
+        if t.is_alive():
+            discard.set()   # shortcut: a reply that passes the gateway's discard check just before this set (milliseconds: SQLite + audit write) is still audited ok
         return box.get("out") or {"ok": False, "error": "E_LLM_TIMEOUT"}
 
-    def _llm_ask_now(self, tid: str, messages: list) -> dict[str, Any]:
+    def _llm_ask_now(self, tid: str, messages: list, discard: Any = None) -> dict[str, Any]:
         from ultron.llm_gateway import GatewayRefused
         from ultron.llm_guard import GuardRefused
         from ultron.llm_provider import ProviderError
         try:
-            rep = self.llm.ask(tid, messages)
+            rep = self.llm.ask(tid, messages, discard=discard)
         except (GuardRefused, GatewayRefused) as e:
             return {"ok": False, "error": e.code}
         except ProviderError as e:

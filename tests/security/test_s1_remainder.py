@@ -137,9 +137,12 @@ class SlowGateway:
     def __init__(self, secs):
         self.secs, self.calls, self.done = secs, 0, threading.Event()
 
-    def ask(self, task, messages):
+    discard_seen = None
+
+    def ask(self, task, messages, discard=None):
         self.calls += 1
         time.sleep(self.secs)
+        self.discard_seen = discard is not None and discard.is_set()   # the broker must tell an abandoned call that nobody is waiting
         self.done.set()
         from ultron.llm_provider import Reply
         return Reply(text="late", model="m")
@@ -161,6 +164,7 @@ def test_broker_per_call_timeout_frees_the_pipe_and_blocks_overlap(sandbox):
     assert r2["result"] == {"ok": False, "error": "E_LLM_BUSY"} and b.llm.calls == 1
     assert b.llm.done.wait(3)
     time.sleep(0.2)
+    assert b.llm.discard_seen is True
     b.llm.secs = 0
     r3 = b.handle(request("llm.ask", {"messages": MSGS}) | {"task_id": tid})
     assert r3["result"]["ok"] is True and b.llm.calls == 2

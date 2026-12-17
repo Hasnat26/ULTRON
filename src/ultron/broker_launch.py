@@ -48,18 +48,20 @@ def env_block() -> "ctypes.Array":
 class Launcher:
     def __init__(self) -> None:
         self.last_pid = 0
-        self._job = None
+        self._jobs: list = []   # one job per launch: after calc.exe (a Store stub) ran in a shared job, the next Assign failed with ACCESS_DENIED
 
     def _job_handle(self):
-        if self._job is None:
-            _k.CreateJobObjectW.restype = w.HANDLE
-            job = _k.CreateJobObjectW(None, None)
-            info = _Ext()
-            info.Basic.LimitFlags = KILL_ON_JOB_CLOSE
-            if not job or not _k.SetInformationJobObject(w.HANDLE(job), JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)):
-                raise OSError("job object")
-            self._job = job
-        return self._job
+        _k.CreateJobObjectW.restype = w.HANDLE
+        job = _k.CreateJobObjectW(None, None)
+        info = _Ext()
+        info.Basic.LimitFlags = KILL_ON_JOB_CLOSE
+        if not job or not _k.SetInformationJobObject(w.HANDLE(job), JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)):
+            if job:
+                _k.CloseHandle.argtypes = [w.HANDLE]
+                _k.CloseHandle(job)
+            raise OSError("job object")
+        self._jobs.append(job)
+        return job
 
     def start(self, argv) -> bool:
         """argv must be exactly [absolute path to an existing .exe]; anything else is refused. False on any failure (fail closed)."""
@@ -106,7 +108,7 @@ class Launcher:
 
     def close(self) -> None:
         """Ends every child now (also what Windows does when this process dies)."""
-        if self._job is not None:
-            _k.CloseHandle.argtypes = [w.HANDLE]
-            _k.CloseHandle(self._job)
-            self._job = None
+        _k.CloseHandle.argtypes = [w.HANDLE]
+        for job in self._jobs:
+            _k.CloseHandle(job)
+        self._jobs = []

@@ -8,9 +8,9 @@ import http.client
 import json
 import os
 import re
+import socket
+import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -38,11 +38,6 @@ class RateLimited(ProviderError):
         self.retry_after = retry_after
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None
-
-
 def _int(v, default=0) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10**9 else default
 
@@ -55,7 +50,6 @@ class OpenAICompatProvider:
                 or (u.scheme == "http" and not loop)):
             raise ProviderError("E_BASE_URL: need https://host/... (http only for loopback), no credentials")
         self.base_url, self.model, self.key_env = base_url.rstrip("/"), model, key_env
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
     def chat(self, messages, *, max_tokens: int, timeout: float) -> Reply:
         key = os.environ.get(self.key_env, "")
@@ -64,28 +58,48 @@ class OpenAICompatProvider:
         if not _KEY_OK.match(key):
             raise ProviderError("E_BAD_KEY: the key has characters that are not allowed in a header")
         body = json.dumps({"model": self.model, "messages": messages, "max_tokens": int(max_tokens)}).encode("utf-8")
-        req = urllib.request.Request(self.base_url + "/chat/completions", data=body, method="POST",
-                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+        u = urlsplit(self.base_url)
+        conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=timeout)
+        expired = threading.Event()
+
+        def cut() -> None:   # ONE total deadline over connect + headers + body: urllib/socket timeouts are per read, so a drip never trips them
+            expired.set()
+            try:
+                if conn.sock is not None:
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            conn.close()
+        timer = threading.Timer(timeout, cut)
+        timer.daemon = True
+        timer.start()
         try:
-            end = time.monotonic() + timeout   # TOTAL limit: urllib's timeout is per socket read, so a slow drip would never trip it
-            with self._opener.open(req, timeout=timeout) as r:
+            try:   # http.client: no redirects, no system proxy, so the key goes nowhere but base_url
+                conn.request("POST", u.path + "/chat/completions", body=body,
+                             headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+                r = conn.getresponse()
+                if r.status == 429:
+                    ra = r.getheader("Retry-After", "") or ""
+                    raise RateLimited(int(ra) if ra.isascii() and ra.isdigit() and len(ra) < 7 else None)
+                if not 200 <= r.status < 300:
+                    raise ProviderError(f"E_HTTP {r.status}", transient=r.status >= 500)
                 parts, size = [], 0
                 while size <= MAX_RESPONSE:
-                    if time.monotonic() > end:
-                        raise ProviderError("E_TIMEOUT: total time limit", transient=False)
                     c = r.read1(min(8192, MAX_RESPONSE + 1 - size))   # read1: returns what has arrived; read(n) would wait for n bytes
                     if not c:
                         break
                     parts.append(c)
                     size += len(c)
                 raw = b"".join(parts)
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                ra = e.headers.get("Retry-After", "") if e.headers else ""
-                raise RateLimited(int(ra) if ra.isascii() and ra.isdigit() and len(ra) < 7 else None) from None
-            raise ProviderError(f"E_HTTP {e.code}", transient=e.code >= 500) from None
-        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as e:
-            raise ProviderError(f"E_NETWORK {type(e).__name__}", transient=True) from None
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                if expired.is_set() or isinstance(e, TimeoutError):   # a timeout is never retried (the gateway retries transient errors only)
+                    raise ProviderError("E_TIMEOUT: total time limit", transient=False) from None
+                raise ProviderError(f"E_NETWORK {type(e).__name__}", transient=True) from None
+            if expired.is_set():
+                raise ProviderError("E_TIMEOUT: total time limit", transient=False)
+        finally:
+            timer.cancel()
+            conn.close()
         if len(raw) > MAX_RESPONSE:
             raise ProviderError("E_RESPONSE_TOO_BIG")
         try:
