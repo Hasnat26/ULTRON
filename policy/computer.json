@@ -1,4 +1,7 @@
 {
- "apps": {},
+ "apps": {
+  "notepad": "C:\\WINDOWS\\System32\\notepad.exe",
+  "calc": "C:\\WINDOWS\\System32\\calc.exe"
+ },
  "folders": ["D:\\ULTRON\\workspace"]
 }

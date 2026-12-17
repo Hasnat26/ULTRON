@@ -202,7 +202,7 @@ def test_load_validates_policy(tmp_path):
 
 def test_policy_file_ships_with_no_apps_and_service_loads_it():
     cfg = json.loads((ROOT / "policy" / "computer.json").read_text(encoding="utf-8"))
-    assert set(cfg) == {"apps", "folders"} and cfg["apps"] == {}
+    assert set(cfg) == {"apps", "folders"} and cfg["apps"] == {"notepad": r"C:\WINDOWS\System32\notepad.exe", "calc": r"C:\WINDOWS\System32\calc.exe"}   # owner-approved 2026-12-17 (DL-092)
     assert "build_computer" in (SRC / "broker_service.py").read_text(encoding="utf-8")
 
 

@@ -43,6 +43,9 @@ try {
         throw "STOPPED: test broker did not start: $($line.Result) $($err.Result)"
     }
     Write-Host "Broker (test mode, pid $($broker.Id)): $($line.Result)"
+    # job check: remember which processes with the apps' names already run, so what appears after app.open is attributable to the demo
+    $procNames = @(); foreach ($k in $apps.Keys) { $b = [IO.Path]::GetFileNameWithoutExtension([string]$apps[$k]); $procNames += $b; if ($b -eq 'calc') { $procNames += 'CalculatorApp', 'Calculator' } }
+    $before = @(); if ($procNames.Count -and -not $SkipGui) { $before = @(Get-Process -Name $procNames -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) }
     $sg = if ($SkipGui) { '1' } else { '0' }
     $out = & $py -I "$Repo\scripts\m4-demo.py" "\\.\pipe\$leaf" $ws "$root\policy\computer.json" $sg 2>&1
     $exit = $LASTEXITCODE
@@ -51,6 +54,15 @@ try {
         Start-Sleep -Seconds 2
         Write-Host 'STOP step: closing the Explorer window the demo opened, then ending the broker (its job object ends the apps).'
         & "$Repo\scripts\close-folder-windows.ps1" -Roots @($ws)
+        if ($procNames.Count) {
+            $new = @(Get-Process -Name $procNames -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
+            $broker.StandardInput.Close(); [void]$broker.WaitForExit(8000); Start-Sleep -Seconds 3   # STOP: the broker ends, its job should end the apps
+            foreach ($p in $new) {
+                if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Write-Host "JOB     ESCAPED  $($p.ProcessName) pid $($p.Id) is STILL RUNNING after the broker ended: not in the job (document as an exception; close it by hand)" }
+                else { Write-Host "JOB     STAYED   $($p.ProcessName) pid $($p.Id) ended with the broker" }
+            }
+            if (-not $new.Count) { Write-Host 'JOB     UNKNOWN  no new process with the app names was seen (app.open not run, or the app started under another name)' }
+        }
     }
 } finally {
     try { $broker.StandardInput.Close() } catch { }
