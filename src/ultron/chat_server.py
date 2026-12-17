@@ -51,7 +51,7 @@ def _clean_reply(r) -> dict:
         steps.append({k: str(s.get(k, ""))[:80] for k in ("tool", "decision", "reason_code")})
         a = s.get("args")
         steps[-1]["detail"] = str(a.get("path", "") if isinstance(a, dict) else "")[:200]
-    return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed"))}
+    return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed")), "model": str(r.get("model") or "")[:120]}
 
 
 class _Server(ThreadingHTTPServer):

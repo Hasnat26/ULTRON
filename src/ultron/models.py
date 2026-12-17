@@ -111,3 +111,30 @@ class OllamaModel:
         except Exception as exc:   # noqa: BLE001 - shown to the owner as plain text, never retried silently
             return {"type": "text", "text": f"The local model (Ollama, {self.model}) did not answer: {type(exc).__name__}. Is Ollama running?"}
         return parse_tool_line(text) or {"type": "text", "text": text.strip()[:8000] or "(empty answer)"}
+
+
+class BrokerLlmModel:
+    """The only model path (S1): every reply is an `llm.ask` through the Tool Broker, which holds the key, the cost guard and the registry.
+    Needs a broker-issued task id per turn (the engine opens it). Sets `last_model` to the model name the broker reports."""
+    needs_task = True
+
+    def __init__(self, broker, task) -> None:
+        self.broker, self.task, self.last_model = broker, task, ""
+
+    def next(self, messages: list) -> dict:
+        msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for m in messages:
+            if m["role"] == "user":
+                msgs.append({"role": "user", "content": m["content"]})
+            else:
+                msgs.append({"role": "assistant", "content": "TOOL " + json.dumps({"tool": m["tool"], "args": m["args"]})})
+                msgs.append({"role": "user", "content": m["data"]})
+        self.last_model = ""
+        dec = self.broker.call("llm.ask", {"messages": msgs}, "user", self.task())
+        res = dec.get("result") if dec.get("decision") == "allow" else None
+        if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("text"), str):
+            code = dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error")
+            return {"type": "text", "text": f"The model call was refused ({str(code)[:60]}). Nothing was spent."}
+        self.last_model = str(res.get("model", ""))[:120]
+        text = res["text"]
+        return parse_tool_line(text) or {"type": "text", "text": text.strip()[:8000] or "(empty answer)"}

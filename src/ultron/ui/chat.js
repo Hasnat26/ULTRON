@@ -37,6 +37,7 @@
           add(s.decision === "allow" ? "t" : "t deny", line);
         }
         add("a", d.reply);
+        if (d.model) { add("t", "model: " + d.model); }
       })
       .catch(function (e) { add("t deny", "No answer from ULTRON (" + e.message + "). It may have been stopped or killed."); })
       .then(function () { busy = false; send.disabled = false; msg.focus(); });

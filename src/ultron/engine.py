@@ -81,6 +81,20 @@ class Engine:
     def _turn(self, text: str) -> dict:
         steps: list = []
         self._set("thinking")
+        if getattr(self.model, "needs_task", False):   # S1: a broker-issued task id per user turn (llm.ask refuses any other)
+            try:
+                opened = self.broker.call("task.open", {}, "user", "new")
+            except BrokerUnavailable:
+                self._set("unknown", "unknown")
+                return {"reply": "I cannot reach the Tool Broker, so I did nothing. Is it running?", "steps": steps, "killed": False}
+            if opened.get("reason_code") == "E_KILLED":
+                self._set("killed", "active")
+                return {"reply": "The kill switch is active. I did nothing.", "steps": steps, "killed": True}
+            tid = (opened.get("result") or {}).get("task_id") if opened.get("decision") == "allow" else None
+            if not isinstance(tid, str):
+                self._set("unknown", "unknown")
+                return {"reply": f"The broker would not open a turn ({opened.get('reason_code')}), so I did nothing.", "steps": steps, "killed": False}
+            self.task_id = tid
         try:
             pre = self.broker.call("fs.list", {"path": self.root}, "user", self.task_id)
         except BrokerUnavailable:
@@ -128,4 +142,4 @@ class Engine:
                              "reason_code": dec.get("reason_code"), "result": result, "data": self._wrap(nonce, tool, dec, result)})
         self._speak_until = time.monotonic() + self._speak_seconds
         self._set("speaking")
-        return {"reply": reply[:MAX_REPLY], "steps": steps, "killed": False}
+        return {"reply": reply[:MAX_REPLY], "steps": steps, "killed": False, "model": getattr(self.model, "last_model", "") or ""}

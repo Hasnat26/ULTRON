@@ -14,24 +14,33 @@ import threading
 from ultron.broker_client import BrokerClient
 from ultron.chat_server import ChatServer
 from ultron.engine import Engine
-from ultron.models import OllamaModel, StubModel
+from ultron.key_tripwire import key_present
+from ultron.models import BrokerLlmModel, OllamaModel, StubModel
 
 WORKSPACE = r"D:\ULTRON\workspace"
 _TEST_PIPE = re.compile(r"\\\\\.\\pipe\\ultron-test-[0-9a-f]{16}\Z")
 _OLLAMA = re.compile(r"ollama:([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\Z")
 
 
-def make_model(spec: str):
+def make_model(spec: str, broker=None, task=None):
     if spec == "stub":
         return StubModel()
+    if spec == "llm" and broker is not None and task is not None:
+        return BrokerLlmModel(broker, task)
     m = _OLLAMA.match(spec or "")
     if m and ".." not in m.group(1):
         return OllamaModel(m.group(1))
     raise ValueError("model spec must be 'stub' or 'ollama:<model name>'")
 
 
+def client_for(spec: str) -> BrokerClient:
+    return BrokerClient(timeout=90.0) if spec == "llm" else BrokerClient()   # an llm.ask can take (retries+1) x provider_timeout
+
+
 def build(token: str, model_spec: str, broker=None, workspace: str = WORKSPACE, on_stop=None, stt_port: int = 0, stt_token: str = ""):
-    engine = Engine(broker or BrokerClient(), make_model(model_spec), workspace)
+    cli, holder = broker or client_for(model_spec), []
+    engine = Engine(cli, make_model(model_spec, cli, lambda: holder[0].task_id), workspace)
+    holder.append(engine)
     stt = None
     if isinstance(stt_port, int) and 1024 <= stt_port <= 65535 and isinstance(stt_token, str) and len(stt_token) >= 32:   # optional C2 voice input
         from ultron.stt.client import SttClient
@@ -45,6 +54,9 @@ def _stop_soon() -> None:
 
 def main(token: str, model_spec: str = "stub", test_pipe: str | None = None, test_workspace: str | None = None,
          stt_port: int = 0, stt_token: str = "") -> int:
+    if key_present():   # S1 tripwire: the key belongs to ultron-broker only
+        sys.stderr.write("ULTRON-ENGINE STARTUP FAIL key: the model key is in the engine environment\n")
+        return 2
     if not isinstance(token, str) or len(token) < 32:
         sys.stderr.write("ULTRON-ENGINE STARTUP FAIL token: missing or too short\n")
         return 2

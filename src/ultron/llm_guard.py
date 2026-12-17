@@ -22,7 +22,7 @@ class Limits:
     max_retries: int = 1
     repeat_max: int = 3          # identical request more than this many times in repeat_window seconds is refused
     repeat_window: int = 60
-    provider_timeout: int = 60
+    provider_timeout: int = 25   # (max_retries+1) calls must fit the engine's llm client timeout (engine_main.client_for)
     default_cooldown: int = 900
 
 
