@@ -120,6 +120,27 @@ def test_chat_errors_are_plain_and_never_the_stub(code, word):
     assert word in t.lower() and code in t and "stub" not in t.lower() and "list files" not in t
 
 
+@pytest.mark.parametrize("code", ["E_RATE_LIMITED", "E_COOLDOWN"])
+def test_rate_limit_and_cooldown_show_the_busy_message(code):
+    assert ask_err(code) == "All free models are busy right now. Try again in a minute. (E_RATE_LIMIT)"
+
+
+def test_provider_429_reaches_chat_as_the_busy_message_through_the_broker_error_path():
+    from ultron.broker import Broker
+    from ultron.llm_provider import RateLimited
+
+    class GW:
+        def ask(self, *a, **k):
+            raise RateLimited(900)
+    b = Broker.__new__(Broker)
+    b.llm = GW()
+    res = b._llm_ask_now("t", [])
+    assert res == {"ok": False, "error": "E_RATE_LIMITED"}
+    from ultron.models import BrokerLlmModel
+    m = BrokerLlmModel(FakeBroker({"decision": "allow", "result": res}), lambda: "t")
+    assert m.next([{"role": "user", "content": "hi"}])["text"].endswith("(E_RATE_LIMIT)")
+
+
 def test_system_prompt_tells_the_model_to_reply_in_the_users_language():
     from ultron.models import SYSTEM_PROMPT
     assert "language" in SYSTEM_PROMPT and "Bangla" in SYSTEM_PROMPT

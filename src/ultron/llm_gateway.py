@@ -105,7 +105,7 @@ class LlmGateway:
 
 
 DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, BROKER_MARGIN_SECONDS = 60, 300, 10   # the ONE model-wait setting (policy/llm.json timeout_seconds); the broker waits budget + margin
-_CAPS = {"per_minute": 20, "day_offset_minutes": 840, "per_day": 500, "per_task": 20, "task_seconds": 120, "max_in_tokens": 20000, "max_out_tokens": 4096, "max_retries": 2, "repeat_max": 10}
+_CAPS = {"per_minute": 20, "day_offset_minutes": 840, "per_day": 500, "per_task": 20, "task_seconds": 120, "max_in_tokens": 20000, "max_out_tokens": 4096, "max_retries": 2, "repeat_max": 10, "default_cooldown": 30}
 
 
 def from_config(config_path, registry_path, db_path, audit, key_file=None) -> LlmGateway:

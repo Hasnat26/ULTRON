@@ -121,6 +121,39 @@ def test_429_sets_a_persistent_cooldown_and_is_never_retried(tmp_path, reg):
     gw2.ask("t2", [{"role": "user", "content": "q"}])   # cooldown over
 
 
+def test_429_is_audited_and_cooldown_is_capped_at_30_s_by_default(tmp_path, reg):
+    now = [1000.0]
+    prov = FakeProvider([RateLimited(retry_after=900)])   # a router asking for 15 min must not lock chat that long
+    gw, _, recs = mk(tmp_path, reg, prov, clock=lambda: now[0])
+    with pytest.raises(RateLimited):
+        gw.ask("t1", MSG)
+    assert any(r.get("status") == "429" for r in recs) and len(prov.calls) == 1
+    now[0] += 31
+    gw.ask("t2", [{"role": "user", "content": "q"}])   # cooldown already over
+    prov2 = FakeProvider([RateLimited(retry_after=None)])   # no Retry-After: default is 30 s too
+    gw2, _, _ = mk(tmp_path, reg, prov2, name="h.sqlite", clock=lambda: now[0])
+    with pytest.raises(RateLimited):
+        gw2.ask("t3", MSG)
+    now[0] += 29
+    with pytest.raises(GuardRefused):
+        gw2.ask("t4", [{"role": "user", "content": "q"}])
+    now[0] += 2
+    gw2.ask("t4", [{"role": "user", "content": "q"}])
+
+
+def test_cooldown_setting_is_read_from_policy_limits_and_capped(tmp_path):
+    from ultron.llm_gateway import from_config
+    def cfg(v):
+        p = tmp_path / f"c{v}.json"
+        p.write_text(json.dumps({"base_url": "http://127.0.0.1:1/v1", "limits": {"default_cooldown": v}}))
+        return p
+    reg_p = tmp_path / "r.json"
+    reg_p.write_text(json.dumps([GOOD_ENTRY]))
+    assert from_config(cfg(10), reg_p, tmp_path / "d.sqlite", lambda r: None).guard.limits.default_cooldown == 10
+    with pytest.raises(ValueError):
+        from_config(cfg(31), reg_p, tmp_path / "e.sqlite", lambda r: None)
+
+
 def test_failed_and_retried_calls_are_counted(tmp_path, reg):
     prov = FakeProvider([ProviderError("boom", transient=True)])
     gw, guard, _ = mk(tmp_path, reg, prov, limits=Limits(max_retries=1))

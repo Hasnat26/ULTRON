@@ -143,11 +143,14 @@ class OllamaModel:
         return parse_tool_line(text) or {"type": "text", "text": text.strip()[:8000] or "(empty answer)"}
 
 
+RATE_MSG = "All free models are busy right now. Try again in a minute. (E_RATE_LIMIT)"
 LLM_ERRORS = {   # plain chat text per broker error code; never a silent fallback to the stub
     "E_NETWORK": "I could not reach the model router. Is FreeLLMAPI running?",
     "E_AUTH": "The router rejected the model key. Run scripts\\llm-key-set.ps1 again.",
     "E_NO_KEY": "No model key is set. Run scripts\\llm-key-set.ps1 (or start with -Llm).",
     "E_BAD_KEY": "The stored model key is not valid. Run scripts\\llm-key-set.ps1 again.",
+    "E_RATE_LIMITED": RATE_MSG,
+    "E_COOLDOWN": RATE_MSG,
     "E_TIMEOUT": "The model did not answer in time. Try again.",
     "E_LLM_TIMEOUT": "The model did not answer in time. Try again.",
     "E_LLM_BUSY": "Busy, wait a few seconds: the previous request is still finishing. Then try again.",
@@ -183,6 +186,8 @@ class BrokerLlmModel:
         res = dec.get("result") if dec.get("decision") == "allow" else None
         if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("text"), str):
             code = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:60]
+            if LLM_ERRORS.get(code) == RATE_MSG:
+                return {"type": "text", "text": RATE_MSG}
             return {"type": "text", "text": f"{LLM_ERRORS.get(code, 'The model call was refused')} Waited {self.last_elapsed:.1f} s ({code})."}
         self.last_model = str(res.get("model", ""))[:120]
         text = res["text"]

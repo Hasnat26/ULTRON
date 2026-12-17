@@ -23,7 +23,7 @@ class Limits:
     repeat_max: int = 3          # identical request more than this many times in repeat_window seconds is refused
     repeat_window: int = 60
     provider_timeout: int = 60   # ONE budget for the first try and every retry; set from policy/llm.json timeout_seconds (broker waits +10, engine client 330)
-    default_cooldown: int = 900
+    default_cooldown: int = 30   # also the CAP: a router Retry-After is never obeyed beyond it (policy/llm.json limits.default_cooldown, max 30)
 
 
 class GuardRefused(Exception):
@@ -92,7 +92,8 @@ class CostGuard:
                 self._busy.release()
 
     def cooldown(self, seconds: int | None) -> None:
-        until = self.clock() + (seconds if seconds and seconds > 0 else self.limits.default_cooldown)
+        cap = self.limits.default_cooldown
+        until = self.clock() + (min(seconds, cap) if seconds and seconds > 0 else cap)
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES('cooldown_until', ?)", (until,))
 
