@@ -11,3 +11,6 @@ Counting rule used by the owner: one working session = about 5 h of the owner's 
 - 2026-12-11 (until now): 3 sessions = about 15 h
 - **Total so far: about 40-42 h** (charter cap 60 h, checkpoint 30 h, weekly cap 5 h/week).
 - Caveat (Claude): a "session" may be a 5-hour usage window rather than 5 h of the owner's attention, so this may overstate the owner's time. The owner decides which reading applies at the 30 h checkpoint.
+
+## 2026-12-18
+- Chat-quality fixes (reasoning-leak strip, explicit commands skip the LLM): 0.5 h (owner-stated, not measured).
