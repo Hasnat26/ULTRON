@@ -15,6 +15,7 @@ from .llm_registry import Registry
 
 
 _MODEL_OK = re.compile(r"[A-Za-z0-9._:/@-]{1,120}\Z")
+_ROUTER_ALIAS = re.compile(r"auto(:[a-z0-9_-]{1,32})?\Z")   # FreeLLMAPI: plain auto or a profile such as auto:fast
 
 
 class GatewayRefused(Exception):
@@ -41,7 +42,7 @@ class LlmGateway:
             raise GatewayRefused("E_REGISTRY", "the configured base_url is not the free_endpoint of a confirmed registry entry")
         allowed = self.registry.allowed_models()
         want = getattr(self.provider, "model", "auto")
-        if not allowed or (want != "auto" and want not in allowed):   # "auto" needs a non-empty allow-list: the router may pick anything
+        if not allowed or (not _ROUTER_ALIAS.match(want) and want not in allowed):   # a router alias needs a non-empty allow-list: the router may pick anything
             raise GatewayRefused("E_MODEL_NOT_ALLOWED", "configured model is not in allowed_models")
         chars = sum(len(str(m.get("content", ""))) for m in messages)
         h = hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

@@ -112,7 +112,7 @@ agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ
 Rollback order if ever needed: stage3a-firewall-rollback, stage2b-rollback, stage2-rollback, stage1-rollback.
 
 ## FreeLLMAPI chat (2026-12-18)
-- Owner confirmed on 2026-12-18 that the FreeLLMAPI router uses only free providers; `policy\provider-registry.json` is set to zero_cost_confirmed with `allowed_models: ["*"]` (any model name the router returns, because the router is confirmed as a whole; the request still sends model `auto`). `policy\llm.json` base_url = `http://127.0.0.1:31415/v1`.
+- Owner confirmed on 2026-12-18 that the FreeLLMAPI router uses only free providers; `policy\provider-registry.json` is set to zero_cost_confirmed with `allowed_models: ["*"]` (any model name the router returns, because the router is confirmed as a whole; the request sends model `auto:fast` (changed 2026-12-18 from `auto`)). `policy\llm.json` base_url = `http://127.0.0.1:31415/v1`.
 - Key: `scripts\llm-key-set.ps1` (owner, hidden prompt) writes `runtime\secrets\llm.key` (ACL: owner, SYSTEM, Admins full; ultron-broker read; inheritance off). Broker reads env `ULTRON_LLM_KEY` first (`-Llm`), then the file. Launch: `run-ultron.ps1 -Model freellm`.
 - UNVERIFIED: the router was NOT running at build time, so `/v1` base path, the key file ACL on disk and a real reply are untested (offline fake-router tests only). `s1-firewall.ps1` deliberately NOT run (owner: security is second stage), so ultron-agent can still reach the router port.
 - Hours for this session are not logged yet (owner to confirm).

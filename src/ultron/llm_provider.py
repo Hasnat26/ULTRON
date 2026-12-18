@@ -1,5 +1,5 @@
 """M2 provider adapter (blueprint B2). One interface: chat(messages, max_tokens, timeout) -> Reply. The only implementation is an
-OpenAI-compatible /chat/completions client for FreeLLMAPI (model 'auto'; the model name the router RETURNS is kept for the audit).
+OpenAI-compatible /chat/completions client for FreeLLMAPI (model 'auto:fast', a router profile; the model name the router RETURNS is kept for the audit).
 Standard library only. The key is read from an environment variable at call time (the broker account's), never stored, logged or put
 in an exception text. Redirects and system proxies are disabled so the key cannot be sent anywhere but the configured base_url."""
 from __future__ import annotations

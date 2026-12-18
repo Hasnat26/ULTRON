@@ -188,7 +188,7 @@ def test_router_down_is_E_NETWORK_through_the_broker_error_extraction(tmp_path, 
 def test_shipped_policy_points_at_freellm_and_is_owner_confirmed():
     from ultron.llm_registry import Registry
     c = json.loads((ROOT / "policy" / "llm.json").read_text())
-    assert c["base_url"] == "http://127.0.0.1:31415/v1" and c["model"] == "auto" and c["key_env"] == "ULTRON_LLM_KEY"
+    assert c["base_url"] == "http://127.0.0.1:31415/v1" and c["model"] == "auto:fast" and c["key_env"] == "ULTRON_LLM_KEY"
     e = Registry.load(ROOT / "policy" / "provider-registry.json").confirmed()
     assert len(e) == 1 and e[0]["free_endpoint"] == c["base_url"] and e[0]["paid_fallback"] == "off" and "*" in e[0]["allowed_models"]
     assert set(e[0]["data_classes_allowed"]) == {"public", "synthetic"} and "sk-" not in json.dumps(e)
