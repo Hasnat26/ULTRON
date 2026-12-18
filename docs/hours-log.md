@@ -15,3 +15,4 @@ Counting rule used by the owner: one working session = about 5 h of the owner's 
 ## 2026-12-18
 - Chat-quality fixes (reasoning-leak strip, explicit commands skip the LLM): 0.5 h (owner-stated, not measured).
 - Router stall diagnosis (probes) + per-attempt timeout and one retry for free chat: about 1 h (Claude estimate, owner to confirm).
+- Speed work: per-turn timing, slow-model line from /state (chat turns only), mic timing, auto:fast, A/B probes: about 1.5 h (Claude estimate, owner to confirm).
