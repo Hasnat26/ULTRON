@@ -261,7 +261,7 @@ class Broker:
             return {"ok": False, "error": str(e).split(":")[0].split(" ")[0][:40] or "E_PROVIDER"}
         except Exception:   # noqa: BLE001  e.g. the gateway's audit write failed: fail closed, no detail
             return {"ok": False, "error": "E_LLM_UNAVAILABLE"}
-        return {"ok": True, "text": rep.text, "model": rep.model}
+        return {"ok": True, "text": rep.text, "model": rep.model, "tin": rep.tokens_in, "tout": rep.tokens_out, "ttfb_ms": rep.ttfb_ms, "retries": rep.retries}
 
     # -- entry point ----------------------------------------------------------------------------------
 

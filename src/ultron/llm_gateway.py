@@ -108,7 +108,8 @@ class LlmGateway:
                 self._done(task, call_id, "model_not_allowed", chars, reply.model, reply.tokens_in, reply.tokens_out, retries, t_try)
                 raise GatewayRefused("E_MODEL_NOT_ALLOWED", "the provider answered with a model that is not allowed")
             self.guard.finish(call_id, "ok", reply.model, reply.tokens_in, reply.tokens_out)
-            self._done(task, call_id, "ok", chars, reply.model, reply.tokens_in, reply.tokens_out, retries, t_try, reasoning=reply.reasoning)
+            reply.retries = retries
+            self._done(task, call_id, "ok", chars, reply.model, reply.tokens_in, reply.tokens_out, retries, t_try, reasoning=reply.reasoning, ttfb_ms=reply.ttfb_ms)
             return reply
 
     def _refused(self, task, e, chars) -> None:

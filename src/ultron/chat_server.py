@@ -14,6 +14,7 @@ import json
 import secrets
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,10 +37,15 @@ _SEC = (("Content-Security-Policy", _CSP), ("X-Content-Type-Options", "nosniff")
 
 
 def clean_state(raw) -> dict:
-    if (isinstance(raw, dict) and set(raw) == {"state", "kill"} and raw["state"] in STATES and raw["kill"] in KILLS
-            and isinstance(raw["state"], str) and isinstance(raw["kill"], str)):
-        return {"state": raw["state"], "kill": "active" if raw["state"] == "killed" else raw["kill"]}
+    if (isinstance(raw, dict) and set(raw) in ({"state", "kill"}, {"state", "kill", "slow"}) and raw["state"] in STATES and raw["kill"] in KILLS
+            and isinstance(raw["state"], str) and isinstance(raw["kill"], str) and raw.get("slow", True) is True):
+        out = {"state": raw["state"], "kill": "active" if raw["state"] == "killed" else raw["kill"]}
+        return out | {"slow": True} if "slow" in raw else out
     return {"state": "unknown", "kill": "unknown"}
+
+
+def _ms(v) -> int:
+    return v if type(v) is int and 0 <= v <= 10**9 else 0   # numbers only: bool, float, nan, text, negative, huge -> 0
 
 
 def _clean_reply(r) -> dict:
@@ -51,8 +57,10 @@ def _clean_reply(r) -> dict:
         steps[-1]["detail"] = str(a.get("path", "") if isinstance(a, dict) else "")[:200]
     el = r.get("elapsed")
     el = round(float(el), 1) if isinstance(el, (int, float)) and not isinstance(el, bool) and 0 <= el < 1e300 and el == el else 0.0   # nan, bool, negative: 0
+    tm = r.get("timing") if isinstance(r.get("timing"), dict) else {}
+    timing = {k: _ms(tm.get(k)) for k in ("engine_ms", "llm_ms", "router_ms", "tin", "tout", "retries")}
     return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed")), "model": str(r.get("model") or "")[:120],
-            "elapsed": min(el, 9999.0)}
+            "elapsed": min(el, 9999.0), "timing": timing}
 
 
 class _Server(ThreadingHTTPServer):
@@ -196,13 +204,14 @@ class ChatServer:
                     return self._json(400, {"error": "bad_audio"})
                 if srv.stt is None:
                     return self._json(503, {"error": "stt_unavailable"})
+                t_stt = time.monotonic()
                 try:
                     out = srv.stt.transcribe(pcm)
                 except Exception as exc:   # noqa: BLE001  no detail to the browser
                     if getattr(exc, "status", 0) == 429:
                         return self._json(429, {"error": "stt_busy"})
                     return self._json(500, {"error": "stt_failed"})
-                self._json(200, out)
+                self._json(200, dict(out, server_ms=int((time.monotonic() - t_stt) * 1000)))   # chat server -> STT service round trip, for the mic timing line
 
             def _chat(self) -> None:
                 if not self._authed():

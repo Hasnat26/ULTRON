@@ -184,11 +184,13 @@ class BrokerLlmModel:
 
     def __init__(self, broker, task) -> None:
         self.broker, self.task, self.last_model, self.last_elapsed = broker, task, "", 0.0
+        self.last_usage = {"tin": 0, "tout": 0, "ttfb_ms": 0, "retries": 0}   # numbers from the broker for the last call (timing line in the reply)
+        self.chat_turn = False   # True while a plain chat turn waits for the model: the only kind that is retried, so the only kind that may show the slow-model line
 
     def next(self, messages: list) -> dict:
         first = next((m["content"] for m in messages if m["role"] == "user"), "")
         if any(r.match(first) for r in (_CMD_LIST, _CMD_READ, _CMD_CREATE)):   # explicit command: the broker tool runs and the result is shown as is, no LLM call
-            self.last_model, self.last_elapsed = "", 0.0
+            self.last_model, self.last_elapsed, self.chat_turn = "", 0.0, False
             if messages[-1]["role"] == "tool":
                 return {"type": "text", "text": StubModel._summary(messages[-1])}
             if _CMD_READ.match(first):
@@ -202,7 +204,8 @@ class BrokerLlmModel:
             else:
                 msgs.append({"role": "assistant", "content": "TOOL " + json.dumps({"tool": m["tool"], "args": m["args"]})})
                 msgs.append({"role": "user", "content": m["data"]})
-        self.last_model = ""
+        self.last_model, self.chat_turn = "", not tools
+        self.last_usage = {"tin": 0, "tout": 0, "ttfb_ms": 0, "retries": 0}
         t0 = time.monotonic()
         try:
             dec = self.broker.call("llm.ask", {"messages": msgs, "chat": not tools}, "user", self.task())
@@ -215,6 +218,7 @@ class BrokerLlmModel:
                 return {"type": "text", "text": RATE_MSG}
             return {"type": "text", "text": f"{LLM_ERRORS.get(code, 'The model call was refused')} Waited {self.last_elapsed:.1f} s ({code})."}
         self.last_model = str(res.get("model", ""))[:120]
+        self.last_usage = {k: (res[k] if isinstance(res.get(k), int) and not isinstance(res.get(k), bool) and 0 <= res[k] <= 10**9 else 0) for k in self.last_usage}
         text = strip_reasoning(res["text"])
         call = parse_tool_line(text)
         if call is not None and not tools:   # a chat-only turn never turns a model TOOL line into a tool call

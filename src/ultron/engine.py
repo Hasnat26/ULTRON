@@ -18,6 +18,7 @@ import uuid
 from ultron.broker_client import BrokerUnavailable
 
 MAX_REPLY = 16000
+SLOW_AFTER_SECONDS = 20   # = the per-attempt model wait (the broker side timeout_seconds setting); the engine may not read policy, so it is repeated here. shortcut: time-based, not a signal from the broker; upgrade if the broker can report a retry mid-call
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
@@ -39,13 +40,18 @@ class Engine:
         self._state, self._kill = "idle", "clear"
         self._speak_until, self._speak_seconds = 0.0, speak_seconds
         self._lock = threading.Lock()
+        self._wait_start: float | None = None   # monotonic time the current model wait began (None = not waiting)
         self.task_id = "chat-" + uuid.uuid4().hex[:12]
 
     def state(self) -> dict:
         st = self._state
         if st == "speaking" and time.monotonic() >= self._speak_until:
             st = "idle"
-        return {"state": st, "kill": self._kill}
+        out = {"state": st, "kill": self._kill}
+        ws = self._wait_start
+        if st == "thinking" and ws is not None and getattr(self.model, "chat_turn", False) and time.monotonic() - ws >= SLOW_AFTER_SECONDS:
+            out["slow"] = True   # a plain chat turn has waited a full attempt: the gateway is (about to be) retrying
+        return out
 
     def _set(self, state: str, kill: str | None = None) -> None:
         self._state = state
@@ -80,6 +86,7 @@ class Engine:
 
     def _turn(self, text: str) -> dict:
         steps: list = []
+        t_turn = time.monotonic()
         self._set("thinking")
         if getattr(self.model, "needs_task", False):   # S1: a broker-issued task id per user turn (llm.ask refuses any other)
             try:
@@ -112,12 +119,15 @@ class Engine:
         reply = ""
         waited = 0.0
         for _ in range(self.max_steps + 1):
+            self._wait_start = time.monotonic()
             try:
                 out = self.model.next(messages)
                 waited += float(getattr(self.model, "last_elapsed", 0.0) or 0.0)
             except Exception as exc:   # noqa: BLE001
                 reply = f"The model failed ({type(exc).__name__})."
                 break
+            finally:
+                self._wait_start = None
             if not self._valid(out):
                 reply = "The model gave an answer I cannot use, so I did nothing."
                 break
@@ -144,4 +154,8 @@ class Engine:
                              "reason_code": dec.get("reason_code"), "result": result, "data": self._wrap(nonce, tool, dec, result)})
         self._speak_until = time.monotonic() + self._speak_seconds
         self._set("speaking")
-        return {"reply": reply[:MAX_REPLY], "steps": steps, "killed": False, "model": getattr(self.model, "last_model", "") or "", "elapsed": round(waited, 1)}
+        u = getattr(self.model, "last_usage", None) or {}
+        timing = {"engine_ms": int((time.monotonic() - t_turn) * 1000), "llm_ms": int(waited * 1000), "router_ms": u.get("ttfb_ms", 0),
+                  "tin": u.get("tin", 0), "tout": u.get("tout", 0), "retries": u.get("retries", 0)}   # numbers only, never text
+        timing["engine_ms"] = max(timing["engine_ms"], timing["llm_ms"])   # waited is rounded to 0.1 s
+        return {"reply": reply[:MAX_REPLY], "steps": steps, "killed": False, "model": getattr(self.model, "last_model", "") or "", "elapsed": round(waited, 1), "timing": timing}

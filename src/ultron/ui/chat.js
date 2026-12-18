@@ -30,7 +30,7 @@
   var banner = document.getElementById("banner");
   var avatar = document.getElementById("avatar");
   var busy = false, halted = false, errored = false, expired = false, netdown = false, sttBusy = false;
-  var srv = { state: "unknown", kill: "unknown" };
+  var srv = { state: "unknown", kill: "unknown", slow: false };
   var turnId = 0, ctl = null, t0 = 0, ticker = null;
   var rec = null;
   var MAX_SAMPLES = 16000 * 60;
@@ -54,7 +54,7 @@
     else if (rec) { av = "listening"; } else if (busy) { av = "thinking"; } else if (errored) { av = "error"; }
     else { av = SERVER_STATES[srv.state] ? srv.state : "unknown"; }
     label = { idle: LABEL.ready, listening: LABEL.listen, thinking: LABEL.think, speaking: LABEL.write, error: LABEL.error, stopped: LABEL.stopped, unknown: LABEL.unknown }[av];
-    if (av === "thinking" && busy) { if (secs() >= 20) { label = "Slow model, trying another..."; } label += " " + secs() + "s"; }   // shortcut: time-based (the attempt limit is 20 s), not server-signalled; upgrade if /state gains a retry flag
+    if (av === "thinking" && busy) { if (srv.slow) { label = "Slow model, trying another..."; } label += " " + secs() + "s"; }   // srv.slow comes from /state: set by the engine only for a chat turn that has waited a full attempt
     avatar.className = "avatar av-" + av;
     statusEl.textContent = label;
     if (kill) { banner.textContent = "KILL SWITCH ACTIVE - nothing will run"; banner.className = "kill"; }
@@ -73,7 +73,7 @@
         return r.json();
       })
       .then(function (d) {
-        if (d) { srv = { state: SERVER_STATES[d.state] ? d.state : "unknown", kill: (d.kill === "active" || d.kill === "clear") ? d.kill : "unknown" }; }
+        if (d) { srv = { state: SERVER_STATES[d.state] ? d.state : "unknown", kill: (d.kill === "active" || d.kill === "clear") ? d.kill : "unknown", slow: d.slow === true }; }
         render();
       })
       .catch(function () { netdown = true; render(); })
@@ -125,6 +125,10 @@
         }
         add("a", d.reply);
         if (d.model) { add("t", "model: " + d.model + " \u00b7 " + Number(d.elapsed || 0).toFixed(1) + "s"); }
+        if (d.timing) {
+          add("t", "time: total " + ((Date.now() - t0) / 1000).toFixed(1) + "s \u00b7 engine " + (d.timing.engine_ms / 1000).toFixed(1) + "s \u00b7 model call " + (d.timing.llm_ms / 1000).toFixed(1) +
+            "s \u00b7 router first byte " + (d.timing.router_ms / 1000).toFixed(1) + "s \u00b7 tokens in/out " + d.timing.tin + "/" + d.timing.tout + (d.timing.retries ? " \u00b7 retried " + d.timing.retries : ""));
+        }
       })
       .catch(function (e) {
         if (id !== turnId) { return; }
@@ -180,6 +184,7 @@
   function recStop() {
     var r = rec, pcm, i, j, k, off = 0, x;
     if (!r) { return; }
+    var tStop = Date.now(), tReady = 0;
     rec = null;
     r.stream.getTracks().forEach(function (t) { t.stop(); });
     r.ctx.close();
@@ -194,6 +199,7 @@
       }
     }
     r.chunks = [];
+    tReady = Date.now();
     mic.disabled = true;
     sttBusy = true;
     render();
@@ -206,6 +212,7 @@
       .then(function (d) {
         msg.value = (msg.value ? msg.value + " " : "") + d.text;
         add("t", "Transcript (" + (d.language || "?") + ", " + d.duration + " s) is in the box. Check it, edit it, then press SEND yourself.");
+        add("t", "mic time: prepare " + (tReady - tStop) + " ms \u00b7 upload+transcribe " + ((Date.now() - tReady) / 1000).toFixed(1) + "s \u00b7 server " + (Number(d.server_ms || 0) / 1000).toFixed(1) + "s");
         msg.focus();
       })
       .catch(function (e) { add("t deny", expired ? EXPIRED : "Speech-to-text failed (" + e.message + "). Nothing was sent."); })

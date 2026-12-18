@@ -71,7 +71,7 @@ def test_task_open_needs_literal_new_and_returns_an_opaque_id(bk):
 def test_ask_with_an_issued_id_answers_and_names_the_model(bk):
     tid = open_task(bk)["result"]["task_id"]
     r = ask(bk, tid)
-    assert r["decision"] == "allow" and r["result"] == {"ok": True, "text": "REPLY-CANARY", "model": "m-free"}
+    assert r["decision"] == "allow" and set(r["result"]) == {"ok", "text", "model", "tin", "tout", "ttfb_ms", "retries"} and {k: r["result"][k] for k in ("ok", "text", "model")} == {"ok": True, "text": "REPLY-CANARY", "model": "m-free"}
     assert len(bk.prov.calls) == 1
 
 

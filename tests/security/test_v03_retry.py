@@ -194,8 +194,3 @@ def test_chat_true_only_for_plain_chat_turns():
     m.next([{"role": "user", "content": "একটা মোটর ট্রিপ করছে, কারণ কী?"}])
     m.next([{"role": "user", "content": "x"}, {"role": "tool", "tool": "fs.list", "args": {"path": "."}, "data": "d"}])
     assert [a["chat"] for a in b.args] == [True, False]
-
-
-def test_chat_page_shows_the_slow_model_line_after_20_seconds():
-    js = (ROOT / "src" / "ultron" / "ui" / "chat.js").read_text(encoding="utf-8")
-    assert "Slow model, trying another..." in js and "secs() >= 20" in js

@@ -87,7 +87,7 @@ def test_stt_ok_returns_text_and_never_calls_engine_turn(chat, stt_service):
     _, port, eng = chat
     _, _, calls = stt_service
     st, body = _req(port, "POST", "/stt", PCM, OCT)
-    assert st == 200 and json.loads(body) == {"text": "আমি ভালো আছি", "language": "bn", "duration": 0.1}
+    assert st == 200 and {k: v for k, v in json.loads(body).items() if k != "server_ms"} == {"text": "আমি ভালো আছি", "language": "bn", "duration": 0.1}
     assert calls == [PCM] and eng.turns == []   # transcript never becomes a chat turn
 
 

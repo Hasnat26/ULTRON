@@ -24,6 +24,8 @@ class Reply:
     model: str
     tokens_in: int = 0
     tokens_out: int = 0
+    ttfb_ms: int = 0      # milliseconds from sending the request to the first response byte (the router's own time; the body follows at once)
+    retries: int = 0      # set by the gateway: how many extra attempts this answer took
     reasoning: str = ""   # audit note: reasoning_effort 'sent' or 'rejected_retried' (HTTP 400, repeated without it)
 
 
@@ -73,13 +75,13 @@ class OpenAICompatProvider:
         req = {"model": self.model, "messages": messages, "max_tokens": int(max_tokens), "reasoning_effort": "none"}   # UNVERIFIED that every provider accepts it
         t0 = time.monotonic()
         try:
-            raw, mode = self._post(key, req, timeout), "sent"
+            (raw, ttfb), mode = self._post(key, req, timeout), "sent"
         except _BadRequest:   # one retry without the field, inside the same total deadline
             del req["reasoning_effort"]
-            raw, mode = self._post(key, req, max(0.1, timeout - (time.monotonic() - t0))), "rejected_retried"
-        return self._parse(raw, mode)
+            (raw, ttfb), mode = self._post(key, req, max(0.1, timeout - (time.monotonic() - t0))), "rejected_retried"
+        return self._parse(raw, mode, ttfb)
 
-    def _post(self, key: str, req: dict, timeout: float) -> bytes:
+    def _post(self, key: str, req: dict, timeout: float) -> tuple[bytes, int]:
         body = json.dumps(req).encode("utf-8")
         u = urlsplit(self.base_url)
         conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=timeout)
@@ -93,6 +95,7 @@ class OpenAICompatProvider:
             except OSError:
                 pass
             conn.close()
+        ttfb, t_req = 0, time.monotonic()
         timer = threading.Timer(timeout, cut)
         timer.daemon = True
         timer.start()
@@ -101,6 +104,7 @@ class OpenAICompatProvider:
                 conn.request("POST", u.path + "/chat/completions", body=body,
                              headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
                 r = conn.getresponse()
+                ttfb = int((time.monotonic() - t_req) * 1000)
                 if r.status == 429:
                     ra = r.getheader("Retry-After", "") or ""
                     raise RateLimited(int(ra) if ra.isascii() and ra.isdigit() and len(ra) < 7 else None)
@@ -129,10 +133,10 @@ class OpenAICompatProvider:
             conn.close()
         if len(raw) > MAX_RESPONSE:
             raise ProviderError("E_RESPONSE_TOO_BIG")
-        return raw
+        return raw, ttfb
 
     @staticmethod
-    def _parse(raw: bytes, mode: str) -> Reply:
+    def _parse(raw: bytes, mode: str, ttfb: int = 0) -> Reply:
         try:
             d = json.loads(raw.decode("utf-8"))
             text = d["choices"][0]["message"]["content"]
@@ -142,4 +146,4 @@ class OpenAICompatProvider:
             raise ProviderError("E_BAD_RESPONSE") from None
         u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
         m = d.get("model")
-        return Reply(text=text, model=m[:120] if isinstance(m, str) else "unknown", tokens_in=_int(u.get("prompt_tokens")), tokens_out=_int(u.get("completion_tokens")), reasoning=mode)
+        return Reply(text=text, model=m[:120] if isinstance(m, str) else "unknown", tokens_in=_int(u.get("prompt_tokens")), tokens_out=_int(u.get("completion_tokens")), ttfb_ms=_int(ttfb), reasoning=mode)

@@ -174,7 +174,7 @@ def test_broker_timeout_does_not_touch_fast_calls(sandbox):
     b = sandbox.broker
     b.llm, b.llm_timeout = SlowGateway(0.0), 5.0
     r, _ = _ask(b)
-    assert r["result"] == {"ok": True, "text": "late", "model": "m"}
+    assert set(r["result"]) == {"ok", "text", "model", "tin", "tout", "ttfb_ms", "retries"} and {k: r["result"][k] for k in ("ok", "text", "model")} == {"ok": True, "text": "late", "model": "m"}
 
 
 # ---- (a)(b) owner-run scripts: parse + guard rails (they are NOT run here) -------------------------------------------
