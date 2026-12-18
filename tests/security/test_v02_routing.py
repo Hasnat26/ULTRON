@@ -98,12 +98,37 @@ def test_an_explicit_command_still_reaches_the_broker_as_a_model_tool(rig):
     out = rig.turn("list files")
     assert [s["tool"] for s in out["steps"]] == ["fs.list"] and out["steps"][0]["decision"] == "allow"
     assert ("fs.list", "model") in rig.cli.log
-    assert "fs.list" in rig.prov.prompts[0][0]["content"]
 
 
-def test_the_follow_up_after_an_allowed_tool_keeps_the_tool_prompt(rig):
-    rig.turn("list files")
+def test_list_files_makes_zero_llm_calls_and_shows_the_names(rig, sandbox):
+    (sandbox.workspace / "alpha.txt").write_text("a")
+    (sandbox.workspace / "beta.md").write_text("b")
+    out = rig.turn("list files")
+    assert rig.prov.prompts == [] and "llm.ask" not in [c[0] for c in rig.cli.log]
+    assert "- alpha.txt" in out["reply"] and "- beta.md" in out["reply"]
+
+
+def test_read_and_create_make_zero_llm_calls_and_show_the_result(rig, sandbox):
+    out = rig.turn("create note.txt with hello world")
+    assert "Created note.txt" in out["reply"] and (sandbox.workspace / "note.txt").read_text() == "hello world"
+    out = rig.turn("read note.txt")
+    assert "hello world" in out["reply"] and out["steps"][0]["args"]["path"] == "note.txt"
+    out = rig.turn("read file note.txt")
+    assert "hello world" in out["reply"]
+    assert rig.prov.prompts == []
+
+
+def test_a_broker_denial_of_an_explicit_command_is_shown_directly(rig):
+    out = rig.turn("read ..\\secret.txt")   # not an explicit command shape for the model path? it is: name.ext
+    assert rig.prov.prompts == [] and ("denied" in out["reply"] or "could not" in out["reply"])
+
+
+def test_polite_and_free_form_text_still_calls_the_model(rig):
+    rig.turn("can you list files?")
     assert len(rig.prov.prompts) == 2   # tool call, then the answer built from the tool result
+    rig.prov.prompts.clear()
+    rig.turn("helo")
+    assert len(rig.prov.prompts) == 1
 
 
 def test_engine_still_blocks_nothing_by_text_the_broker_decides(sandbox):
@@ -119,3 +144,10 @@ def test_engine_still_blocks_nothing_by_text_the_broker_decides(sandbox):
             return {"type": "tool_call", "tool": "fs.read", "args": {"path": "C:\\Windows\\win.ini"}} if self.n == 1 else {"type": "text", "text": "x"}
     out = Engine(cli, M(), str(sandbox.workspace)).turn("hi")
     assert out["steps"][0]["decision"] == "deny" and ("fs.read", "model") in cli.log
+
+
+def test_a_leaked_thinking_process_never_reaches_the_chat_reply(rig):
+    from test_v02_reasoning import LEAK
+    rig.prov.chat = lambda messages, *, max_tokens, timeout: Reply(text=LEAK, model="m-free")
+    out = rig.turn("helo")
+    assert "thinking process" not in out["reply"] and "Analyze" not in out["reply"] and "cut off" in out["reply"]

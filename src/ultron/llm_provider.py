@@ -24,12 +24,17 @@ class Reply:
     model: str
     tokens_in: int = 0
     tokens_out: int = 0
+    reasoning: str = ""   # audit note: reasoning_effort 'sent' or 'rejected_retried' (HTTP 400, repeated without it)
 
 
 class ProviderError(Exception):
     def __init__(self, msg: str, transient: bool = False) -> None:
         super().__init__(msg)
         self.transient = transient
+
+
+class _BadRequest(ProviderError):
+    """HTTP 400: the router or an upstream provider may not accept the optional reasoning_effort field."""
 
 
 class RateLimited(ProviderError):
@@ -65,7 +70,17 @@ class OpenAICompatProvider:
             raise ProviderError("E_NO_KEY: no model key (environment variable or key file)")
         if not _KEY_OK.match(key):
             raise ProviderError("E_BAD_KEY: the key has characters that are not allowed in a header")
-        body = json.dumps({"model": self.model, "messages": messages, "max_tokens": int(max_tokens)}).encode("utf-8")
+        req = {"model": self.model, "messages": messages, "max_tokens": int(max_tokens), "reasoning_effort": "none"}   # UNVERIFIED that every provider accepts it
+        t0 = time.monotonic()
+        try:
+            raw, mode = self._post(key, req, timeout), "sent"
+        except _BadRequest:   # one retry without the field, inside the same total deadline
+            del req["reasoning_effort"]
+            raw, mode = self._post(key, req, max(0.1, timeout - (time.monotonic() - t0))), "rejected_retried"
+        return self._parse(raw, mode)
+
+    def _post(self, key: str, req: dict, timeout: float) -> bytes:
+        body = json.dumps(req).encode("utf-8")
         u = urlsplit(self.base_url)
         conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=timeout)
         expired = threading.Event()
@@ -91,6 +106,8 @@ class OpenAICompatProvider:
                     raise RateLimited(int(ra) if ra.isascii() and ra.isdigit() and len(ra) < 7 else None)
                 if r.status in (401, 403):
                     raise ProviderError("E_AUTH: the router rejected the key")
+                if r.status == 400:
+                    raise _BadRequest("E_HTTP 400")
                 if not 200 <= r.status < 300:
                     raise ProviderError(f"E_HTTP {r.status}", transient=r.status >= 500)
                 parts, size = [], 0
@@ -112,6 +129,10 @@ class OpenAICompatProvider:
             conn.close()
         if len(raw) > MAX_RESPONSE:
             raise ProviderError("E_RESPONSE_TOO_BIG")
+        return raw
+
+    @staticmethod
+    def _parse(raw: bytes, mode: str) -> Reply:
         try:
             d = json.loads(raw.decode("utf-8"))
             text = d["choices"][0]["message"]["content"]
@@ -121,4 +142,4 @@ class OpenAICompatProvider:
             raise ProviderError("E_BAD_RESPONSE") from None
         u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
         m = d.get("model")
-        return Reply(text=text, model=m[:120] if isinstance(m, str) else "unknown", tokens_in=_int(u.get("prompt_tokens")), tokens_out=_int(u.get("completion_tokens")))
+        return Reply(text=text, model=m[:120] if isinstance(m, str) else "unknown", tokens_in=_int(u.get("prompt_tokens")), tokens_out=_int(u.get("completion_tokens")), reasoning=mode)

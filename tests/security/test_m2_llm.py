@@ -257,7 +257,11 @@ class _H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         _H.seen.append((self.path, dict(self.headers), json.loads(body)))
-        if _H.mode == "429":
+        if _H.mode == "400all" or (_H.mode == "400field" and "reasoning_effort" in json.loads(body)):
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif _H.mode == "429":
             self.send_response(429)
             self.send_header("Retry-After", _H.retry)
             self.end_headers()
@@ -500,3 +504,32 @@ def test_cooldown_failure_does_not_leave_the_guard_busy(tmp_path, reg, monkeypat
     with pytest.raises(RuntimeError):
         gw.ask("t1", MSG)
     assert guard._busy.acquire(blocking=False)   # not stuck on E_BUSY
+
+
+def test_adapter_sends_reasoning_off_and_reports_it(server, monkeypatch):
+    monkeypatch.setenv("ULTRON_LLM_KEY", "sk-test-123")
+    r = OpenAICompatProvider(server).chat(MSG, max_tokens=50, timeout=5)
+    assert _H.seen[0][2]["reasoning_effort"] == "none" and r.reasoning == "sent" and len(_H.seen) == 1
+
+
+def test_adapter_retries_once_without_the_field_on_http_400(server, monkeypatch):
+    monkeypatch.setenv("ULTRON_LLM_KEY", "sk-test-123")
+    _H.mode = "400field"
+    r = OpenAICompatProvider(server).chat(MSG, max_tokens=50, timeout=5)
+    assert len(_H.seen) == 2 and "reasoning_effort" in _H.seen[0][2] and "reasoning_effort" not in _H.seen[1][2]
+    assert r.text == "hi there" and r.reasoning == "rejected_retried"
+
+
+def test_gateway_audits_which_way_the_reasoning_field_went(tmp_path, reg):
+    gw, _, recs = mk(tmp_path, reg, FakeProvider([Reply(text="x", model="fake-model-x", reasoning="rejected_retried")]))
+    gw.ask("t1", MSG)
+    done = [r for r in recs if r["phase"] == "done"][0]
+    assert done["status"] == "ok" and done["reasoning"] == "rejected_retried"
+
+
+def test_two_400s_in_a_row_make_exactly_two_requests_then_fail(server, monkeypatch):
+    monkeypatch.setenv("ULTRON_LLM_KEY", "sk-test-123")
+    _H.mode = "400all"
+    with pytest.raises(ProviderError, match="E_HTTP 400"):
+        OpenAICompatProvider(server).chat(MSG, max_tokens=50, timeout=5)
+    assert len(_H.seen) == 2
