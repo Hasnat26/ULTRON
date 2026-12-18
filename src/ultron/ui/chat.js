@@ -54,7 +54,7 @@
     else if (rec) { av = "listening"; } else if (busy) { av = "thinking"; } else if (errored) { av = "error"; }
     else { av = SERVER_STATES[srv.state] ? srv.state : "unknown"; }
     label = { idle: LABEL.ready, listening: LABEL.listen, thinking: LABEL.think, speaking: LABEL.write, error: LABEL.error, stopped: LABEL.stopped, unknown: LABEL.unknown }[av];
-    if (av === "thinking" && busy) { label += " " + secs() + "s"; }
+    if (av === "thinking" && busy) { if (secs() >= 20) { label = "Slow model, trying another..."; } label += " " + secs() + "s"; }   // shortcut: time-based (the attempt limit is 20 s), not server-signalled; upgrade if /state gains a retry flag
     avatar.className = "avatar av-" + av;
     statusEl.textContent = label;
     if (kill) { banner.textContent = "KILL SWITCH ACTIVE - nothing will run"; banner.className = "kill"; }

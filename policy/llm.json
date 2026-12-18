@@ -2,6 +2,6 @@
  "base_url": "http://127.0.0.1:31415/v1",
  "model": "auto",
  "key_env": "ULTRON_LLM_KEY",
- "timeout_seconds": 60,
+ "timeout_seconds": 20,
  "limits": {}
 }

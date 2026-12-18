@@ -43,7 +43,7 @@ REGISTRY: dict[str, ToolSpec] = {
     "fs.read": ToolSpec("fs.read", 1, {"path": str, "max_bytes": int}),
     "fs.create": ToolSpec("fs.create", 2, {"path": str, "content": str}),
     "task.open": ToolSpec("task.open", 0, {}),                    # S1: broker mints the task id (contract detail 13)
-    "llm.ask": ToolSpec("llm.ask", 1, {"messages": list}),        # S1: the only model-call path
+    "llm.ask": ToolSpec("llm.ask", 1, {"messages": list, "chat": bool}),        # S1: the only model-call path
     "app.open": ToolSpec("app.open", 1, {"app": str}),            # M4: a NAME from policy/computer.json, never a path or an argument
     "folder.open": ToolSpec("folder.open", 1, {"path": str}),
     "system.status": ToolSpec("system.status", 0, {}),

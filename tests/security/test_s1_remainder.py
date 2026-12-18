@@ -139,7 +139,7 @@ class SlowGateway:
 
     discard_seen = None
 
-    def ask(self, task, messages, discard=None):
+    def ask(self, task, messages, discard=None, chat=False):
         self.calls += 1
         time.sleep(self.secs)
         self.discard_seen = discard is not None and discard.is_set()   # the broker must tell an abandoned call that nobody is waiting
@@ -150,7 +150,7 @@ class SlowGateway:
 
 def _ask(b):
     tid = b.handle(request("task.open", {}) | {"task_id": "new"})["result"]["task_id"]
-    return b.handle(request("llm.ask", {"messages": MSGS}) | {"task_id": tid}), tid
+    return b.handle(request("llm.ask", {"messages": MSGS, "chat": True}) | {"task_id": tid}), tid
 
 
 def test_broker_per_call_timeout_frees_the_pipe_and_blocks_overlap(sandbox):
@@ -160,13 +160,13 @@ def test_broker_per_call_timeout_frees_the_pipe_and_blocks_overlap(sandbox):
     r, tid = _ask(b)
     assert time.monotonic() - t0 < 0.9
     assert r["decision"] == "allow" and r["result"] == {"ok": False, "error": "E_LLM_TIMEOUT"}
-    r2 = b.handle(request("llm.ask", {"messages": MSGS}) | {"task_id": tid})   # the abandoned call is still running
+    r2 = b.handle(request("llm.ask", {"messages": MSGS, "chat": True}) | {"task_id": tid})   # the abandoned call is still running
     assert r2["result"] == {"ok": False, "error": "E_LLM_BUSY"} and b.llm.calls == 1
     assert b.llm.done.wait(3)
     time.sleep(0.2)
     assert b.llm.discard_seen is True
     b.llm.secs = 0
-    r3 = b.handle(request("llm.ask", {"messages": MSGS}) | {"task_id": tid})
+    r3 = b.handle(request("llm.ask", {"messages": MSGS, "chat": True}) | {"task_id": tid})
     assert r3["result"]["ok"] is True and b.llm.calls == 2
 
 

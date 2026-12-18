@@ -22,6 +22,7 @@ class Limits:
     max_retries: int = 1
     repeat_max: int = 3          # identical request more than this many times in repeat_window seconds is refused
     repeat_window: int = 60
+    attempt_timeout: int = 0     # per-attempt wait (policy/llm.json timeout_seconds); 0 = legacy: one attempt may use the whole provider_timeout
     provider_timeout: int = 60   # ONE budget for the first try and every retry; set from policy/llm.json timeout_seconds (broker waits +10, engine client 330)
     default_cooldown: int = 30   # also the CAP: a router Retry-After is never obeyed beyond it (policy/llm.json limits.default_cooldown, max 30)
 
@@ -56,7 +57,7 @@ class CostGuard:
         if tokens_est > self.limits.max_in_tokens:
             raise GuardRefused("E_INPUT_SIZE", f"~{tokens_est} > {self.limits.max_in_tokens} tokens")
 
-    def reserve(self, task: str, h: str) -> int:
+    def reserve(self, task: str, h: str, retry: bool = False) -> int:   # retry=True skips ONLY the repeat check (the same request is being re-sent by the gateway)
         L, now = self.limits, self.clock()
         if not self._busy.acquire(blocking=False):
             raise GuardRefused("E_BUSY", "another model call is running")
@@ -74,7 +75,7 @@ class CostGuard:
                 t = db.execute("SELECT first_ts FROM tasks WHERE task=?", (task,)).fetchone()
                 if t and now - t[0] > L.task_seconds:
                     raise GuardRefused("E_TASK_TIME", f"task older than {L.task_seconds} s")
-                if db.execute("SELECT COUNT(*) FROM calls WHERE h=? AND ts>?", (h, now - L.repeat_window)).fetchone()[0] >= L.repeat_max:
+                if not retry and db.execute("SELECT COUNT(*) FROM calls WHERE h=? AND ts>?", (h, now - L.repeat_window)).fetchone()[0] >= L.repeat_max:
                     raise GuardRefused("E_REPEAT", "same request repeated")
                 db.execute("INSERT OR IGNORE INTO tasks(task, first_ts) VALUES(?,?)", (task, now))
                 cur = db.execute("INSERT INTO calls(ts, day, task, h, status) VALUES(?,?,?,?,'started')", (now, self._day(), task, h))

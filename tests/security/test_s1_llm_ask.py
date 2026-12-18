@@ -51,7 +51,7 @@ def open_task(b, origin="user"):
 
 
 def ask(b, tid, msgs=MSGS, origin="user"):
-    return b.handle(request("llm.ask", {"messages": msgs}, origin) | {"task_id": tid})
+    return b.handle(request("llm.ask", {"messages": msgs, "chat": True}, origin) | {"task_id": tid})
 
 
 def test_invented_task_id_is_denied_and_the_provider_is_never_called(bk):

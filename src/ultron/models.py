@@ -205,7 +205,7 @@ class BrokerLlmModel:
         self.last_model = ""
         t0 = time.monotonic()
         try:
-            dec = self.broker.call("llm.ask", {"messages": msgs}, "user", self.task())
+            dec = self.broker.call("llm.ask", {"messages": msgs, "chat": not tools}, "user", self.task())
         finally:
             self.last_elapsed = round(time.monotonic() - t0, 1)
         res = dec.get("result") if dec.get("decision") == "allow" else None

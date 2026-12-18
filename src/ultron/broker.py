@@ -125,7 +125,7 @@ class Broker:
                 return "deny", "E_TASK_UNKNOWN", None
             if not self._messages_ok(args["messages"]):
                 return "deny", "E_SCHEMA_INVALID", None
-            return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"])
+            return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"], args["chat"])
         if spec.name in ("app.open", "folder.open", "system.status", "file.search"):
             return self._decide_computer(spec, req)
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
@@ -225,7 +225,7 @@ class Broker:
         except Exception:   # noqa: BLE001  a gateway without a guard: the old fixed wait
             return 40.0
 
-    def _llm_ask(self, tid: str, messages: list) -> dict[str, Any]:
+    def _llm_ask(self, tid: str, messages: list, chat: bool = False) -> dict[str, Any]:
         """Run the gateway call in a worker and wait at most llm_timeout. A call that overruns is abandoned (its own provider timeout ends it
         soon after) and keeps _llm_lock until it ends, so a second llm.ask answers E_LLM_BUSY instead of running beside it."""
         if not self._llm_lock.acquire(blocking=False):
@@ -235,7 +235,7 @@ class Broker:
 
         def work() -> None:
             try:
-                box["out"] = self._llm_ask_now(tid, messages, discard)
+                box["out"] = self._llm_ask_now(tid, messages, discard, chat)
             finally:
                 self._llm_lock.release()
         t = threading.Thread(target=work, daemon=True)
@@ -249,12 +249,12 @@ class Broker:
             discard.set()   # shortcut: a reply that passes the gateway's discard check just before this set (milliseconds: SQLite + audit write) is still audited ok
         return box.get("out") or {"ok": False, "error": "E_LLM_TIMEOUT"}
 
-    def _llm_ask_now(self, tid: str, messages: list, discard: Any = None) -> dict[str, Any]:
+    def _llm_ask_now(self, tid: str, messages: list, discard: Any = None, chat: bool = False) -> dict[str, Any]:
         from ultron.llm_gateway import GatewayRefused
         from ultron.llm_guard import GuardRefused
         from ultron.llm_provider import ProviderError
         try:
-            rep = self.llm.ask(tid, messages, discard=discard)
+            rep = self.llm.ask(tid, messages, discard=discard, chat=chat)
         except (GuardRefused, GatewayRefused) as e:
             return {"ok": False, "error": e.code}
         except ProviderError as e:

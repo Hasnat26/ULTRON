@@ -119,7 +119,7 @@ class OpenAICompatProvider:
                     size += len(c)
                 raw = b"".join(parts)
             except (OSError, ValueError, http.client.HTTPException) as e:
-                if expired.is_set() or isinstance(e, TimeoutError):   # a timeout is never retried (the gateway retries transient errors only)
+                if expired.is_set() or isinstance(e, TimeoutError):   # transient=False: the gateway retries a timeout only for chat turns when a per-attempt timeout is set
                     raise ProviderError("E_TIMEOUT: total time limit", transient=False) from None
                 raise ProviderError(f"E_NETWORK {type(e).__name__}", transient=True) from None
             if expired.is_set():

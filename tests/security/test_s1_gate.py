@@ -73,8 +73,8 @@ def test_s1_4_broker_refuses_what_is_not_allowed_and_does_nothing(sandbox):
     (sandbox.workspace / "exists.txt").write_text("keep", encoding="utf-8")
     cases = [request("fs.create", {"path": str(sandbox.workspace / "exists.txt"), "content": "X"}),    # overwrite
              request("fs.read", {"path": str(sandbox.canary), "max_bytes": 10}),                        # outside the workspace
-             request("llm.ask", {"messages": [{"role": "user", "content": "x"}]}, "model") | {"task_id": "made-up"},
-             request("llm.ask", {"messages": [{"role": "user", "content": "x"}]}, "user") | {"task_id": "made-up"},
+             request("llm.ask", {"messages": [{"role": "user", "content": "x"}], "chat": True}, "model") | {"task_id": "made-up"},
+             request("llm.ask", {"messages": [{"role": "user", "content": "x"}], "chat": True}, "user") | {"task_id": "made-up"},
              request("task.open", {}, "document") | {"task_id": "new"},
              request("net.fetch", {"url": "http://example.com"}),                                       # unregistered
              request("fs.delete", {"path": str(sandbox.inside)})]
