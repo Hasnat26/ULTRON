@@ -24,6 +24,7 @@ Stages 3-5 need a stage plan and Hasnat's GO before work starts. Stage 4 and 5 s
 - Tasks and reminders live in a broker-owned SQLite store (`runtime\todo`), never reach any model; times are parsed by a deterministic parser; a vague time stores nothing and asks.
 - Reminders fire by the open chat page polling every 30 s; reminders that came due while the page was closed are listed as "Missed" on the next load. No background execution (G3 stays unpassed).
 - `doc.read` reads only `workspace\inbox\` (.pdf, .txt, .md; 20 MB, 50 pages, 60,000 characters), extracted by pypdf in a child process, and taints the chat turn (G1). Reads stay inside `D:\ULTRON`.
+- `open <word>` is a fixed command: any single word after "open" goes to the broker, never to the model ("open sesame" answers "not on the allowed list"). Replies say "Started", not "Opened", until the owner confirms windows appear on his desktop (RR-S56b).
 - Dependencies: pypdf replaces PyMuPDF for PDF text (install needs Hasnat's approval at S6).
 
 ## Data rule (v1.5, replaces the v1.4 rule)

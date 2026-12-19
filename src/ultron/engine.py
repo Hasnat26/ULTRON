@@ -28,6 +28,15 @@ _RECALL = re.compile(r"\s*what\s+do\s+you\s+remember\s*\??\s*\Z", re.I)
 _FORGET = re.compile(rf"\s*forget\s+{_ID}\s*\Z", re.I)
 _FORGET_LAST = re.compile(r"\s*forget\s+last\s*\Z", re.I)
 _CHANGE = re.compile(rf"\s*{_ID}\s+change\s*:\s*(\S.*)\Z", re.I | re.S)
+# Stage 1 (charter v1.5): `open <name>` and `open workspace`, same rules: typed text only, no model call, broker tool with origin "user".
+_OPEN = re.compile(r"\s*open[ \t]+([A-Za-z0-9][A-Za-z0-9_-]{0,31})[ \t]*\Z", re.I)
+OPEN_TEXT = {
+    "E_APP_NOT_ALLOWED": "That is not on the allowed list, so I did not open it (E_APP_NOT_ALLOWED).",
+    "launch_failed": "I could not start it (launch_failed).",
+    "open_failed": "I could not open the folder (open_failed).",
+    "not_a_folder": "That folder does not exist (not_a_folder).",
+    "E_AUDIT_UNAVAILABLE": "The audit log is not available, so I did nothing.",
+}
 MEMORY_TEXT = {
     "E_MEMORY_THREAT": "I did not save that: it looks like an instruction to an AI, not a note. Nothing was changed (E_MEMORY_THREAT).",
     "E_MEMORY_FORMAT": "I did not save that: a note must be one line, at most 300 characters, with no < > or § and no invisible characters (Bengali joiners are fine) (E_MEMORY_FORMAT).",
@@ -113,6 +122,11 @@ class Engine:
                 return self._memory_turn("memory.forget", {"id": "last"}, self._forgot, {"E_MEMORY_NOT_FOUND": "There is no auto-saved note to forget."})
             if (m := _CHANGE.match(text)) is not None:
                 return self._memory_turn("memory.replace", {"id": m.group(1), "content": m.group(2).strip()}, self._replaced)
+            if (m := _OPEN.match(text)) is not None:
+                name = m.group(1).lower()
+                if name == "workspace":
+                    return self._memory_turn("folder.open", {"path": self.root}, lambda r: "Asked Windows to open the workspace folder.", OPEN_TEXT, "I could not open that")
+                return self._memory_turn("app.open", {"app": name}, lambda r, n=name: f"Started {n}. (If no window appears, tell me.)", OPEN_TEXT, "I could not open that")
             out = self._turn(text)
             m = self.model
             if not out.get("steps") and getattr(m, "chat_turn", False) and getattr(m, "last_model", "") and not out.get("killed"):
@@ -161,8 +175,8 @@ class Engine:
             out["error"] = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:40]
         return out
 
-    def _memory_turn(self, tool: str, args: dict, done, texts: dict | None = None) -> dict:
-        """One memory command: a broker memory tool (origin user), no model call. `done(result)` words the success line."""
+    def _memory_turn(self, tool: str, args: dict, done, texts: dict | None = None, refused: str = "Memory refused that") -> dict:
+        """One typed command: a broker tool (origin user), no model call. `done(result)` words the success line."""
         self._set("thinking")
 
         def out(reply: str, killed: bool = False) -> dict:
@@ -176,13 +190,13 @@ class Engine:
                 return out("The kill switch is active. I did nothing.", True)
             code = dec.get("reason_code") if dec.get("decision") != "allow" else ((dec.get("result") or {}).get("error"))
             if code:
-                return out((texts or {}).get(str(code)) or MEMORY_TEXT.get(str(code)) or f"Memory refused that ({str(code)[:40]}).")
+                return out((texts or {}).get(str(code)) or MEMORY_TEXT.get(str(code)) or f"{refused} ({str(code)[:40]}).")
             return out(done(dec.get("result") or {}))
         except BrokerUnavailable:
             self._set("unknown", "unknown")
             return {"reply": "I cannot reach the Tool Broker, so I did nothing. Is it running?", "steps": [], "killed": False}
         except Exception:   # noqa: BLE001  a malformed broker answer must not leave the engine stuck in "thinking"
-            return out("I could not do that: memory gave an unexpected answer.")
+            return out("I could not do that: the broker gave an unexpected answer.")
 
     def _turn(self, text: str) -> dict:
         steps: list = []
