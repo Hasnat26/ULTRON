@@ -2,7 +2,7 @@
 #Requires -PSEdition Desktop
 <#
 ULTRON memory console (charter v1.4, M-E). Run it as YOU (hasna), NOT elevated, in a normal PowerShell window. Written 2026-12-19, NOT RUN.
-Notes are saved automatically and corrected in chat (forget / keep only). This console is for what chat must not do: delete a saved note for good,
+Notes are saved automatically and corrected in chat (forget / change). This console is for what chat must not do: delete a saved note for good,
 RESTORE a note that was forgotten in chat, or PURGE one from the trash. It writes ONE small file into runtime\approvals\memory per action:
    <id>.delete, <id>.restore or <id>.purge, containing "<sha256 of the note> <random nonce>". The broker (the only writer of runtime\memory) checks the file,
 applies it once, and logs it. There is no approve step any more.

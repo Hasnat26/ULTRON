@@ -60,7 +60,7 @@
     mem.appendChild(h);
   }
 
-  // The panel only lists. To correct a note, type: forget <id>, forget last, keep only <text> for <id>. Restore, purge and bulk delete run in scripts\\memory-console.ps1 on the owner's own account.
+  // The panel only lists. To correct a note, type: forget <id>, forget last, <id> change: <text>. Restore, purge and bulk delete run in scripts\\memory-console.ps1 on the owner's own account.
   function loadMem() {
     fetch("/memory", { headers: { "X-Ultron-Token": token }, cache: "no-store" })
       .then(function (r) { if (r.status === 401) { expired = true; render(); } if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); })
@@ -72,7 +72,7 @@
         for (i = 0; i < d.saved.length; i++) { memLine(mem, (i + 1) + ". " + d.saved[i].text + " (id " + d.saved[i].id + ")"); }
         n = document.createElement("div");
         n.className = "note";
-        n.textContent = (d.error ? "Memory problem: " + d.error + ". " : "") + "Type: forget <id>, forget last, or keep only <text> for <id>. Restore, purge and bulk delete run in scripts\\memory-console.ps1 on your own account.";
+        n.textContent = (d.error ? "Memory problem: " + d.error + ". " : "") + "Type: forget <id>, forget last, or <id> change: <text>. Restore, purge and bulk delete run in scripts\\memory-console.ps1 on your own account.";
         mem.appendChild(n);
       })
       .catch(function (e) { mem.textContent = "Could not load memory (" + e.message + ")."; });

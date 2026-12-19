@@ -21,14 +21,13 @@ MAX_REPLY = 16000
 SLOW_AFTER_SECONDS = 20   # = the per-attempt model wait (the broker side timeout_seconds setting); the engine may not read policy, so it is repeated here. shortcut: time-based, not a signal from the broker; upgrade if the broker can report a retry mid-call
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 # M-E (charter v1.4): FIXED commands, matched on the user's own typed text only (no keyword guessing). They never reach the model; the broker
-# tools run with origin "user". English and Bangla. Anything that does not match exactly is normal chat.
+# tools run with origin "user". English only. Anything that does not match exactly is normal chat.
 _ID = r"((?-i:[0-9a-f]{12}))"
 _REMEMBER = re.compile(r"\s*remember[\s:]+(\S.*)\Z", re.I | re.S)
-_RECALL = re.compile(r"\s*(?:what\s+do\s+you\s+remember\s*\??|তুমি\s+কী\s+মনে\s+রেখেছ\s*\??)\s*\Z", re.I)
-_FORGET = re.compile(rf"\s*(?:forget|ভুলে\s+যাও)\s+{_ID}\s*\Z", re.I)
-_FORGET_LAST = re.compile(r"\s*(?:forget\s+last|ভুলে\s+যাও\s+শেষটা\s*।?)\s*\Z", re.I)
-_KEEP = re.compile(rf"\s*keep\s+only\s+(\S.*?)\s+for\s+{_ID}\s*\Z", re.I | re.S)
-_KEEP_BN = re.compile(rf"\s*{_ID}\s+বদলাও\s*:\s*(\S.*)\Z", re.S)
+_RECALL = re.compile(r"\s*what\s+do\s+you\s+remember\s*\??\s*\Z", re.I)
+_FORGET = re.compile(rf"\s*forget\s+{_ID}\s*\Z", re.I)
+_FORGET_LAST = re.compile(r"\s*forget\s+last\s*\Z", re.I)
+_CHANGE = re.compile(rf"\s*{_ID}\s+change\s*:\s*(\S.*)\Z", re.I | re.S)
 MEMORY_TEXT = {
     "E_MEMORY_THREAT": "I did not save that: it looks like an instruction to an AI, not a note. Nothing was changed (E_MEMORY_THREAT).",
     "E_MEMORY_FORMAT": "I did not save that: a note must be one line, at most 300 characters, with no < > or § and no invisible characters (Bengali joiners are fine) (E_MEMORY_FORMAT).",
@@ -112,9 +111,7 @@ class Engine:
                 return self._memory_turn("memory.forget", {"id": m.group(1)}, self._forgot)
             if _FORGET_LAST.match(text) is not None:
                 return self._memory_turn("memory.forget", {"id": "last"}, self._forgot, {"E_MEMORY_NOT_FOUND": "There is no auto-saved note to forget."})
-            if (m := _KEEP.match(text)) is not None:
-                return self._memory_turn("memory.replace", {"id": m.group(2), "content": m.group(1).strip()}, self._replaced)
-            if (m := _KEEP_BN.match(text)) is not None:
+            if (m := _CHANGE.match(text)) is not None:
                 return self._memory_turn("memory.replace", {"id": m.group(1), "content": m.group(2).strip()}, self._replaced)
             out = self._turn(text)
             m = self.model
