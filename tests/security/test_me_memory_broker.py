@@ -264,3 +264,18 @@ def test_no_apply_while_killed(mb):
     mb.kill.write_text("x", encoding="utf-8")
     assert_decision(call(mb, "memory.list", {}), "deny", "E_KILLED")
     assert saved(mb) == [] and pend(mb) == ["waits for kill to clear"]
+
+
+# verifier slice 4/5 finding 11: stale approval files must not crowd out new ones
+def test_stale_unconsumed_files_do_not_crowd_out_new_approvals(mb):
+    import os
+    import time
+    old = time.time() - 86400
+    for i in range(60):
+        f = mb.broker.memory_approvals_dir / f"{i:012x}.approve"      # sorts BEFORE the real file; never consumed (no such pending note)
+        f.write_text("f" * 64 + " " + f"{i:032x}", encoding="ascii")
+        os.utime(f, (old, old))
+    propose(mb, "zzz new approval")
+    approve_file(mb, "zzz new approval")
+    call(mb, "memory.list", {})
+    assert saved(mb) == ["zzz new approval"]

@@ -123,7 +123,9 @@ def sweep(b) -> int:
         return 0
     n = 0
     try:
-        names = sorted(p.name for p in Path(ad).iterdir() if _FILE.match(p.name) and not p.is_symlink())[:SWEEP_MAX_FILES]   # filter first: junk cannot starve real files
+        cands = [p for p in Path(ad).iterdir() if _FILE.match(p.name) and not p.is_symlink()]
+        cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)   # newest first: old files that never apply (rejected note, unknown id) cannot crowd out a new approval
+        names = [p.name for p in cands[:SWEEP_MAX_FILES]]
     except OSError:
         return 0
     for fname in names:
