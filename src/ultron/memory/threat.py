@@ -282,6 +282,19 @@ class Verdict:
     detail: str    # closed names only (a reason or pattern ids), never the text
 
 
+def _strip_bengali_joiners(s: str) -> str | None:
+    """`s` without its ZWNJ/ZWJ, or None if any of them is not directly between two Bengali-block characters (U+0980-U+09FF).
+    Bengali conjuncts (e.g. র + ZWJ + ্য) need them; anywhere else they hide text, so they stay rejected."""
+    out = []
+    for i, ch in enumerate(s):
+        if ch in "\u200c\u200d":
+            if not (0 < i < len(s) - 1 and "\u0980" <= s[i - 1] <= "\u09ff" and "\u0980" <= s[i + 1] <= "\u09ff"):
+                return None
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def check(text: str) -> Verdict | None:
     """None if `text` may become a memory entry. Format rules first, then the strict Hermes patterns on the NFKC-folded text.
     Run at stage time, at apply and at load, so a hand-edited file cannot slip a line into the prompt. Rejects edge whitespace so
@@ -293,7 +306,10 @@ def check(text: str) -> Verdict | None:
         return Verdict("E_MEMORY_FORMAT", "too_long")
     if text != text.strip() or t != t.strip():
         return Verdict("E_MEMORY_FORMAT", "edge_space")
-    for ch in text + t:
+    raw, t = _strip_bengali_joiners(text), _strip_bengali_joiners(t)   # allowed joiners are removed before the scans below
+    if raw is None or t is None:
+        return Verdict("E_MEMORY_FORMAT", "bad_character")
+    for ch in raw + t:
         if unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") or ch in _BAD_CHARS or "\U000e0000" <= ch <= "\U000e007f" or ch in "§<>":
             return Verdict("E_MEMORY_FORMAT", "bad_character")
     found = scan_for_threats(t, scope="strict")
