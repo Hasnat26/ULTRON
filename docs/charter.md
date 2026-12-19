@@ -1,4 +1,53 @@
-# ULTRON Development Charter v1.4 (2026-12-19)
+# ULTRON Development Charter v1.5 (2026-12-19)
+
+v1.5 changes the objective and replaces the hour cap with stage gates. Everything not named here is unchanged from v1.4 (text kept below as history; where v1.4 and v1.5 differ, v1.5 wins). Owner GO in chat 2026-12-19, with answers to five questions (DL-095).
+
+## Changes from v1.4 (v1.5)
+1. **Objective:** A becomes primary: a JARVIS-like personal assistant on this laptop that does Hasnat's personal and side-project work and grows in skill. B (learning/portfolio) is secondary. The v1.4 line "A results cannot raise B's cap" is removed.
+2. **Budget:** the 60 h cap, the 12-week deadline, the 30 h checkpoint, the phase budgets (P1-P4, M-E, report) and the cut order are superseded by stage gates. Money stays $0 (free models and free tiers only; any spend needs Hasnat's prior written approval).
+3. **Parked (not cancelled, no hours until a new entry):** P2 benchmark remainder, the chat answer-length work, the report. P4 is replaced by Stage 1 `doc.read`.
+4. **Data rule:** replaced by the v1.5 Data rule below (owner decision 1(b)).
+5. **Employer rule unchanged and absolute:** ULTRON uses no employer software, accounts or data. It does personal and side-project work only.
+
+## Stages (a stage is done only when its test sheet passes, the verifier passes, the full suite is green, and the work is committed, pushed to docs/ultron-foundation and main fast-forwarded)
+1. **Do:** read and summarise files from `workspace\inbox`; tasks and reminders; email/WhatsApp drafts that Hasnat copies with a button and ULTRON never sends; open allowlisted apps and sites. Test sheet: `docs/stage1-test-sheet.md`. Plan: slices S0-S7.
+2. **Verify:** Hasnat's own real-task test sheet, all pass.
+3. **Voice out:** English text-to-speech, Piper, offline. Needs Hasnat's install approval; licence UNVERIFIED.
+4. **Watch my work and give a morning summary:** sources limited to file activity inside `D:\ULTRON\workspace` plus ULTRON's own audit and todo data. No screen capture, no keystroke capture.
+5. **Skills:** ULTRON proposes skills from repeated tasks. A skill is a data file only (prompt template or command macro), never code, policy, approval logic or weights; it is used only after Hasnat approves it in the owner console, and has tests.
+Stages 3-5 need a stage plan and Hasnat's GO before work starts. Stage 4 and 5 scope above is confirmed (DL-095).
+
+## Stage 1 design rules (owner confirmed)
+- Typed fixed commands only: an action starts only from a fixed command pattern matched on Hasnat's typed text, sent with origin `user`. The model never chooses actions and has no action tools in Stage 1; it only summarises and drafts text.
+- Drafts are copied by a button Hasnat clicks in his browser. No clipboard tool, no send tool, no network tool, no key presses.
+- Sites open from a policy name table (`policy\computer.json` `sites`: https only, no query string, no user info); the page shows an "Open <site>" button. Arbitrary URLs are refused.
+- Tasks and reminders live in a broker-owned SQLite store (`runtime\todo`), never reach any model; times are parsed by a deterministic parser; a vague time stores nothing and asks.
+- Reminders fire by the open chat page polling every 30 s; reminders that came due while the page was closed are listed as "Missed" on the next load. No background execution (G3 stays unpassed).
+- `doc.read` reads only `workspace\inbox\` (.pdf, .txt, .md; 20 MB, 50 pages, 60,000 characters), extracted by pypdf in a child process, and taints the chat turn (G1). Reads stay inside `D:\ULTRON`.
+- Dependencies: pypdf replaces PyMuPDF for PDF text (install needs Hasnat's approval at S6).
+
+## Data rule (v1.5, replaces the v1.4 rule)
+- Allowed to reach FreeLLMAPI: public or synthetic data, and Hasnat's own non-sensitive personal or side-project files that he places in `workspace\inbox`. The provider-retention risk for those files is accepted by Hasnat.
+- Never anywhere (repo, logs, fixtures, prompts, free APIs): employer or customer material, IDs, finance, health, passwords or secrets.
+- The broker enforces where a file sits, not what kind of data it holds; the second half rests on Hasnat (threat model 6b).
+- Tasks, reminders and todo data never reach any model.
+- Memory (M-E) follows the same rule: notes may hold non-sensitive personal text, never the "never" list above. The v1.3/v1.4 lines below that say "public or synthetic only" are superseded by this rule.
+
+## Budget guard (replaces the cap)
+Each stage has a soft hour estimate (Stage 1: 20.5-31.5 h, ESTIMATE). At 1.5 x the estimate (Stage 1: about 31 h at the low end), work stops and Claude re-plans with Hasnat; it is a pause, not a hard stop. Pace stays 5 h per week unless Hasnat changes it. Hours are logged per session in `docs/hours-log.md` (prior total about 43-45 h, owner to confirm). Security items are never cut.
+
+## Scope (v1.5)
+- In: Stage 1 items, named launch of allowlisted apps and sites, memory M-E as built.
+- Still out: RFQ module, full desktop automation (input simulation, key presses, UI control), multi-agent, memory beyond M-E (the todo store is not memory), chunk streaming, any send path, background execution, overwrite/delete tools (G2 not passed).
+- Stage 5 skills are the only narrowed form of "self-modifying behaviour" allowed (data files, owner approval, tests).
+
+## Gates (v1.5)
+Capability gate, pass rule and critical-failure rule unchanged. New rows in the acceptance spec for todo/remind, `site.open` and drafts. Stage 1 needs G1 for `doc.read`. The 30 h checkpoint gate is removed.
+
+## Change control
+Unchanged: scope, budget, gate or data-rule changes need Hasnat's approval and a new dated charter version.
+
+# History: charter v1.4 text (2026-12-19)
 
 v1.4 changes how M-E memory is written: automatic save from the owner's typed turns, with chat correction. All other v1.3 rules are unchanged.
 

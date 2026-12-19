@@ -32,7 +32,7 @@ Out of scope: an attacker with admin rights or physical access to the laptop; at
 - B2: engine (`ultron-agent`) → broker (`ultron-broker`): every tool call crosses here.
 - B3: broker → OS (file system, network): enforced again by NTFS ACLs and firewall.
 - B4: approval console (Hasnat) → broker: only path for approvals.
-- B5: broker → external model APIs: egress allowlist, public/synthetic data only.
+- B5: broker → external model APIs: egress allowlist; data class per charter v1.5 (public/synthetic, plus the owner's non-sensitive inbox files; see 6b).
 - B6: browser/other local processes → local ports.
 
 ## 4. Threats
@@ -77,6 +77,15 @@ Out of scope: an attacker with admin rights or physical access to the laptop; at
 - Residual risks still accepted: Memory text reaches the free model API inside chat prompts (data rule); the live ACLs are only as good as the owner-run `scripts\memory-acl-apply.ps1` read-back.
 - Gate: memory stays OFF in production (`memory.*` denied with E_MEMORY_NOT_CONFIGURED) until both folders exist with the verified ACLs.
 - History, v1.3: notes were staged as pending and saved only when the OWNER wrote `<id>.approve` in `runtime\approvals\memory`; the chat page could Reject but not Approve or Delete.
+
+## 6b. Stage 1 "Do" (charter v1.5, 2026-12-19)
+- New surface: `todo.*`/`remind.*` (broker-owned SQLite in `runtime\todo`, user-origin only, audited before change, caps, never sent to a model), `site.open` (policy name table, https only, no query or user info, returns a fixed URL), `doc.read` (inbox only, pypdf in a child process in a job object, taints the turn), draft copy (browser button, no broker tool). Actions start only from fixed typed commands; the model has no action tools in Stage 1.
+- Prompt injection: a document or draft cannot start an action. After `doc.read` the turn is tainted: non-user-origin calls are denied and level 2 is denied for every origin (G1, SEC-01). The summary turn has no tools. Residual: the summary text itself can be manipulated; Hasnat reads it.
+- Data rule weakening (owner decision 2026-12-19, DL-095): non-sensitive personal or side-project files in `workspace\inbox` may reach FreeLLMAPI. The broker enforces location, not data class; a file with IDs, finance, health, secrets or employer/customer content placed in the inbox is sent if asked. Rests on Hasnat. Provider retention or training is accepted.
+- Compromised engine or chat server: can already claim origin `user` (6a) and can serve JS that opens any URL or copies any text in Hasnat's browser. Stage 1 adds no new OS power for it (clipboard and URL actions are browser-side), but it can phish via a button label. Accepted.
+- Reminders fire only while the chat page is open (poll 30 s); missed ones are listed on next load. No background execution.
+- RR-S56b conflict (OPEN): the proposed broker `ActiveProcessLimit` = 1 would block the child processes that `doc.read` (pypdf) and `app.open` need. Resolve in slice S6 before enabling `doc.read`: children start only through the existing job-object launcher (`broker_launch.py`), or the limit stays unbuilt and RR-S56b stays accepted. Not decided here.
+- UNVERIFIED: `navigator.clipboard` on `http://127.0.0.1`; whether Notepad started by the broker shows on Hasnat's desktop (RR-S56b); pypdf licence and its behaviour on hostile PDFs; child process has no network.
 
 ## 7. Review
 Re-check this model at the 30 h checkpoint and before any new capability (new tool, network access, new data source).
