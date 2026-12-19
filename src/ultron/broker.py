@@ -17,7 +17,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from ultron import broker_audit, broker_computer, broker_paths, broker_registry, broker_taint, broker_tools
+from ultron import broker_audit, broker_computer, broker_memory, broker_paths, broker_registry, broker_taint, broker_tools
 from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
@@ -63,6 +63,8 @@ class Broker:
         self._audit_lock = threading.Lock()  # an abandoned llm.ask worker writes audit records while the main thread serves the next request
         self._llm_lock = threading.Lock()  # held while a (possibly abandoned) provider call is still running
         self.llm: Any = None  # S1: LlmGateway, built by the service; None = llm.ask denied
+        self.memory_dir: Optional[Path] = None  # M-E: runtime\memory (broker-written); None = memory.* denied (E_MEMORY_NOT_CONFIGURED)
+        self.memory_approvals_dir: Optional[Path] = None  # M-E: runtime\approvals\memory, written by the owner console only
         self.audit_chain: Any = None  # DL-061: set by the service to an AuditChain; None = unchained records (tests, legacy)
 
     def append_audit(self, record: dict[str, Any]) -> bool:
@@ -126,6 +128,8 @@ class Broker:
             if not self._messages_ok(args["messages"]):
                 return "deny", "E_SCHEMA_INVALID", None
             return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"], args["chat"])
+        if spec.name.startswith("memory."):                       # M-E: owner-approved memory, see broker_memory.py
+            return broker_memory.decide(self, spec, req)
         if spec.name in ("app.open", "folder.open", "system.status", "file.search"):
             return self._decide_computer(spec, req)
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard

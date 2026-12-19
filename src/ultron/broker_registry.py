@@ -48,6 +48,13 @@ REGISTRY: dict[str, ToolSpec] = {
     "folder.open": ToolSpec("folder.open", 1, {"path": str}),
     "system.status": ToolSpec("system.status", 0, {}),
     "file.search": ToolSpec("file.search", 0, {"root": str, "query": str}),
+    # M-E memory (charter v1.3). origin must be "user"; the field is named "content" so the audit logs only its length and sha256.
+    # No memory.approve / memory.delete: approval is an owner-written file (broker_memory.py), never a pipe call.
+    "memory.propose": ToolSpec("memory.propose", 1, {"content": str}),
+    "memory.list": ToolSpec("memory.list", 1, {}),
+    "memory.list_pending": ToolSpec("memory.list_pending", 1, {}),
+    "memory.reject": ToolSpec("memory.reject", 1, {"id": str}),
+    "memory.context": ToolSpec("memory.context", 1, {}),
 }
 
 
