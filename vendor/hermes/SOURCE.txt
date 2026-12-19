@@ -1,0 +1,10 @@
+source:  https://github.com/NousResearch/hermes-agent
+commit:  4f5e2f7f63027659e85e989772d64e81fc244610 (short 4f5e2f7, resolved via the GitHub commits API)
+license: MIT, Copyright (c) 2025 Nous Research (LICENSE kept; it also carries a note that forks must not reuse Nous Research's Google OAuth client ID: ULTRON uses no OAuth)
+fetched: 2026-12-19, Invoke-WebRequest from raw.githubusercontent.com at that commit, no git clone, Hermes Agent not installed or run
+files (upstream path -> local file, SHA256):
+  tools/memory_tool_store.py -> memory_tool_store.py  EC899B6CC7EC0CAB453FC1BAE8DFB649A4CE471FCB009A5561CD3FDAE6B275A7
+  approval/write_approval.py -> write_approval.py     4834D6DE9B82350BA8FA59A43710AEAB4B3D7B8C0B0E801380F8FAE46C4BFD59
+  approval/threat_patterns.py -> threat_patterns.py   2339E0C9D0427B157CB37272B68FC674184FC8267DB199ACED2CC6464C3BD4DD
+  LICENSE -> LICENSE                                   15557F5853F3906298FFC1DA1B977DEF39B65BD7F7C63D6CC3D5161EA5C505E3
+These are unmodified upstream copies, read as data only. ULTRON's adapted versions live in src\ultron\memory\ and carry a "modified" header.
