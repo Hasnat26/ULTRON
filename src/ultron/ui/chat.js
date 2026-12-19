@@ -44,6 +44,7 @@
   }
 
   var mem = document.getElementById("mem");
+  var rem = document.getElementById("rem");
   var memb = document.getElementById("memb");
 
   function memLine(parent, text) {
@@ -129,6 +130,34 @@
       })
       .catch(function () { netdown = true; render(); })
       .then(function () { window.setTimeout(poll, expired ? 3000 : 500); });
+  }
+
+  // Reminders: the server returns each due reminder exactly once (the broker marks it fired). Late ones (page was closed) are listed as Missed, no desktop alert.
+  function showReminders(items) {
+    var i;
+    for (i = 0; i < items.length; i++) { addReminder(items[i]); }
+    if (items.length) { rem.className = ""; }
+  }
+
+  function addReminder(it) {
+    var row = document.createElement("div"), t = document.createElement("span"), x = document.createElement("button");
+    row.className = "ri" + (it.missed ? " missed" : "");
+    t.textContent = (it.missed ? "Missed: " : "Reminder: ") + it.text + " (" + it.at + ")";
+    x.type = "button";
+    x.textContent = "OK";
+    x.addEventListener("click", function () { rem.removeChild(row); if (!rem.firstChild) { rem.className = "hidden"; } });
+    row.appendChild(t);
+    row.appendChild(x);
+    rem.appendChild(row);
+    if (!it.missed && window.Notification && Notification.permission === "granted") { try { new Notification("ULTRON reminder", { body: it.text }); } catch (e) { /* no desktop alert */ } }
+  }
+
+  function remindPoll() {
+    fetch("/remind/due", { method: "POST", headers: { "Content-Type": "application/json", "X-Ultron-Token": token }, body: "{}", cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : { items: [] }; })
+      .then(function (d) { if (d && d.items && !d.killed) { showReminders(d.items); } })
+      .catch(function () { return null; })
+      .then(function () { window.setTimeout(remindPoll, 30000); });
   }
 
   function finish() {
@@ -299,5 +328,6 @@
   add("a", "ULTRON v0.2 ready. Type: list files, read <name>, create <name> with <text>.");
   render();
   poll();
+  remindPoll();
   msg.focus();
 })();

@@ -89,3 +89,8 @@ button { font: inherit; cursor: pointer; border: 1px solid var(--line); backgrou
 #mem .mi span { flex: 1; word-break: break-word; }
 #mem .mi button { padding: 0.1rem 0.6rem; color: #ff8a98; border-color: var(--crimson); }
 #mem .note { color: var(--dim); font-size: 0.8rem; margin-top: 0.4rem; }
+#rem { background: var(--panel2); border: 1px solid var(--crimson); border-bottom: 0; padding: 0.4rem 0.8rem; max-height: 10rem; overflow-y: auto; font-size: 0.9rem; }
+#rem.hidden { display: none; }
+#rem .ri { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.2rem 0; }
+#rem .ri span { flex: 1; word-break: break-word; }
+#rem .ri.missed span { color: var(--dim); }

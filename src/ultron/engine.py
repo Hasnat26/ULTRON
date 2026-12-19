@@ -282,6 +282,23 @@ class Engine:
             out["error"] = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:40]
         return out
 
+    def remind_due(self) -> dict:
+        """The page's 30 s poll: due reminders from the broker (user origin). No model, no engine state change, never raises."""
+        out: dict = {"items": [], "error": ""}
+        try:
+            dec = self.broker.call("remind.due", {}, "user", self.task_id)
+        except Exception:   # noqa: BLE001
+            out["error"] = "E_BROKER"
+            return out
+        res = dec.get("result") if dec.get("decision") == "allow" else None
+        if isinstance(res, dict) and res.get("ok") is True:
+            out["items"] = [i for i in res.get("items", []) if isinstance(i, dict)]
+        else:
+            code = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:40]
+            out["error"] = code
+            out["killed"] = code == "E_KILLED"
+        return out
+
     def _memory_turn(self, tool: str, args: dict, done, texts: dict | None = None, refused: str = "Memory refused that") -> dict:
         """One typed command: a broker tool (origin user), no model call. `done(result)` words the success line."""
         self._set("thinking")

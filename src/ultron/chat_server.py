@@ -88,6 +88,18 @@ def _clean_notes(items) -> list:
     return out
 
 
+def _clean_due(raw) -> dict:
+    """Due reminders for the banner: fixed fields only, at most 50, text 200 characters or less."""
+    out: dict = {"items": []}
+    if isinstance(raw, dict) and raw.get("killed") is True:
+        out["killed"] = True
+    for i in (raw.get("items") if isinstance(raw, dict) and isinstance(raw.get("items"), list) else [])[:200]:
+        if (isinstance(i, dict) and isinstance(i.get("id"), str) and _MEM_ID.match(i["id"]) and isinstance(i.get("text"), str) and 0 < len(i["text"]) <= 200
+                and isinstance(i.get("at"), str) and len(i["at"]) <= 25 and isinstance(i.get("missed"), bool) and len(out["items"]) < 50):
+            out["items"].append({"id": i["id"], "text": i["text"], "at": i["at"], "missed": i["missed"]})
+    return out
+
+
 class _Server(ThreadingHTTPServer):
     def server_bind(self) -> None:   # no reverse-DNS lookup (getfqdn): the agent account has no network
         socketserver.TCPServer.server_bind(self)
@@ -195,6 +207,8 @@ class ChatServer:
                         return self._stt()
                     if path == "/memory/extract":
                         return self._mem_extract()
+                    if path == "/remind/due":
+                        return self._remind_due()
                     if path != "/chat":
                         return self._send(405 if path in _ASSETS or path == "/state" else 404, allow="GET, HEAD")
                     return self._chat()
@@ -239,6 +253,24 @@ class ChatServer:
                 except Exception:   # extraction is best effort: no line, never an error page
                     saved = []
                 self._json(200, {"saved": saved})
+
+            def _remind_due(self) -> None:
+                """The page polls this every 30 s. Body exactly {}; the broker (user origin) returns due reminders and marks them fired. No model is involved."""
+                if not self._authed():
+                    return self._send(401)
+                if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                    return self._send(415)
+                try:
+                    obj = json.loads(self._body.decode("utf-8")) if self._body else None
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400)
+                if obj != {}:
+                    return self._send(400)
+                try:
+                    out = _clean_due(srv.engine.remind_due())
+                except Exception:   # noqa: BLE001  polling is best effort
+                    out = {"items": []}
+                self._json(200, out)
 
             def _stt(self) -> None:
                 if not self._authed():

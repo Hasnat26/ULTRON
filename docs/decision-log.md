@@ -492,3 +492,15 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Facts / source:** docs/charter.md v1.5, docs/stage1-test-sheet.md, threat model 6b, acceptance rows S1-*. Architect (Opus) draft; G4 status vs DL-093 still UNVERIFIED.
 - **Effect and limits:** broker enforces file location, not data class (rests on owner). CLAUDE.md project rules (60 h, data rule, scope) still show v1.4 text: needs owner approval to edit.
 - **Undo:** revert the S0 commit.
+
+## DL-096 - 2026-12-19 - Owner standing order for Stage 1 S1-S6 and CLAUDE.md v1.5 (owner GO in chat)
+- **Decision:** (1) CLAUDE.md updated to charter v1.5 (stage gates, v1.5 data rule and scope, pypdf), committed 9e5d694. (2) Claude runs Stage 1 slices S1 to S6 in order without waiting between slices: tests first, verifier per slice (second pass after any FAIL), full suite green, commit, push docs/ultron-foundation, fast-forward main after each green slice, 3-line status after each. (3) Claude stops and asks only for: an owner-run script (show it first), pip install pypdf, a policy\computer.json edit, or a live check on the owner desktop. (4) Opus for design and verifier, Sonnet for edits; /handoff when context is long.
+- **Why:** owner wants Stage 1 built with minimal interruptions.
+- **Facts / source:** commits ceb897b (S1), c37f75e (S2); docs/STATUS.md.
+- **Effect and limits:** does not widen scope, data rule or gates; every owner-run step still needs the owner. Push and main fast-forward are authorised for these slices only.
+- **Undo:** the owner can withdraw the order at any time in chat.
+
+## DL-097 - 2026-12-19 - Stage 1 S3 reminder firing rules
+- **Decision:** broker `remind.due` (level 1, user origin only, no args) returns open reminders due now and marks them fired in one `begin immediate` transaction (at-most-once; audit hash per item, any audit failure rolls back all). Cap 50 per call. Reminders older than 2 min (MISSED_AFTER) are flagged missed: listed, no desktop alert. Page polls `POST /remind/due` every 30 s, body exactly `{}`. Browser `Notification` is used only if permission is already granted; the page never requests it (verifier N1: Windows Action Center may keep the text; owner may remove it).
+- **Facts / source:** tests/security/test_s3_remind_due.py (18 functions), suite 1474 passed 6 skipped (logs\s3-suite-run1.txt), verifier PASS. T5 owner banner check still open (S7).
+- **Undo:** revert the S3 commit.

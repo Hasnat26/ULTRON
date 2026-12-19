@@ -19,7 +19,9 @@ DAILY_MAX = 50           # items created per UTC day (any state)
 TEXT_MAX = 200
 HORIZON = timedelta(days=366)
 LIST_MAX = 200
-TOOLS = ("todo.add", "todo.list", "todo.done", "remind.add", "remind.cancel")
+DUE_MAX = 50
+MISSED_AFTER = timedelta(minutes=2)   # 30 s page poll plus slack; older than this = "missed" (page was closed)
+TOOLS = ("todo.add", "todo.list", "todo.done", "remind.add", "remind.cancel", "remind.due")
 _ID = re.compile(r"[0-9a-f]{12}\Z")
 _AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}\Z")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
@@ -88,6 +90,9 @@ def decide(b, spec, req) -> tuple[str, str, Optional[Callable[[], dict[str, Any]
     if getattr(b, "todo_dir", None) is None:
         return "deny", "E_TODO_NOT_CONFIGURED", None
     name = spec.name
+    if name == "remind.due":
+        now = b.todo_clock()
+        return "allow", "OK", lambda: _run(b, lambda c: _due(b, c, now))
     try:
         if name in ("todo.done", "remind.cancel"):
             if not _ID.match(args["id"]):
@@ -191,6 +196,24 @@ def _close(b, c: sqlite3.Connection, tool: str, eid: str) -> dict[str, Any]:
 def _list(c: sqlite3.Connection) -> dict[str, Any]:
     rows = c.execute("select id,kind,text,when_local from items where state='open' order by created_utc, id limit ?", (LIST_MAX,)).fetchall()
     return {"ok": True, "items": [{"id": r[0], "kind": r[1], "text": r[2], "when": r[3]} for r in rows]}
+
+
+def _due(b, c: sqlite3.Connection, now: datetime) -> dict[str, Any]:
+    """Return due reminders and mark them fired in ONE transaction: the write lock is taken first, so a second tab waits and then finds them fired.
+    Delivery is at-most-once: a reply lost after the commit is not shown again (accepted, threat model 6b). Audit first per item; any failure rolls back all."""
+    nu = now.astimezone(timezone.utc)
+    fmt = "%Y-%m-%dT%H:%MZ"
+    cut, late = nu.strftime(fmt), (nu - MISSED_AFTER).strftime(fmt)
+    c.execute("begin immediate")
+    rows = c.execute("select id,text,when_local,when_utc from items where kind='remind' and state='open' and when_utc<>'' and when_utc<=? "
+                     "order by when_utc,id limit ?", (cut, DUE_MAX)).fetchall()
+    for r in rows:
+        if not _audit(b, "fired", r[0], _sha(r[1]), "remind"):
+            raise _Err("E_AUDIT_UNAVAILABLE")
+        if c.execute("update items set state='fired', closed_utc=? where id=? and state='open'", (_stamp(), r[0])).rowcount != 1:
+            raise _Err("E_TODO_INTERNAL")
+    c.execute("commit")
+    return {"ok": True, "items": [{"id": r[0], "text": r[1], "at": r[2], "missed": r[3] < late} for r in rows]}
 
 
 def _audit(b, kind: str, eid: str, digest: str, what: str) -> bool:

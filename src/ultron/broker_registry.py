@@ -63,6 +63,7 @@ REGISTRY: dict[str, ToolSpec] = {
     "todo.done": ToolSpec("todo.done", 1, {"id": str}),
     "remind.add": ToolSpec("remind.add", 1, {"content": str, "at": str}),
     "remind.cancel": ToolSpec("remind.cancel", 1, {"id": str}),
+    "remind.due": ToolSpec("remind.due", 1, {}),   # S3: returns due reminders and marks them fired (state change, so level 1)
 }
 
 
