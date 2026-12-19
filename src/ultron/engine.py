@@ -65,6 +65,16 @@ _DRAFT = re.compile(r"\s*draft[ \t]+(email|whatsapp)\b[ \t:]*(.*)\Z", re.I | re.
 _SEND = re.compile(r"\s*send\s+(?:(?:this|the|that|it|an?|my)\s+)?(?:email|mail|message|whatsapp|draft|text)\b", re.I)
 DRAFT_MAX = 500
 _OPEN = re.compile(r"\s*open[ \t]+([A-Za-z0-9][A-Za-z0-9_-]{0,31})[ \t]*\Z", re.I)
+_DOC = re.compile(r"\s*(?:summari[sz]e|read[ \t]+doc)[ \t]+(\S+\.[A-Za-z0-9]{1,5})(?:[ \t]+(\S[^\n]{0,199}))?[ \t]*\Z", re.I)
+DOC_TEXT = {
+    "E_DOC_NOT_CONFIGURED": "There is no inbox folder (workspace\\inbox) yet. Create it and put the file there.",
+    "E_DOC_NOT_FOUND": "I did not find that file in the inbox (E_DOC_NOT_FOUND).",
+    "E_DOC_TYPE": "I read only .pdf, .docx, .xlsx, .txt and .md files in the inbox (E_DOC_TYPE).",
+    "E_DOC_TOO_LARGE": "That file is larger than 10 MB (E_DOC_TOO_LARGE).",
+    "E_DOC_LINK": "That file is a link or has several names, so I did not read it (E_DOC_LINK).",
+    "E_DOC_PARSE": "I could not read that file's text (E_DOC_PARSE).",
+    "E_DOC_ENCRYPTED": "That PDF is encrypted, so I did not read it (E_DOC_ENCRYPTED).",
+}
 _OPEN_URL = re.compile(r"\s*open[ \t]+[^\s.:/\\]*[.:/\\]", re.I)   # T13: a typed address is refused here, before any model or broker call
 _NOT_SITE = "\x00not-a-site"
 OPEN_TEXT = {
@@ -165,6 +175,8 @@ class Engine:
                 return self._plain("I can't send anything; use Copy on the draft and send it yourself.")
             if (m := _DRAFT.match(text)) is not None:
                 return self._draft_turn(m.group(1).lower(), m.group(2).strip())
+            if (m := _DOC.match(text)) is not None:
+                return self._doc_turn(m.group(1), (m.group(2) or "").strip())
             todo = self._todo_command(text)
             if todo is not None:
                 return todo
@@ -380,6 +392,40 @@ class Engine:
         out["elapsed"] = round(time.monotonic() - t0, 1)
         if ok:
             out["draft"] = True
+        return out
+
+    def _doc_turn(self, name: str, tail: str) -> dict:
+        """S6: doc.read (user origin, inbox only) then one tool-less llm.ask. The file text is wrapped as DATA; the typed tail is the only instruction."""
+        if not getattr(self.model, "needs_task", False):
+            return self._plain("Documents need the broker model.")
+        self._set("thinking")
+        if (fail := self._open_task()) is not None:
+            return fail
+        try:
+            dec = self.broker.call("doc.read", {"path": _to_broker_path(self.root.rstrip("\\/") + "\\inbox", name)}, "user", self.task_id)
+        except BrokerUnavailable:
+            self._set("unknown", "unknown")
+            return {"reply": "I cannot reach the Tool Broker, so I did nothing. Is it running?", "steps": [], "killed": False}
+        if dec.get("reason_code") == "E_KILLED":
+            self._set("killed", "active")
+            return {"reply": "The kill switch is active. I did nothing.", "steps": [], "killed": True}
+        res = dec.get("result") if dec.get("decision") == "allow" else None
+        if not (isinstance(res, dict) and res.get("ok") is True and isinstance(res.get("content"), str)):
+            code = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:40]
+            return self._plain(DOC_TEXT.get(code) or MEMORY_TEXT.get(code) or f"I could not read that ({code}).")
+        t0 = time.monotonic()
+        self._wait_start = t0
+        try:
+            reply, ok = self.model.summarise(tail or "Summarise this document briefly.", self._wrap(self._nonce(), "doc.read", dec, res))
+        except Exception as exc:   # noqa: BLE001
+            reply, ok = f"The model failed ({type(exc).__name__}).", False
+        finally:
+            self._wait_start = None
+        if ok and res.get("truncated"):
+            reply += f"\n(Only the first {len(res['content'])} characters of the file were read.)"
+        out = self._plain(reply)
+        out["model"] = str(getattr(self.model, "last_model", "") or "") if ok else ""
+        out["elapsed"] = round(time.monotonic() - t0, 1)
         return out
 
     def _turn(self, text: str) -> dict:

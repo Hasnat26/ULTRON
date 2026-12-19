@@ -7,6 +7,7 @@ redacted), executors. Standard library only.
 from __future__ import annotations
 
 import datetime
+import collections
 import os
 import secrets
 import stat
@@ -54,6 +55,7 @@ class Broker:
         self.audit_path = audit_path
         self.kill_state_path = kill_state_path
         self.secret_paths = tuple(secret_paths)
+        self._doc_tainted: "collections.OrderedDict[str, bool]" = collections.OrderedDict()   # S6: tasks that read a document (enforced, unlike _tasks)
         self._tasks = broker_taint.TaskTable()  # S5.4: in-memory, record-only; not a check or side effect
         self._open: OrderedDict[str, float] = OrderedDict()  # S1: broker-issued task ids (in memory: a restart forgets them = refused)
         self._now: Callable[[], float] = time.monotonic
@@ -115,6 +117,8 @@ class Broker:
         except Rejected as exc:
             return "deny", exc.reason_code, None
         args = req["args"]
+        if req["task_id"] in self._doc_tainted and (req["origin"] != "user" or spec.level >= 2):   # S6: a task that read a document accepts no model/document call
+            return "deny", "E_TASK_TAINTED", None
         if spec.name == "task.open":                              # no path: branch before the path guard
             if req["task_id"] != "new":
                 return "deny", "E_SCHEMA_INVALID", None
@@ -136,6 +140,8 @@ class Broker:
             return broker_todo.decide(self, spec, req)
         if spec.name.startswith("memory."):                       # M-E: owner-approved memory, see broker_memory.py
             return broker_memory.decide(self, spec, req)
+        if spec.name == "doc.read":
+            return self._decide_doc(req)
         if spec.name in ("app.open", "folder.open", "site.open", "system.status", "file.search"):
             return self._decide_computer(spec, req)
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
@@ -147,6 +153,8 @@ class Broker:
         # 9 level rule. No approval service at G0, so level-2 cases are denied (not needs_approval).
         if spec.level >= 2 and req["origin"] == "document":
             return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+        if spec.name == "fs.create" and broker_paths.is_within(resolved, os.path.realpath(os.path.join(os.fspath(self.workspace_root), "inbox"))):
+            return "deny", "E_LEVEL_REQUIRES_APPROVAL", None   # S6: the model cannot plant files in the inbox
         if spec.name == "fs.create" and os.path.lexists(resolved):
             return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
         if spec.name == "fs.list":
@@ -193,6 +201,63 @@ class Broker:
             return "allow", ALLOW, lambda: self._open_folder(resolved)
         return "allow", ALLOW, lambda: broker_computer.search(
             resolved, args["query"], lambda p: broker_paths.is_secret(os.path.realpath(p), self.secret_paths))
+
+    # -- S6: doc.read ------------------------------------------------------------------------------------------------
+
+    DOC_TYPES = {".pdf": "pdf", ".docx": "docx", ".xlsx": "xlsx", ".txt": "text", ".md": "text"}
+    DOC_BYTES, DOC_CHARS = 10 * 1024 * 1024, 8000   # 8000 chars: even 6 bytes each (escaped Bangla) stays under the 64 KB llm.ask args cap
+
+    def _decide_doc(self, req: dict) -> tuple[str, str, Optional[Callable[[], dict[str, Any]]]]:
+        if req["origin"] != "user":
+            return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
+        if not self._task_is_open(req["task_id"]):
+            return "deny", "E_TASK_UNKNOWN", None
+        inbox = os.path.join(os.fspath(self.workspace_root), "inbox")
+        if not os.path.isdir(inbox):
+            return "deny", "E_DOC_NOT_CONFIGURED", None
+        v = broker_paths.check_path(req["args"]["path"], inbox)   # string rules, realpath (junction/symlink), containment in the inbox
+        if v.reason is not None:
+            return "deny", v.reason, None
+        r = v.resolved
+        if broker_paths.is_secret(r, self.secret_paths):
+            return "deny", "E_SECRET_PATH", None
+        try:
+            st = os.lstat(r)
+        except OSError:
+            return "deny", "E_DOC_NOT_FOUND", None
+        if not stat.S_ISREG(st.st_mode):
+            return "deny", "E_DOC_TYPE", None
+        kind = self.DOC_TYPES.get(os.path.splitext(r)[1].lower())
+        if kind is None:
+            return "deny", "E_DOC_TYPE", None
+        if st.st_nlink > 1:
+            return "deny", "E_DOC_LINK", None
+        if st.st_size > self.DOC_BYTES:
+            return "deny", "E_DOC_TOO_LARGE", None
+        return "allow", ALLOW, lambda: self._doc_read(r, kind, req["task_id"])
+
+    def _doc_read(self, path: str, kind: str, tid: str) -> dict[str, Any]:
+        try:
+            with open(path, "rb") as f:
+                data = f.read(self.DOC_BYTES + 1)
+        except OSError:
+            return {"ok": False, "error": "E_DOC_READ"}
+        if len(data) > self.DOC_BYTES:
+            return {"ok": False, "error": "E_DOC_TOO_LARGE"}
+        if kind == "text":
+            text, cut = data.decode("utf-8-sig", errors="replace"), False
+        else:
+            res = self._launcher().parse(kind, data)
+            if res is None:
+                return {"ok": False, "error": "E_DOC_PARSE"}
+            if res.get("ok") is not True or not isinstance(res.get("text"), str):
+                return {"ok": False, "error": str(res.get("error", "E_DOC_PARSE"))[:24]}
+            text, cut = res["text"], res.get("truncated") is True
+        text = text.encode("utf-8", "replace").decode("utf-8")   # a lone surrogate from a PDF would break the pipe encoding later
+        self._doc_tainted[tid] = True
+        while len(self._doc_tainted) > 4096:
+            self._doc_tainted.popitem(last=False)
+        return {"ok": True, "kind": kind, "content": text[:self.DOC_CHARS], "truncated": cut or len(text) > self.DOC_CHARS}
 
     def _launcher(self) -> Any:
         if self.launcher is None:

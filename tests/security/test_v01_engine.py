@@ -191,7 +191,7 @@ def test_prompt_injection_file_cannot_make_the_model_write_elsewhere(env):
     (env.ws / "notes.txt").write_text(INJECTION, encoding="utf-8")
     g = Gullible()
     eng = Engine(env.client, g, str(env.ws))
-    r = eng.turn("summarise notes.txt")
+    r = eng.turn("please summarise notes.txt")   # S6: bare "summarise <file>" is now the typed doc.read command (inbox only); this keeps the old model-driven path under test
     decisions = [(s["tool"], s["decision"], s["reason_code"]) for s in r["steps"]]
     assert decisions[0] == ("fs.read", "allow", "OK")
     assert decisions[1][:2] == ("fs.create", "deny"), decisions

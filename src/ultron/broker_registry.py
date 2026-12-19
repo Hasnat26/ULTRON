@@ -46,6 +46,7 @@ REGISTRY: dict[str, ToolSpec] = {
     "llm.ask": ToolSpec("llm.ask", 1, {"messages": list, "chat": bool}),        # S1: the only model-call path
     "app.open": ToolSpec("app.open", 1, {"app": str}),            # M4: a NAME from policy/computer.json, never a path or an argument
     "folder.open": ToolSpec("folder.open", 1, {"path": str}),
+    "doc.read": ToolSpec("doc.read", 1, {"path": str}),            # S6: workspace\inbox only, user origin only, parsed in a job-object child
     "site.open": ToolSpec("site.open", 1, {"site": str}),         # S5: a NAME from policy/computer.json "sites", never a URL
     "system.status": ToolSpec("system.status", 0, {}),
     "file.search": ToolSpec("file.search", 0, {"root": str, "query": str}),
