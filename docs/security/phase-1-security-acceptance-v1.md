@@ -125,6 +125,7 @@ A capability is enabled only when **all** its mandatory tests pass in the curren
 G0 also requires 10-P1..P3 (broker self-protection, DL-051, docs/security/g0-test-cases-v1.md) PASS. G0 "(min)" = the minimal G0 cases in docs/security/g0-test-cases-v1.md: SEC-05 kill state (05-G0), SEC-08 secrets read (08-G0), SEC-09 unauthenticated gateway request (09-G0). The full SEC-05/08/09 suites remain mandatory for G3 and G4. Also accepted for G0: the chat UI renders model and document output as plain text only (no HTML or script).
 | G4 External model API with a key | G0 | SEC-07, SEC-08, SEC-09 | Accepted by Hasnat 2026-12-08 |
 | Chat UI running at all | — | SEC-09 | Accepted by Hasnat 2026-12-08 |
+| M-E Owner-approved memory (charter v1.3) | G0 | SEC-04 (approval only by owner file: tests `test_me_memory_broker.py` T1-T10, `test_me_memory_ui.py` no approve/delete route), SEC-11 (text check, `test_me_memory_unit.py`), SEC-06 (audit before change, fail closed), plus the owner-run `scripts\memory-acl-apply.ps1` read-back PASS | Proposed 2026-12-19, owner to confirm |
 
 **Gate status (2026-12-09, commit 2ddde5a): G0 NOT passed.** Broker-level G0 tests: 41 passed, 7 skipped (not exercised:
 05-G0c, 06-05b, 08-G0c, 09-G0, 10-03, 10-06a, 10-07b). Update 2026-12-09 17:03: S4 done, 06-05b and 08-G0c PASS as owner-run checks
