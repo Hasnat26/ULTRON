@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 from ctypes import wintypes as w
 
 CREATE_SUSPENDED = 0x4
@@ -104,6 +105,13 @@ class Launcher:
         if not os.path.isdir(path):
             return False
         os.startfile(path)   # noqa: S606  ShellExecute 'open' on a directory = Explorer
+        return True
+
+    def open_url(self, url) -> bool:
+        """Default browser for a plain https URL (the broker took it from policy `sites`; re-checked here, startfile on anything else would run it)."""
+        if not (isinstance(url, str) and re.fullmatch(r"https://[a-z0-9.-]+/[A-Za-z0-9/_.-]*", url)):
+            return False
+        os.startfile(url)   # noqa: S606  ShellExecute 'open' on https = default browser
         return True
 
     def close(self) -> None:

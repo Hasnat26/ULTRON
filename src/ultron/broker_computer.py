@@ -21,6 +21,11 @@ MATCH_MAX, VISIT_MAX, DEPTH_MAX = 50, 20000, 8
 class Computer:
     roots: list = field(default_factory=list)
     apps: dict = field(default_factory=dict)
+    sites: dict = field(default_factory=dict)   # Stage 1 S5: name -> https URL; the owner's typed name picks one, never a URL
+
+
+# plain https, lowercase DNS host with a dot (no localhost), path of safe characters only: no userinfo, port, query, fragment or escapes
+SITE_URL = re.compile(r"https://(?!\d+(?:\.\d+)*/)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+/[A-Za-z0-9/_.-]*\Z")
 
 
 def _abs_drive(p) -> bool:
@@ -28,16 +33,19 @@ def _abs_drive(p) -> bool:
 
 
 def load(path) -> Computer | None:
-    """policy/computer.json {"apps": {name: absolute .exe}, "folders": [absolute roots]}. Anything wrong = None (every M4 tool that needs it denies)."""
+    """policy/computer.json {"apps": {name: absolute .exe}, "folders": [absolute roots], "sites": {name: https URL} (optional)}. Anything wrong = None (every M4 tool that needs it denies)."""
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8-sig"))   # utf-8-sig: Windows PowerShell 5.1 and Notepad add a BOM
-        if not isinstance(d, dict) or set(d) != {"apps", "folders"} or not isinstance(d["apps"], dict) or not isinstance(d["folders"], list):
+        if not isinstance(d, dict) or set(d) not in ({"apps", "folders"}, {"apps", "folders", "sites"}) or not isinstance(d["apps"], dict) or not isinstance(d["folders"], list):
             return None
         if not all(APP_NAME.match(k) and _abs_drive(v) and v.lower().endswith(".exe") for k, v in d["apps"].items()):
             return None
         if not all(_abs_drive(r) for r in d["folders"]):
             return None
-        return Computer(roots=list(d["folders"]), apps=dict(d["apps"]))
+        sites = d.get("sites", {})
+        if not isinstance(sites, dict) or not all(APP_NAME.match(k) and k not in d["apps"] and isinstance(v, str) and SITE_URL.match(v) for k, v in sites.items()):
+            return None
+        return Computer(roots=list(d["folders"]), apps=dict(d["apps"]), sites=dict(sites))
     except Exception:   # noqa: BLE001  unreadable or malformed: fail closed
         return None
 

@@ -510,3 +510,9 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Facts / source:** tests/security/test_s4_draft.py (18 cases), suite 1492 passed 6 skipped (logs\s4-suite-run2.txt). Audit of llm.ask stores sha256 and char count, not text (llm_gateway.py:47-48). Verifier: code PASS on 2 passes; its only open item is that the red-first run is a transcript record, not a saved file (logs\s4-red.txt says so).
 - **Limits:** UNVERIFIED navigator.clipboard on http://127.0.0.1 in the owner's browser (T8/T9 owner check at S7). The topic reaches FreeLLMAPI as typed: owner must not type employer or sensitive text.
 - **Undo:** revert the S4 commit.
+
+## DL-099 - 2026-12-19 - Stage 1 S5 site.open and policy `sites` (owner OK in chat)
+- **Decision:** `policy\computer.json` gains optional `sites` (name -> plain https URL; loader rejects userinfo, port, query, fragment, escapes, IPs, localhost, names that clash with apps). Broker tool `site.open` (level 1, user origin only, name only; URL only from the table); launcher `open_url` re-checks plain https. Engine: `open <name>` tries sites first, then apps. A typed address (first word containing . : / or backslash) is refused by the engine before any model or broker call. No button: typed command only (test sheet T11/T13 reworded).
+- **Facts / source:** owner approved the 8 sites and "OK apply" in chat 2026-12-19; policy hash SHA256 D4C0A449ED0C0630CB2C178E9001D7121C59E46C6A9FB710CFEEF422F09B30B7 (logs\s5-policy-hash.txt); red run logs\s5-red.txt; suite 1556 passed 6 skipped (logs\s5-suite-run5.txt); verifier FAIL then PASS on second pass (docs, hash). M4 test now pins keys apps/folders/sites.
+- **Limits:** UNVERIFIED the owner's browser opens the page (T11 owner check, S7). Sites in the table are the owner's, including logged-in services; opening is the only action.
+- **Undo:** revert the S5 commit and restore the two-key policy file.

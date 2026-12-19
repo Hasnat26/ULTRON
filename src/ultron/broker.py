@@ -136,7 +136,7 @@ class Broker:
             return broker_todo.decide(self, spec, req)
         if spec.name.startswith("memory."):                       # M-E: owner-approved memory, see broker_memory.py
             return broker_memory.decide(self, spec, req)
-        if spec.name in ("app.open", "folder.open", "system.status", "file.search"):
+        if spec.name in ("app.open", "folder.open", "site.open", "system.status", "file.search"):
             return self._decide_computer(spec, req)
         verdict = broker_paths.check_path(args["path"], self.workspace_root)   # 6-7 path guard
         if verdict.reason is not None:
@@ -174,13 +174,18 @@ class Broker:
         args = req["args"]
         if spec.name == "system.status":
             return "allow", ALLOW, lambda: {"ok": True, **self.sampler()}
-        if spec.name in ("app.open", "folder.open") and req["origin"] != "user":   # started by the owner's own words only
+        if spec.name in ("app.open", "folder.open", "site.open") and req["origin"] != "user":   # started by the owner's own words only
             return "deny", "E_LEVEL_REQUIRES_APPROVAL", None
         if spec.name == "app.open":
             exe = self.computer.apps.get(args["app"]) if self.computer else None
             if not broker_computer.APP_NAME.match(args["app"]) or exe is None:
                 return "deny", "E_APP_NOT_ALLOWED", None
             return "allow", ALLOW, lambda: self._launch(exe)
+        if spec.name == "site.open":
+            url = self.computer.sites.get(args["site"]) if self.computer else None
+            if not broker_computer.APP_NAME.match(args["site"]) or url is None:
+                return "deny", "E_SITE_NOT_ALLOWED", None
+            return "allow", ALLOW, lambda: {"ok": True} if self._launcher().open_url(url) else {"ok": False, "error": "open_failed"}
         resolved, why = self._allowed_dir(args["path"] if spec.name == "folder.open" else args["root"])
         if why is not None:
             return "deny", why, None

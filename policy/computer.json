@@ -3,5 +3,17 @@
   "notepad": "C:\\WINDOWS\\System32\\notepad.exe",
   "calc": "C:\\WINDOWS\\System32\\calc.exe"
  },
- "folders": ["D:\\ULTRON\\workspace"]
+ "folders": [
+  "D:\\ULTRON\\workspace"
+ ],
+ "sites": {
+  "gmail": "https://mail.google.com/",
+  "github": "https://github.com/",
+  "linkedin": "https://www.linkedin.com/",
+  "claude": "https://claude.ai/",
+  "youtube": "https://www.youtube.com/",
+  "facebook": "https://www.facebook.com/",
+  "drive": "https://drive.google.com/",
+  "blogger": "https://www.blogger.com/"
+ }
 }

@@ -65,10 +65,12 @@ _DRAFT = re.compile(r"\s*draft[ \t]+(email|whatsapp)\b[ \t:]*(.*)\Z", re.I | re.
 _SEND = re.compile(r"\s*send\s+(?:(?:this|the|that|it|an?|my)\s+)?(?:email|mail|message|whatsapp|draft|text)\b", re.I)
 DRAFT_MAX = 500
 _OPEN = re.compile(r"\s*open[ \t]+([A-Za-z0-9][A-Za-z0-9_-]{0,31})[ \t]*\Z", re.I)
+_OPEN_URL = re.compile(r"\s*open[ \t]+[^\s.:/\\]*[.:/\\]", re.I)   # T13: a typed address is refused here, before any model or broker call
+_NOT_SITE = "\x00not-a-site"
 OPEN_TEXT = {
     "E_APP_NOT_ALLOWED": "That is not on the allowed list, so I did not open it (E_APP_NOT_ALLOWED).",
     "launch_failed": "I could not start it (launch_failed).",
-    "open_failed": "I could not open the folder (open_failed).",
+    "open_failed": "I could not open it (open_failed).",
     "not_a_folder": "That folder does not exist (not_a_folder).",
     "E_AUDIT_UNAVAILABLE": "The audit log is not available, so I did nothing.",
 }
@@ -166,10 +168,17 @@ class Engine:
             todo = self._todo_command(text)
             if todo is not None:
                 return todo
+            if _OPEN_URL.match(text) is not None:
+                return self._plain("I only open names from the allowed list (for example: open gmail). I never open a typed address.")
             if (m := _OPEN.match(text)) is not None:
                 name = m.group(1).lower()
                 if name == "workspace":
                     return self._memory_turn("folder.open", {"path": self.root}, lambda r: "Asked Windows to open the workspace folder.", OPEN_TEXT, "I could not open that")
+                # S5: a site name from policy `sites` wins; a name that is not a site falls through to the app path (its refusal text is kept)
+                site = self._memory_turn("site.open", {"site": name}, lambda r, n=name: f"Opened {n} in your browser. (If no tab appears, tell me.)",
+                                         {**OPEN_TEXT, "E_SITE_NOT_ALLOWED": _NOT_SITE}, "I could not open that")
+                if site["reply"] != _NOT_SITE:
+                    return site
                 return self._memory_turn("app.open", {"app": name}, lambda r, n=name: f"Started {n}. (If no window appears, tell me.)", OPEN_TEXT, "I could not open that")
             out = self._turn(text)
             m = self.model
