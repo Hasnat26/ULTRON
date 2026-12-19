@@ -171,6 +171,15 @@ def build_computer(policy_dir: Any) -> Any:
     return broker_computer.load(_P(policy_dir) / "computer.json")
 
 
+def build_memory(root: str) -> tuple:
+    """M-E: the two FIXED folders (never read from config the agent could write): runtime\\memory (the broker writes it) and
+    runtime\\approvals\\memory (the owner writes it). Both must be real folders, else (None, None) and memory.* stays denied."""
+    mem, appr = os.path.join(root, "runtime", "memory"), os.path.join(root, "runtime", "approvals", "memory")
+    if _real_dir(mem) and _real_dir(appr):
+        return Path(mem), Path(appr)
+    return None, None
+
+
 def _run(argv: list, d: Deps) -> int:
     if tuple(d.version_info[:2]) < MIN_PYTHON:
         raise StartupError("python", f"needs Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]}")
@@ -228,7 +237,7 @@ def _run(argv: list, d: Deps) -> int:
         raise StartupError("workspace", "workspace missing, not a folder, or outside the root")
     if not os.path.isdir(kill_dir):
         raise StartupError("kill", "kill folder missing")
-    secrets = [os.path.join(root, "runtime", n) for n in ("secrets", "approvals", "state", "kill")]
+    secrets = [os.path.join(root, "runtime", n) for n in ("secrets", "approvals", "state", "kill", "memory")]
     if not all(os.path.isabs(p) for p in secrets):
         raise StartupError("secret_paths", "secret path not absolute")
     audit_path = DailyAuditPath(audit_dir, d.clock)
@@ -256,6 +265,9 @@ def _run(argv: list, d: Deps) -> int:
     broker = Broker(Path(ws), audit_path, Path(kill_dir) / "KILL", [Path(p) for p in secrets])
     broker.audit_chain = chain
     broker.computer = build_computer(os.path.join(root, "policy"))
+    broker.memory_dir, broker.memory_approvals_dir = build_memory(root)
+    if broker.memory_dir is None:
+        d.stderr.write("ULTRON-BROKER NOTE memory off: runtime\\memory or runtime\\approvals\\memory is missing or not a real folder\n")
     if mode == "production":   # the key is read from THIS process's environment at call time (llm_provider); the engine never gets it
 
         def _llm_audit(rec: dict) -> None:
