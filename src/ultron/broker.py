@@ -65,6 +65,7 @@ class Broker:
         self.llm: Any = None  # S1: LlmGateway, built by the service; None = llm.ask denied
         self.memory_dir: Optional[Path] = None  # M-E: runtime\memory (broker-written); None = memory.* denied (E_MEMORY_NOT_CONFIGURED)
         self.memory_approvals_dir: Optional[Path] = None  # M-E: runtime\approvals\memory, written by the owner console only
+        self._typed: OrderedDict[str, str] = OrderedDict()  # M-E v1.4: per task id, the typed user message of its last answered chat turn; the extractor's only input
         self.audit_chain: Any = None  # DL-061: set by the service to an AuditChain; None = unchained records (tests, legacy)
 
     def append_audit(self, record: dict[str, Any]) -> bool:
@@ -127,7 +128,7 @@ class Broker:
                 return "deny", "E_TASK_UNKNOWN", None
             if not self._messages_ok(args["messages"]):
                 return "deny", "E_SCHEMA_INVALID", None
-            return "allow", ALLOW, lambda: self._llm_ask(req["task_id"], args["messages"], args["chat"])
+            return "allow", ALLOW, lambda: self._chat_ask(req["task_id"], args["messages"], args["chat"])
         if spec.name.startswith("memory."):                       # M-E: owner-approved memory, see broker_memory.py
             return broker_memory.decide(self, spec, req)
         if spec.name in ("app.open", "folder.open", "system.status", "file.search"):
@@ -228,6 +229,25 @@ class Broker:
             return float(self.llm.guard.limits.provider_timeout) + BROKER_MARGIN_SECONDS
         except Exception:   # noqa: BLE001  a gateway without a guard: the old fixed wait
             return 40.0
+
+    def _chat_ask(self, tid: str, messages: list, chat: bool) -> dict[str, Any]:
+        """llm.ask, and after an ANSWERED plain chat turn (no tools) remember the typed message for memory.extract. A tool turn never replaces it."""
+        out = self._llm_ask(tid, messages, chat)
+        if chat and out.get("ok") is True:
+            last = next((m["content"] for m in reversed(messages) if m["role"] == "user"), None)
+            if last is not None:
+                self._typed[tid] = last
+                self._typed.move_to_end(tid)
+                while len(self._typed) > TASK_TABLE_MAX:
+                    self._typed.popitem(last=False)
+        return out
+
+    def memory_turn_text(self, tid: str) -> Optional[str]:
+        return self._typed.get(tid)
+
+    def memory_take_turn(self, tid: str) -> Optional[str]:
+        """The typed message, once: a second extract on the same turn finds nothing."""
+        return self._typed.pop(tid, None)
 
     def _llm_ask(self, tid: str, messages: list, chat: bool = False) -> dict[str, Any]:
         """Run the gateway call in a worker and wait at most llm_timeout. A call that overruns is abandoned (its own provider timeout ends it

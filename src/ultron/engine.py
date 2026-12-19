@@ -20,15 +20,25 @@ from ultron.broker_client import BrokerUnavailable
 MAX_REPLY = 16000
 SLOW_AFTER_SECONDS = 20   # = the per-attempt model wait (the broker side timeout_seconds setting); the engine may not read policy, so it is repeated here. shortcut: time-based, not a signal from the broker; upgrade if the broker can report a retry mid-call
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
-# M-E: two FIXED commands, matched on the user's own typed text only. They never reach the model; the broker tools run with origin "user".
+# M-E (charter v1.4): FIXED commands, matched on the user's own typed text only (no keyword guessing). They never reach the model; the broker
+# tools run with origin "user". English and Bangla. Anything that does not match exactly is normal chat.
+_ID = r"((?-i:[0-9a-f]{12}))"
 _REMEMBER = re.compile(r"\s*remember[\s:]+(\S.*)\Z", re.I | re.S)
-_RECALL = re.compile(r"\s*what\s+do\s+you\s+remember\s*\??\s*\Z", re.I)
+_RECALL = re.compile(r"\s*(?:what\s+do\s+you\s+remember\s*\??|তুমি\s+কী\s+মনে\s+রেখেছ\s*\??)\s*\Z", re.I)
+_FORGET = re.compile(rf"\s*(?:forget|ভুলে\s+যাও)\s+{_ID}\s*\Z", re.I)
+_FORGET_LAST = re.compile(r"\s*(?:forget\s+last|ভুলে\s+যাও\s+শেষটা\s*।?)\s*\Z", re.I)
+_KEEP = re.compile(rf"\s*keep\s+only\s+(\S.*?)\s+for\s+{_ID}\s*\Z", re.I | re.S)
+_KEEP_BN = re.compile(rf"\s*{_ID}\s+বদলাও\s*:\s*(\S.*)\Z", re.S)
 MEMORY_TEXT = {
-    "E_MEMORY_THREAT": "I did not save that: it looks like an instruction to an AI, not a note. Nothing was stored (E_MEMORY_THREAT).",
+    "E_MEMORY_THREAT": "I did not save that: it looks like an instruction to an AI, not a note. Nothing was changed (E_MEMORY_THREAT).",
     "E_MEMORY_FORMAT": "I did not save that: a note must be one line, at most 300 characters, with no < > or § and no invisible characters (Bengali joiners are fine) (E_MEMORY_FORMAT).",
     "E_MEMORY_NOT_CONFIGURED": "Memory is not set up yet: the folders runtime\\memory and runtime\\approvals\\memory are missing (E_MEMORY_NOT_CONFIGURED).",
     "E_MEMORY_DUPLICATE": "I already remember that.",
-    "E_MEMORY_PENDING_FULL": "Ten notes are already waiting for your approval. Approve or reject some first (scripts\\memory-console.ps1).",
+    "E_MEMORY_FULL": "Memory is full (30 notes or 2000 characters). Forget a note first.",
+    "E_MEMORY_NOT_FOUND": "No saved note has that id. Type: what do you remember.",
+    "E_MEMORY_NOT_NARROWER": "I can only shorten a note, using words it already has. To change it more, forget it and then remember the new text.",
+    "E_MEMORY_FORGET_CAP": "Too many notes forgotten today (20). Use the owner console for more.",
+    "E_AUDIT_UNAVAILABLE": "The audit log is not available, so I changed nothing.",
 }
 
 
@@ -52,6 +62,7 @@ class Engine:
         self._lock = threading.Lock()
         self._wait_start: float | None = None   # monotonic time the current model wait began (None = not waiting)
         self.task_id = "chat-" + uuid.uuid4().hex[:12]
+        self._extract_for: str | None = None   # task id of the last answered plain chat turn that has not been extracted yet
 
     def state(self) -> dict:
         st = self._state
@@ -92,41 +103,69 @@ class Engine:
 
     def turn(self, text: str) -> dict:
         with self._lock:
+            self._extract_for = None   # a command turn, or a new chat turn, never inherits the last turn's extraction
             if (m := _REMEMBER.match(text)) is not None:
-                return self._memory_turn("propose", m.group(1).strip())
+                return self._memory_turn("memory.save", {"content": m.group(1).strip()}, lambda r: f"Remembered: {r['text']} (id {r['id']}). To undo: forget {r['id']}")
             if _RECALL.match(text) is not None:
-                return self._memory_turn("list", "")
-            return self._turn(text)
+                return self._memory_turn("memory.list", {}, self._recall)
+            if (m := _FORGET.match(text)) is not None:
+                return self._memory_turn("memory.forget", {"id": m.group(1)}, self._forgot)
+            if _FORGET_LAST.match(text) is not None:
+                return self._memory_turn("memory.forget", {"id": "last"}, self._forgot, {"E_MEMORY_NOT_FOUND": "There is no auto-saved note to forget."})
+            if (m := _KEEP.match(text)) is not None:
+                return self._memory_turn("memory.replace", {"id": m.group(2), "content": m.group(1).strip()}, self._replaced)
+            if (m := _KEEP_BN.match(text)) is not None:
+                return self._memory_turn("memory.replace", {"id": m.group(1), "content": m.group(2).strip()}, self._replaced)
+            out = self._turn(text)
+            m = self.model
+            if not out.get("steps") and getattr(m, "chat_turn", False) and getattr(m, "last_model", "") and not out.get("killed"):
+                self._extract_for = self.task_id   # a plain answered chat turn: the page may now ask for the one extraction of this turn
+            return out
+
+    @staticmethod
+    def _recall(r: dict) -> str:
+        items = [i for i in r.get("items", []) if isinstance(i, dict) and isinstance(i.get("text"), str) and isinstance(i.get("id"), str)]
+        return "I remember:\n" + "\n".join(f"{n}. {i['text']} (id {i['id']})" for n, i in enumerate(items, 1)) if items else "I do not remember anything yet."
+
+    @staticmethod
+    def _forgot(r: dict) -> str:
+        return f"Forgotten: {r['text']} (id {r['id']}). The owner console can restore it."
+
+    @staticmethod
+    def _replaced(r: dict) -> str:
+        return f"Changed to: {r['text']} (id {r['id']})."
+
+    def memory_extract(self) -> list:
+        """Run the one extraction of the last answered chat turn (the page calls this after the reply is shown). The broker uses the typed message it
+        recorded itself; nothing is passed in. Returns [{id, text}] of what was saved; any problem gives []. Holds the turn lock so the next turn waits."""
+        with self._lock:
+            tid, self._extract_for = self._extract_for, None
+            if tid is None or tid != self.task_id:
+                return []
+            try:
+                dec = self.broker.call("memory.extract", {}, "user", tid)
+                res = dec.get("result") if dec.get("decision") == "allow" else None
+                return [{"id": i["id"], "text": i["text"]} for i in (res or {}).get("saved", []) if isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("text"), str)] if isinstance(res, dict) and res.get("ok") is True else []
+            except Exception:   # noqa: BLE001  extraction is best effort and never breaks the chat
+                return []
 
     def memory_view(self) -> dict:
-        """For the Memory panel: saved and pending notes as {id, text}, never an exception. The panel can list and Reject; Approve and Delete are the owner console's."""
-        out: dict = {"pending": [], "saved": [], "error": ""}
+        """For the Memory panel: saved notes as {id, text}, never an exception. The panel only lists; every change is a typed command or the owner console."""
+        out: dict = {"saved": [], "error": ""}
         try:
-            calls = (("saved", self.broker.call("memory.list", {}, "user", self.task_id)), ("pending", self.broker.call("memory.list_pending", {}, "user", self.task_id)))
+            dec = self.broker.call("memory.list", {}, "user", self.task_id)
         except Exception:   # noqa: BLE001
             out["error"] = "E_BROKER"
             return out
-        for key, dec in calls:
-            res = dec.get("result") if dec.get("decision") == "allow" else None
-            if isinstance(res, dict) and res.get("ok") is True:
-                out[key] = [{"id": i.get("id"), "text": i.get("text")} for i in res.get("items", []) if isinstance(i, dict)]
-            else:
-                out["error"] = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:40]
+        res = dec.get("result") if dec.get("decision") == "allow" else None
+        if isinstance(res, dict) and res.get("ok") is True:
+            out["saved"] = [{"id": i.get("id"), "text": i.get("text")} for i in res.get("items", []) if isinstance(i, dict)]
+        else:
+            out["error"] = str(dec.get("reason_code") if dec.get("decision") != "allow" else (res or {}).get("error", "error"))[:40]
         return out
 
-    def memory_reject(self, pid: str) -> bool:
-        """Reject a PENDING note (the only memory change the UI may make). A saved id, an unknown id or a broker problem gives False."""
-        if not isinstance(pid, str) or not re.fullmatch(r"[0-9a-f]{12}", pid):
-            return False
-        try:
-            dec = self.broker.call("memory.reject", {"id": pid}, "user", self.task_id)
-        except Exception:   # noqa: BLE001
-            return False
-        res = dec.get("result") if dec.get("decision") == "allow" else None
-        return isinstance(res, dict) and res.get("ok") is True
-
-    def _memory_turn(self, kind: str, note: str) -> dict:
-        """remember <text> / what do you remember: broker memory tools only (origin user), no model call, nothing saved without the owner's console approval."""
+    def _memory_turn(self, tool: str, args: dict, done, texts: dict | None = None) -> dict:
+        """One memory command: a broker memory tool (origin user), no model call. `done(result)` words the success line."""
         self._set("thinking")
 
         def out(reply: str, killed: bool = False) -> dict:
@@ -134,28 +173,19 @@ class Engine:
             self._set("killed" if killed else "speaking", "active" if killed else None)
             return {"reply": reply, "steps": [], "killed": killed, "model": "", "elapsed": 0.0,
                     "timing": {"engine_ms": 0, "llm_ms": 0, "router_ms": 0, "tin": 0, "tout": 0, "retries": 0}}
-
-        def ask(tool: str, args: dict):
-            return self.broker.call(tool, args, "user", self.task_id)
         try:
-            dec = ask("memory.propose", {"content": note}) if kind == "propose" else ask("memory.list", {})
+            dec = self.broker.call(tool, args, "user", self.task_id)
             if dec.get("reason_code") == "E_KILLED":
                 return out("The kill switch is active. I did nothing.", True)
             code = dec.get("reason_code") if dec.get("decision") != "allow" else ((dec.get("result") or {}).get("error"))
             if code:
-                return out(MEMORY_TEXT.get(str(code)) or f"Memory refused that ({str(code)[:40]}).")
-            res = dec.get("result") or {}
-            if kind == "propose":
-                return out(f"Saved as pending (id {str(res.get('id'))[:12]}). Nothing is remembered until you approve it with scripts\\memory-console.ps1 on your own account.")
-            items = [i.get("text") for i in res.get("items", []) if isinstance(i, dict) and isinstance(i.get("text"), str)]
-            waiting = ((ask("memory.list_pending", {}).get("result") or {}).get("items")) or []
+                return out((texts or {}).get(str(code)) or MEMORY_TEXT.get(str(code)) or f"Memory refused that ({str(code)[:40]}).")
+            return out(done(dec.get("result") or {}))
         except BrokerUnavailable:
             self._set("unknown", "unknown")
             return {"reply": "I cannot reach the Tool Broker, so I did nothing. Is it running?", "steps": [], "killed": False}
         except Exception:   # noqa: BLE001  a malformed broker answer must not leave the engine stuck in "thinking"
             return out("I could not do that: memory gave an unexpected answer.")
-        body = "I remember:\n" + "\n".join(f"{n}. {t}" for n, t in enumerate(items, 1)) if items else "I do not remember anything yet."
-        return out(body + (f"\n({len(waiting)} waiting for your approval)" if waiting else ""))
 
     def _turn(self, text: str) -> dict:
         steps: list = []

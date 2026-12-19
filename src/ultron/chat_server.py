@@ -2,7 +2,7 @@
 
 Browser-facing rules are the orb gateway's (DL-055/056): exact Host, foreign Origin and cross-site fetch refused, per-start token
 compared with hmac.compare_digest, security headers (CSP etc.) on EVERY response, assets in memory and SHA-256 pinned (a mismatch
-refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /stt-worklet.js, GET /state (token), POST /chat (token), POST /stt (token; raw PCM to the local STT service, text back, never a chat turn), POST /stop (token; only when the
+refuses to start), no CORS, no WebSocket. Routes: GET / /chat.js /chat.css /stt-worklet.js, GET /state (token), POST /chat (token), POST /stt (token; raw PCM to the local STT service, text back, never a chat turn), POST /memory/extract (token; body {}; the engine's one auto-save for the last reply), POST /stop (token; only when the
 engine process gave an on_stop callback: the owner's way to end the engine).
 This module never imports the broker or the pipe: the engine object it is given is its only way to anything.
 """
@@ -68,19 +68,23 @@ _MEM_ID = re.compile(r"[0-9a-f]{12}\Z")
 
 
 def _clean_memory(raw) -> dict:
-    """The Memory panel list: fixed fields only, at most 40 notes per list, each 300 characters or less."""
-    out: dict = {"pending": [], "saved": [], "error": ""}
+    """The Memory panel list: fixed fields only, at most 40 notes, each 300 characters or less."""
+    out: dict = {"saved": [], "error": ""}
     if not isinstance(raw, dict):
         out["error"] = "E_BAD_VIEW"
         return out
-    for key in ("pending", "saved"):
-        items = raw.get(key)
-        for i in (items if isinstance(items, list) else [])[:200]:
-            if (isinstance(i, dict) and isinstance(i.get("id"), str) and _MEM_ID.match(i["id"]) and isinstance(i.get("text"), str) and 0 < len(i["text"]) <= 300
-                    and len(out[key]) < 40):
-                out[key].append({"id": i["id"], "text": i["text"]})
+    out["saved"] = _clean_notes(raw.get("saved"))
     e = raw.get("error")
     out["error"] = e[:40] if isinstance(e, str) else ""
+    return out
+
+
+def _clean_notes(items) -> list:
+    out: list = []
+    for i in (items if isinstance(items, list) else [])[:200]:
+        if (isinstance(i, dict) and isinstance(i.get("id"), str) and _MEM_ID.match(i["id"]) and isinstance(i.get("text"), str) and 0 < len(i["text"]) <= 300
+                and len(out) < 40):
+            out.append({"id": i["id"], "text": i["text"]})
     return out
 
 
@@ -189,8 +193,8 @@ class ChatServer:
                         return self._json(200, {"stopping": True})
                     if path == "/stt":
                         return self._stt()
-                    if path == "/memory/reject":
-                        return self._mem_reject()
+                    if path == "/memory/extract":
+                        return self._mem_extract()
                     if path != "/chat":
                         return self._send(405 if path in _ASSETS or path == "/state" else 404, allow="GET, HEAD")
                     return self._chat()
@@ -217,8 +221,8 @@ class ChatServer:
                     return self._send(405, allow="POST")
                 return self._send(404)
 
-            def _mem_reject(self) -> None:
-                """Reject one PENDING note. There is no approve or delete route: those are owner-console actions (TH-05)."""
+            def _mem_extract(self) -> None:
+                """The page calls this once after a reply is shown. The body is exactly {}: the engine uses its own last turn, never text from the page."""
                 if not self._authed():
                     return self._send(401)
                 if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
@@ -228,13 +232,13 @@ class ChatServer:
                     obj = json.loads(raw.decode("utf-8")) if raw else None
                 except (ValueError, UnicodeDecodeError):
                     return self._send(400)
-                if not isinstance(obj, dict) or set(obj) != {"id"} or not isinstance(obj["id"], str) or not _MEM_ID.match(obj["id"]):
+                if obj != {}:
                     return self._send(400)
                 try:
-                    ok = bool(srv.engine.memory_reject(obj["id"]))
-                except Exception:
-                    return self._send(500)
-                self._json(200, {"ok": ok})
+                    saved = _clean_notes(srv.engine.memory_extract())
+                except Exception:   # extraction is best effort: no line, never an error page
+                    saved = []
+                self._json(200, {"saved": saved})
 
             def _stt(self) -> None:
                 if not self._authed():

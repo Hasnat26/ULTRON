@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 #Requires -PSEdition Desktop
 <#
-ULTRON memory console (charter v1.3, M-E). Run it as YOU (hasna), NOT elevated, in a normal PowerShell window. Written 2026-12-19, NOT RUN.
-This is the ONLY place where a note is approved or a saved note is deleted. The chat page cannot do either, because the chat server runs as the agent account.
-It shows each waiting note with its length and SHA-256 (recomputed here, from the exact text), asks YES, and then writes ONE small file into runtime\approvals\memory:
-   <id>.approve or <id>.delete, containing "<sha256 of the note> <random nonce>". The broker (the only writer of runtime\memory) checks the file, applies it once, and logs it.
-It never writes runtime\memory, never edits a note, never deletes a note file, never asks for a password, and refuses to run as ultron-agent or ultron-broker.
+ULTRON memory console (charter v1.4, M-E). Run it as YOU (hasna), NOT elevated, in a normal PowerShell window. Written 2026-12-19, NOT RUN.
+Notes are saved automatically and corrected in chat (forget / keep only). This console is for what chat must not do: delete a saved note for good,
+RESTORE a note that was forgotten in chat, or PURGE one from the trash. It writes ONE small file into runtime\approvals\memory per action:
+   <id>.delete, <id>.restore or <id>.purge, containing "<sha256 of the note> <random nonce>". The broker (the only writer of runtime\memory) checks the file,
+applies it once, and logs it. There is no approve step any more.
+It never writes runtime\memory, never edits a note, never asks for a password, and refuses to run as ultron-agent or ultron-broker.
 Run:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\ULTRON\scripts\memory-console.ps1
 After you approve, the broker applies it on its next memory call (any chat turn, or opening the Memory panel).
 #>
@@ -23,18 +24,14 @@ function New-Nonce {
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
     return ([BitConverter]::ToString($b).Replace('-', '')).ToLowerInvariant()
 }
-# Waiting notes. Ok = the stored sha256 and id match the text as it is NOW (False = the file was edited after the broker staged it: do not approve).
-function Get-PendingNotes([string]$Dir) {
+# Notes forgotten in chat (trash.txt). Ok is always True here: the broker re-checks the hash of the file content when it applies the request.
+function Get-TrashNotes([string]$Dir) {
     $out = @()
-    $p = Join-Path $Dir 'pending'
-    if (Test-Path -LiteralPath $p -PathType Container) {
-        foreach ($f in (Get-ChildItem -LiteralPath $p -Filter '*.json' -File | Sort-Object Name)) {
-            try {
-                $r = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
-                $t = [string]$r.text; $sha = Get-TextSha256 $t
-                $ok = ($sha -ceq [string]$r.sha256) -and ($sha.Substring(0, 12) -ceq [string]$r.id) -and ($f.BaseName -ceq [string]$r.id)
-                $out += [pscustomobject]@{ Id = $sha.Substring(0, 12); Text = $t; Sha256 = $sha; Length = $t.Length; Ok = $ok }
-            } catch { $out += [pscustomobject]@{ Id = $f.BaseName; Text = '(unreadable)'; Sha256 = ''; Length = 0; Ok = $false } }
+    $f = Join-Path $Dir 'trash.txt'
+    if (Test-Path -LiteralPath $f -PathType Leaf) {
+        foreach ($line in ([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) -split "`n")) {
+            $t = $line.Trim()
+            if ($t) { $sha = Get-TextSha256 $t; $out += [pscustomobject]@{ Id = $sha.Substring(0, 12); Text = $t; Sha256 = $sha; Length = $t.Length; Ok = $true } }
         }
     }
     return , $out
@@ -52,7 +49,7 @@ function Get-SavedNotes([string]$Dir) {
 }
 function New-ApprovalFile([string]$Dir, [string]$Id, [string]$Kind, [string]$Digest) {
     if ($Id -cnotmatch '^[0-9a-f]{12}$') { throw "bad id '$Id'" }
-    if ($Kind -cne 'approve' -and $Kind -cne 'delete') { throw "bad kind '$Kind'" }
+    if ($Kind -cnotmatch '^(delete|restore|purge)$') { throw "bad kind '$Kind'" }
     if ($Digest -cnotmatch '^[0-9a-f]{64}$' -or $Digest.Substring(0, 12) -cne $Id) { throw 'the digest does not belong to this id' }
     $path = Join-Path $Dir "$Id.$Kind"
     [IO.File]::WriteAllText($path, "$Digest $(New-Nonce)", (New-Object Text.ASCIIEncoding))
@@ -64,7 +61,7 @@ function Move-ConsumedApprovals([string]$Dir, [string]$Mem) {
     if (-not (Test-Path -LiteralPath $c)) { return 0 }
     $used = @([IO.File]::ReadAllText($c) -split '\s+' | Where-Object { $_ })
     $n = 0
-    foreach ($f in (Get-ChildItem -LiteralPath $Dir -File | Where-Object { $_.Name -cmatch '^[0-9a-f]{12}\.(approve|delete)$' })) {
+    foreach ($f in (Get-ChildItem -LiteralPath $Dir -File | Where-Object { $_.Name -cmatch '^[0-9a-f]{12}\.(delete|restore|purge)$' })) {
         $parts = ([IO.File]::ReadAllText($f.FullName) -split ' ')
         if ($parts.Count -eq 2 -and $used -contains $parts[1].Trim()) {
             $done = Join-Path $Dir 'done'
@@ -83,28 +80,30 @@ $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($id.Name -match '\\(ultron-agent|ultron-broker)$') { throw 'STOPPED: run this as yourself (hasna), never as an ULTRON service account' }
 if (([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Write-Host 'Note: you are elevated; this script does not need that.' -ForegroundColor Yellow }
 foreach ($d in $MemDir, $ApprDir) { if (-not (Test-Path -LiteralPath $d -PathType Container)) { throw "STOPPED: $d does not exist (run scripts\memory-acl-apply.ps1 first)" } }
-Write-Host 'ULTRON memory console. You are the only one who can approve or delete a note.'
+Write-Host 'ULTRON memory console. You are the only one who can delete for good, restore or purge a note.'
 $wrote = 0
-$pend = Get-PendingNotes $MemDir
-Write-Host ''; Write-Host "Waiting for your approval: $($pend.Count)"
-foreach ($n in $pend) {
-    Write-Host '------------------------------------------------------------'
-    Write-Host "id $($n.Id)   length $($n.Length)   sha256 $($n.Sha256)"
-    Write-Host "TEXT: $($n.Text)"
-    if (-not $n.Ok) { Write-Host 'This file does not match its own hash (edited after staging?). NOT offered for approval. Reject it in the chat page.' -ForegroundColor Red; continue }
-    if ((Read-Host 'Type YES (capitals) to APPROVE this note, anything else skips') -ceq 'YES') {
-        $p = New-ApprovalFile $ApprDir $n.Id 'approve' $n.Sha256; Write-Host "written $p"; $wrote++
-    }
-}
 $saved = Get-SavedNotes $MemDir
 Write-Host ''; Write-Host "Remembered notes: $($saved.Count)"
 for ($i = 0; $i -lt $saved.Count; $i++) { Write-Host ("{0}. {1}   (id {2})" -f ($i + 1), $saved[$i].Text, $saved[$i].Id) }
 if ($saved.Count -gt 0) {
-    $pick = Read-Host 'Number of a note to DELETE (Enter to skip)'
+    $pick = Read-Host 'Number of a note to DELETE for good (Enter to skip)'
     if ($pick -match '^\d+$' -and [int]$pick -ge 1 -and [int]$pick -le $saved.Count) {
         $s = $saved[[int]$pick - 1]
         Write-Host "TEXT: $($s.Text)"
         if ((Read-Host 'Type YES (capitals) to DELETE this note') -ceq 'YES') { $p = New-ApprovalFile $ApprDir $s.Id 'delete' $s.Sha256; Write-Host "written $p"; $wrote++ }
+    }
+}
+$trash = Get-TrashNotes $MemDir
+Write-Host ''; Write-Host "Forgotten in chat (trash): $($trash.Count)"
+for ($i = 0; $i -lt $trash.Count; $i++) { Write-Host ("{0}. {1}   (id {2})" -f ($i + 1), $trash[$i].Text, $trash[$i].Id) }
+if ($trash.Count -gt 0) {
+    $pick = Read-Host 'Number of a trashed note to RESTORE or PURGE (Enter to skip)'
+    if ($pick -match '^\d+$' -and [int]$pick -ge 1 -and [int]$pick -le $trash.Count) {
+        $t = $trash[[int]$pick - 1]
+        Write-Host "TEXT: $($t.Text)"
+        $act = Read-Host 'Type RESTORE (capitals) to put it back, PURGE (capitals) to erase it, anything else skips'
+        if ($act -ceq 'RESTORE') { $p = New-ApprovalFile $ApprDir $t.Id 'restore' $t.Sha256; Write-Host "written $p"; $wrote++ }
+        elseif ($act -ceq 'PURGE') { $p = New-ApprovalFile $ApprDir $t.Id 'purge' $t.Sha256; Write-Host "written $p"; $wrote++ }
     }
 }
 $moved = Move-ConsumedApprovals $ApprDir $MemDir

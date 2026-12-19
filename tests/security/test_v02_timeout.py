@@ -91,7 +91,7 @@ def test_timeouts_nest_provider_below_broker_below_engine_client():
 def test_the_engine_does_not_read_the_policy_folder():
     # ultron-agent is denied on policy\ (isolation doc): the engine side must not open llm.json
     for n in ("engine_main.py", "engine.py", "models.py", "chat_server.py", "broker_client.py"):
-        assert "llm.json" not in (ROOT / "src" / "ultron" / n).read_text(), n
+        assert "llm.json" not in (ROOT / "src" / "ultron" / n).read_text(encoding="utf-8"), n
 
 
 def test_done_records_carry_elapsed_and_retry_count_and_no_text(tmp_path, reg):  # noqa: F811

@@ -46,18 +46,11 @@
   var mem = document.getElementById("mem");
   var memb = document.getElementById("memb");
 
-  function memLine(parent, text, id) {
-    var row = document.createElement("div"), sp = document.createElement("span"), b;
+  function memLine(parent, text) {
+    var row = document.createElement("div"), sp = document.createElement("span");
     row.className = "mi";
     sp.textContent = text;
     row.appendChild(sp);
-    if (id) {
-      b = document.createElement("button");
-      b.type = "button";
-      b.textContent = "Reject";
-      b.addEventListener("click", function () { rejectMem(id); });
-      row.appendChild(b);
-    }
     parent.appendChild(row);
   }
 
@@ -67,31 +60,34 @@
     mem.appendChild(h);
   }
 
-  // The panel lists and can Reject a waiting note. Approve and Delete are NOT here: they run in scripts\memory-console.ps1 on the owner's own account.
+  // The panel only lists. To correct a note, type: forget <id>, forget last, keep only <text> for <id>. Restore, purge and bulk delete run in scripts\\memory-console.ps1 on the owner's own account.
   function loadMem() {
     fetch("/memory", { headers: { "X-Ultron-Token": token }, cache: "no-store" })
       .then(function (r) { if (r.status === 401) { expired = true; render(); } if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); })
       .then(function (d) {
         var i, n;
         mem.textContent = "";
-        memHead("Waiting for your approval (" + d.pending.length + ")");
-        if (!d.pending.length) { memLine(mem, "Nothing is waiting. Type: remember <text>", null); }
-        for (i = 0; i < d.pending.length; i++) { memLine(mem, d.pending[i].text, d.pending[i].id); }
         memHead("Remembered (" + d.saved.length + ")");
-        if (!d.saved.length) { memLine(mem, "Nothing saved yet.", null); }
-        for (i = 0; i < d.saved.length; i++) { memLine(mem, (i + 1) + ". " + d.saved[i].text, null); }
+        if (!d.saved.length) { memLine(mem, "Nothing saved yet."); }
+        for (i = 0; i < d.saved.length; i++) { memLine(mem, (i + 1) + ". " + d.saved[i].text + " (id " + d.saved[i].id + ")"); }
         n = document.createElement("div");
         n.className = "note";
-        n.textContent = (d.error ? "Memory problem: " + d.error + ". " : "") + "Approve and Delete run in scripts\\memory-console.ps1 on your own account, not in this page.";
+        n.textContent = (d.error ? "Memory problem: " + d.error + ". " : "") + "Type: forget <id>, forget last, or keep only <text> for <id>. Restore, purge and bulk delete run in scripts\\memory-console.ps1 on your own account.";
         mem.appendChild(n);
       })
       .catch(function (e) { mem.textContent = "Could not load memory (" + e.message + ")."; });
   }
 
-  function rejectMem(id) {
-    fetch("/memory/reject", { method: "POST", headers: { "Content-Type": "application/json", "X-Ultron-Token": token }, body: JSON.stringify({ id: id }), cache: "no-store" })
-      .then(function () { loadMem(); })
-      .catch(function () { mem.textContent = "Could not reach ULTRON."; });
+  // After a reply is shown, the server runs the one auto-save for it and tells us what it kept. A failure shows nothing.
+  function remembered(id) {
+    return fetch("/memory/extract", { method: "POST", headers: { "Content-Type": "application/json", "X-Ultron-Token": token }, body: "{}", cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : { saved: [] }; })
+      .then(function (d) {
+        var i;
+        if (id !== turnId) { return; }
+        for (i = 0; i < d.saved.length; i++) { add("t", "Remembered: " + d.saved[i].text + " (" + d.saved[i].id + ")"); }
+      })
+      .catch(function () { return null; });
   }
 
   function toggleMem() {
@@ -184,6 +180,7 @@
           add("t", "time: total " + ((Date.now() - t0) / 1000).toFixed(1) + "s \u00b7 engine " + (d.timing.engine_ms / 1000).toFixed(1) + "s \u00b7 model call " + (d.timing.llm_ms / 1000).toFixed(1) +
             "s \u00b7 router first byte " + (d.timing.router_ms / 1000).toFixed(1) + "s \u00b7 tokens in/out " + d.timing.tin + "/" + d.timing.tout + (d.timing.retries ? " \u00b7 retried " + d.timing.retries : ""));
         }
+        return remembered(id);
       })
       .catch(function (e) {
         if (id !== turnId) { return; }
