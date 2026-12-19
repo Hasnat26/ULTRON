@@ -7,7 +7,9 @@ For a fresh session: read this file, then `CLAUDE.md`, `docs/charter.md` and the
 ## What ULTRON is
 Personal, local-first AI assistant on the owner's personal laptop (Windows 11, 16 GB). Learning/portfolio project.
 Charter v1.2: 60 h cap, 5 h/week, 12 weeks, checkpoint at 30 h. Phases: P1 security foundation, P2 free-model benchmark, P3 minimal
-agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ module, persistent memory, full desktop automation, multi-agent, self-modifying behaviour.
+agent loop, P4 document intelligence on public/synthetic PDFs. Out of scope: RFQ module, full desktop automation, multi-agent, self-modifying behaviour.
+
+**Charter v1.3 (2026-12-19, owner-approved):** adds M-E memory module (5 h, taken from P4: 10 h to 5 h). 30 h checkpoint decision: continue. Hours used about 43-45 of 60. Reduced chat-length work (llm.json `max_tokens` 2048, "Long answer" toggle 8192 tokens / 120 s, "Answer cut" line, no chunk streaming) is about 2 h inside P3. Memory files: `runtime\memory\`, written only by the broker. Order: memory first, then chat-length. Owner has now asked to push to `docs/ultron-foundation` and fast-forward `main` (this overrides the older "never push" session rule for these slices).
 
 ## Standing rules (summary of CLAUDE.md; CLAUDE.md wins on any difference)
 - Only `D:\ULTRON` is in scope. No reads/writes outside it, no other folders, no destructive commands, no installs without asking.
