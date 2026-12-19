@@ -21,3 +21,4 @@ Counting rule used by the owner: one working session = about 5 h of the owner's 
 - Charter v1.3, Hermes vendor, memory design, memory slice 1 (threat check, pending and saved stores, tests, verifier fixes): about 1.5 h (Claude estimate, owner to confirm). Memory M-E budget 5 h.
 - Memory slice 2 (broker tools, owner approval files, audit, tests, verifier PASS): about 1.5 h (Claude estimate). M-E total so far about 3 h of 5 h.
 - Memory slices 3-5 (service wiring, ACL scripts, engine commands, Memory panel, owner console, docs, verifier fixes) plus Bengali joiner rule: about 2.5 h (Claude estimate, owner to confirm). M-E total about 5.5 h vs 5 h budget.
+- Charter v1.4 memory auto-save and chat correction (extractor, forget/replace, trash, console restore/purge, tests first, docs): hours to be entered after the verifier pass (Claude estimate at plan time: about 4.5 h; M-E budget now 10 h).

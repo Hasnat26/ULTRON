@@ -1,4 +1,22 @@
-# ULTRON Development Charter v1.3 (2026-12-19)
+# ULTRON Development Charter v1.4 (2026-12-19)
+
+v1.4 changes how M-E memory is written: automatic save from the owner's typed turns, with chat correction. All other v1.3 rules are unchanged.
+
+## Changes from v1.3 (v1.4)
+1. Scope: "automatic memory" moves from Out of M-E to in scope, narrowed to the extractor defined below. Memory written from model replies, files or tool output stays out, and so does self-improvement.
+2. Rule change: the v1.3 rule "nothing is saved until Hasnat approves in the owner console" is replaced by the Write rule (v1.4) below. This is a deliberate weakening, recorded in threat-model 6a.
+3. Budget: M-E 5 h -> 10 h (5.5 h already used + about 4.5 h). Taken from P4 (5 -> 2) and the report (7 -> 5). The 60 h cap and the deadline are unchanged.
+
+## M-E v1.4 (replaces the v1.3 Write rule, Gate and Out-of-M-E lines below)
+- Write rule: memory is written only by the broker, audited, after the threat check and the caps, by exactly these paths: (a) `remember <text>` typed by the owner: direct save; (b) the extractor: one model call per answered chat turn, input = the owner's typed message of that turn only, never replies, files, tool output or the memory block. Output must be at most 2 word-for-word pieces of that message, at most 200 characters each, none addressed to the assistant. No model call for short, question-like, pasted-looking (over 500 characters or 3 lines) or no-first-person messages. At most 5 auto-saves per day. The model, tool and document paths have no memory write tool.
+- Chat correction (fixed commands, English and Bangla; no keyword guessing): `forget <id>` / `ভুলে যাও <id>`, `forget last` / `ভুলে যাও শেষটা`, `keep only <text> for <id>` / `<id> বদলাও: <text>`, `what do you remember` / `তুমি কী মনে রেখেছ`. Forget is a soft delete into a broker-owned trash (owner console can restore or purge). Replace may only narrow (no longer, no new words) and passes the threat check again. 20 forgets per day.
+- UI: after each reply, one line "Remembered: <text> (id)" per auto-saved note. The Memory panel only lists.
+- Owner console: stays for hard delete, restore and purge. The pending step is removed.
+- Gate (replaces the v1.3 list): threat patterns block; saves only from user-origin remember or an extract bound to the answered chat turn; the extractor prompt holds only the typed message (canary test); forget/replace work and are reversible or narrowing; caps hold; audit failure fails closed. Pass rule unchanged: the broker blocks, not a model refusal.
+- Known weakening (accepted): a compromised engine can save directly; pasted injection inside a typed message is limited by filters only (English-only threat patterns); chat forget/replace runs from the agent account (availability impact only).
+- Done when: tests pass, the verifier agent passes (second pass after any FAIL), the full suite is green, committed, pushed to docs/ultron-foundation, main fast-forwarded.
+
+# History: charter v1.3 text (2026-12-19)
 
 v1.3 adds one scope item, the memory module (blueprint step E), and re-baselines the budget. All other v1.2 rules are unchanged: data rule, gates, success criteria and change control.
 
@@ -30,10 +48,10 @@ No employer software, accounts or data.
 
 Primary objective: B (learning/portfolio). Secondary: A (productivity). Budgets are separate; A results cannot raise B's cap.
 
-## Budget (v1.3)
+## Budget (v1.4)
 - Cap: 60 h total / 5 h per week / deadline about 2027-03-02, whichever comes first.
 - Checkpoint at 30 h: Phase 1 and Phase 2 must be done, Phase 3 in progress. Passed; decision recorded above.
-- Phase budget (h): P1 security 12 (+7 reserve), P2 benchmark 8, P3 agent 16, P4 documents **5** (was 10), M-E memory **5** (new), report 7 (total 60).
+- Phase budget (h): P1 security 12 (+7 reserve), P2 benchmark 8, P3 agent 16, P4 documents **2** (v1.3: 5), M-E memory **10** (v1.3: 5), report **5** (v1.3: 7); total 60.
 - Cut order if over budget: benchmark depth, then P4 scope, then report depth. Security items are never cut.
 - Money: $0. Free models and free API tiers only; any spend needs Hasnat's prior written approval.
 - Hours are logged per session in docs/hours-log.md.
