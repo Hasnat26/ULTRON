@@ -84,7 +84,7 @@ def test_chat_text_never_makes_the_broker_run_a_model_tool(rig, text):
     out = rig.turn(text)
     assert out["steps"] == []
     assert [c for c in rig.cli.log if c[1] == "model"] == []
-    assert [c[0] for c in rig.cli.log] == ["task.open", "fs.list", "llm.ask"]   # fs.list here is the engine's own kill preflight, origin user
+    assert [c[0] for c in rig.cli.log] == ["task.open", "fs.list", "memory.context", "llm.ask"]   # fs.list here is the engine's own kill preflight, origin user; memory.context is M-E's read of the saved notes (origin user)
     assert out["reply"] and "TOOL" not in out["reply"][:5]
 
 

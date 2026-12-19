@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import socketserver
 import threading
@@ -61,6 +62,26 @@ def _clean_reply(r) -> dict:
     timing = {k: _ms(tm.get(k)) for k in ("engine_ms", "llm_ms", "router_ms", "tin", "tout", "retries")}
     return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed")), "model": str(r.get("model") or "")[:120],
             "elapsed": min(el, 9999.0), "timing": timing}
+
+
+_MEM_ID = re.compile(r"[0-9a-f]{12}\Z")
+
+
+def _clean_memory(raw) -> dict:
+    """The Memory panel list: fixed fields only, at most 40 notes per list, each 300 characters or less."""
+    out: dict = {"pending": [], "saved": [], "error": ""}
+    if not isinstance(raw, dict):
+        out["error"] = "E_BAD_VIEW"
+        return out
+    for key in ("pending", "saved"):
+        items = raw.get(key)
+        for i in (items if isinstance(items, list) else [])[:200]:
+            if (isinstance(i, dict) and isinstance(i.get("id"), str) and _MEM_ID.match(i["id"]) and isinstance(i.get("text"), str) and 0 < len(i["text"]) <= 300
+                    and len(out[key]) < 40):
+                out[key].append({"id": i["id"], "text": i["text"]})
+    e = raw.get("error")
+    out["error"] = e[:40] if isinstance(e, str) else ""
+    return out
 
 
 class _Server(ThreadingHTTPServer):
@@ -168,6 +189,8 @@ class ChatServer:
                         return self._json(200, {"stopping": True})
                     if path == "/stt":
                         return self._stt()
+                    if path == "/memory/reject":
+                        return self._mem_reject()
                     if path != "/chat":
                         return self._send(405 if path in _ASSETS or path == "/state" else 404, allow="GET, HEAD")
                     return self._chat()
@@ -182,9 +205,36 @@ class ChatServer:
                     except Exception:
                         raw = None
                     return self._json(200, clean_state(raw))
+                if path == "/memory":
+                    if not self._authed():
+                        return self._send(401)
+                    try:
+                        raw = srv.engine.memory_view()
+                    except Exception:
+                        raw = {"error": "E_ENGINE"}
+                    return self._json(200, _clean_memory(raw))
                 if path in ("/chat", "/stt"):
                     return self._send(405, allow="POST")
                 return self._send(404)
+
+            def _mem_reject(self) -> None:
+                """Reject one PENDING note. There is no approve or delete route: those are owner-console actions (TH-05)."""
+                if not self._authed():
+                    return self._send(401)
+                if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                    return self._send(415)
+                raw = self._body
+                try:
+                    obj = json.loads(raw.decode("utf-8")) if raw else None
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400)
+                if not isinstance(obj, dict) or set(obj) != {"id"} or not isinstance(obj["id"], str) or not _MEM_ID.match(obj["id"]):
+                    return self._send(400)
+                try:
+                    ok = bool(srv.engine.memory_reject(obj["id"]))
+                except Exception:
+                    return self._send(500)
+                self._json(200, {"ok": ok})
 
             def _stt(self) -> None:
                 if not self._authed():

@@ -184,6 +184,8 @@ class _B:
         self.args = []
 
     def call(self, tool, args, origin, task):
+        if tool != "llm.ask":   # M-E: a chat turn also asks memory.context first; this test is about the llm.ask flag only
+            return {"decision": "allow", "result": {"ok": True, "text": ""}}
         self.args.append(args)
         return {"decision": "allow", "result": {"ok": True, "text": "hi", "model": "m"}}
 

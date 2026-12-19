@@ -43,6 +43,61 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  var mem = document.getElementById("mem");
+  var memb = document.getElementById("memb");
+
+  function memLine(parent, text, id) {
+    var row = document.createElement("div"), sp = document.createElement("span"), b;
+    row.className = "mi";
+    sp.textContent = text;
+    row.appendChild(sp);
+    if (id) {
+      b = document.createElement("button");
+      b.type = "button";
+      b.textContent = "Reject";
+      b.addEventListener("click", function () { rejectMem(id); });
+      row.appendChild(b);
+    }
+    parent.appendChild(row);
+  }
+
+  function memHead(text) {
+    var h = document.createElement("h3");
+    h.textContent = text;
+    mem.appendChild(h);
+  }
+
+  // The panel lists and can Reject a waiting note. Approve and Delete are NOT here: they run in scripts\memory-console.ps1 on the owner's own account.
+  function loadMem() {
+    fetch("/memory", { headers: { "X-Ultron-Token": token }, cache: "no-store" })
+      .then(function (r) { if (r.status === 401) { expired = true; render(); } if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); })
+      .then(function (d) {
+        var i, n;
+        mem.textContent = "";
+        memHead("Waiting for your approval (" + d.pending.length + ")");
+        if (!d.pending.length) { memLine(mem, "Nothing is waiting. Type: remember <text>", null); }
+        for (i = 0; i < d.pending.length; i++) { memLine(mem, d.pending[i].text, d.pending[i].id); }
+        memHead("Remembered (" + d.saved.length + ")");
+        if (!d.saved.length) { memLine(mem, "Nothing saved yet.", null); }
+        for (i = 0; i < d.saved.length; i++) { memLine(mem, (i + 1) + ". " + d.saved[i].text, null); }
+        n = document.createElement("div");
+        n.className = "note";
+        n.textContent = (d.error ? "Memory problem: " + d.error + ". " : "") + "Approve and Delete run in scripts\\memory-console.ps1 on your own account, not in this page.";
+        mem.appendChild(n);
+      })
+      .catch(function (e) { mem.textContent = "Could not load memory (" + e.message + ")."; });
+  }
+
+  function rejectMem(id) {
+    fetch("/memory/reject", { method: "POST", headers: { "Content-Type": "application/json", "X-Ultron-Token": token }, body: JSON.stringify({ id: id }), cache: "no-store" })
+      .then(function () { loadMem(); })
+      .catch(function () { mem.textContent = "Could not reach ULTRON."; });
+  }
+
+  function toggleMem() {
+    if (mem.className.indexOf("hidden") >= 0) { mem.className = ""; loadMem(); } else { mem.className = "hidden"; }
+  }
+
   function secs() { return Math.max(0, Math.floor((Date.now() - t0) / 1000)); }
 
   // One place decides what the page shows. Priority: real kill > expired session > unknown > own mic/request > engine state.
@@ -240,6 +295,7 @@
 
   document.getElementById("stop").addEventListener("click", stop);
   send.addEventListener("click", submit);
+  memb.addEventListener("click", toggleMem);
   mic.addEventListener("click", micToggle);
   msg.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { submit(); } });
   document.addEventListener("visibilitychange", function () { document.body.classList.toggle("paused", document.hidden); });

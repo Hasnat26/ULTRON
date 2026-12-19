@@ -187,6 +187,15 @@ class BrokerLlmModel:
         self.last_usage = {"tin": 0, "tout": 0, "ttfb_ms": 0, "retries": 0}   # numbers from the broker for the last call (timing line in the reply)
         self.chat_turn = False   # True while a plain chat turn waits for the model: the only kind that is retried, so the only kind that may show the slow-model line
 
+    def _memory_block(self) -> str:
+        """The broker's memory.context (checked, capped, wrapped as data) or "" on any problem: memory never breaks a chat turn."""
+        try:
+            dec = self.broker.call("memory.context", {}, "user", self.task())
+            res = dec.get("result") if dec.get("decision") == "allow" else None
+            return res["text"][:2400] if isinstance(res, dict) and res.get("ok") is True and isinstance(res.get("text"), str) else ""
+        except Exception:   # noqa: BLE001
+            return ""
+
     def next(self, messages: list) -> dict:
         first = next((m["content"] for m in messages if m["role"] == "user"), "")
         if any(r.match(first) for r in (_CMD_LIST, _CMD_READ, _CMD_CREATE)):   # explicit command: the broker tool runs and the result is shown as is, no LLM call
@@ -204,6 +213,8 @@ class BrokerLlmModel:
             else:
                 msgs.append({"role": "assistant", "content": "TOOL " + json.dumps({"tool": m["tool"], "args": m["args"]})})
                 msgs.append({"role": "user", "content": m["data"]})
+        if not tools and (mem := self._memory_block()):   # M-E: saved notes as DATA in a user message, never in the system prompt
+            msgs.insert(1, {"role": "user", "content": mem})
         self.last_model, self.chat_turn = "", not tools
         self.last_usage = {"tin": 0, "tout": 0, "ttfb_ms": 0, "retries": 0}
         t0 = time.monotonic()

@@ -80,3 +80,12 @@ button { font: inherit; cursor: pointer; border: 1px solid var(--line); backgrou
 #mic.rec { background: #5a1a26; color: #fff; border-color: var(--crimson); }
 #mic:disabled { color: var(--dim); cursor: default; }
 @media (max-width: 560px) { #sub { display: none; } .avatar svg { width: 150px; height: 150px; } }
+
+/* memory panel */
+#mem { background: var(--panel2); border: 1px solid var(--line); border-bottom: 0; padding: 0.5rem 0.8rem; max-height: 14rem; overflow-y: auto; font-size: 0.9rem; }
+#mem.hidden { display: none; }
+#mem h3 { margin: 0.4rem 0 0.2rem; font-size: 0.85rem; color: var(--dim); font-weight: 600; }
+#mem .mi { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.2rem 0; }
+#mem .mi span { flex: 1; word-break: break-word; }
+#mem .mi button { padding: 0.1rem 0.6rem; color: #ff8a98; border-color: var(--crimson); }
+#mem .note { color: var(--dim); font-size: 0.8rem; margin-top: 0.4rem; }
