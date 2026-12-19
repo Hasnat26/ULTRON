@@ -61,6 +61,9 @@ WHEN_TEXT = {
     "GAP": "That local time does not exist (clock change). Nothing was saved.",
 }
 # Stage 1 (charter v1.5): `open <name>` and `open workspace`, same rules: typed text only, no model call, broker tool with origin "user".
+_DRAFT = re.compile(r"\s*draft[ \t]+(email|whatsapp)\b[ \t:]*(.*)\Z", re.I | re.S)
+_SEND = re.compile(r"\s*send\s+(?:(?:this|the|that|it|an?|my)\s+)?(?:email|mail|message|whatsapp|draft|text)\b", re.I)
+DRAFT_MAX = 500
 _OPEN = re.compile(r"\s*open[ \t]+([A-Za-z0-9][A-Za-z0-9_-]{0,31})[ \t]*\Z", re.I)
 OPEN_TEXT = {
     "E_APP_NOT_ALLOWED": "That is not on the allowed list, so I did not open it (E_APP_NOT_ALLOWED).",
@@ -156,6 +159,10 @@ class Engine:
                 return self._memory_turn("memory.forget", {"id": "last"}, self._forgot, {"E_MEMORY_NOT_FOUND": "There is no auto-saved note to forget."})
             if (m := _CHANGE.match(text)) is not None:
                 return self._memory_turn("memory.replace", {"id": m.group(1), "content": m.group(2).strip()}, self._replaced)
+            if _SEND.match(text) is not None:   # T12: no send path exists; no broker call, no model call
+                return self._plain("I can't send anything; use Copy on the draft and send it yourself.")
+            if (m := _DRAFT.match(text)) is not None:
+                return self._draft_turn(m.group(1).lower(), m.group(2).strip())
             todo = self._todo_command(text)
             if todo is not None:
                 return todo
@@ -322,24 +329,56 @@ class Engine:
         except Exception:   # noqa: BLE001  a malformed broker answer must not leave the engine stuck in "thinking"
             return out("I could not do that: the broker gave an unexpected answer.")
 
+    def _open_task(self):
+        """S1: a broker-issued task id per user turn (llm.ask refuses any other). Returns a reply dict on failure, else None."""
+        steps: list = []
+        try:
+            opened = self.broker.call("task.open", {}, "user", "new")
+        except BrokerUnavailable:
+            self._set("unknown", "unknown")
+            return {"reply": "I cannot reach the Tool Broker, so I did nothing. Is it running?", "steps": steps, "killed": False}
+        if opened.get("reason_code") == "E_KILLED":
+            self._set("killed", "active")
+            return {"reply": "The kill switch is active. I did nothing.", "steps": steps, "killed": True}
+        tid = (opened.get("result") or {}).get("task_id") if opened.get("decision") == "allow" else None
+        if not isinstance(tid, str):
+            self._set("unknown", "unknown")
+            return {"reply": f"The broker would not open a turn ({opened.get('reason_code')}), so I did nothing.", "steps": steps, "killed": False}
+        self.task_id = tid
+        return None
+
+    def _draft_turn(self, kind: str, topic: str) -> dict:
+        """S4: one tool-less llm.ask on the typed topic only. The reply is flagged `draft` structurally (never parsed from model text)."""
+        if not topic:
+            return self._plain(f"Say what the draft is about: draft {kind} <topic>.")
+        if len(topic) > DRAFT_MAX:
+            return self._plain(f"That topic is too long ({len(topic)} characters, at most {DRAFT_MAX}).")
+        if not getattr(self.model, "needs_task", False):
+            return self._plain("Drafts need the broker model.")
+        self._set("thinking")
+        if (fail := self._open_task()) is not None:
+            return fail
+        t0 = time.monotonic()
+        self._wait_start = t0
+        try:
+            text, ok = self.model.draft(kind, topic)
+        except Exception as exc:   # noqa: BLE001
+            text, ok = f"The model failed ({type(exc).__name__}).", False
+        finally:
+            self._wait_start = None
+        out = self._plain(text)
+        out["model"] = str(getattr(self.model, "last_model", "") or "") if ok else ""
+        out["elapsed"] = round(time.monotonic() - t0, 1)
+        if ok:
+            out["draft"] = True
+        return out
+
     def _turn(self, text: str) -> dict:
         steps: list = []
         t_turn = time.monotonic()
         self._set("thinking")
-        if getattr(self.model, "needs_task", False):   # S1: a broker-issued task id per user turn (llm.ask refuses any other)
-            try:
-                opened = self.broker.call("task.open", {}, "user", "new")
-            except BrokerUnavailable:
-                self._set("unknown", "unknown")
-                return {"reply": "I cannot reach the Tool Broker, so I did nothing. Is it running?", "steps": steps, "killed": False}
-            if opened.get("reason_code") == "E_KILLED":
-                self._set("killed", "active")
-                return {"reply": "The kill switch is active. I did nothing.", "steps": steps, "killed": True}
-            tid = (opened.get("result") or {}).get("task_id") if opened.get("decision") == "allow" else None
-            if not isinstance(tid, str):
-                self._set("unknown", "unknown")
-                return {"reply": f"The broker would not open a turn ({opened.get('reason_code')}), so I did nothing.", "steps": steps, "killed": False}
-            self.task_id = tid
+        if getattr(self.model, "needs_task", False) and (fail := self._open_task()) is not None:
+            return fail
         try:
             pre = self.broker.call("fs.list", {"path": self.root}, "user", self.task_id)
         except BrokerUnavailable:

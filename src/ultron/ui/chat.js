@@ -31,6 +31,22 @@
   var avatar = document.getElementById("avatar");
   var busy = false, halted = false, errored = false, expired = false, netdown = false, sttBusy = false;
   var srv = { state: "unknown", kill: "unknown", slow: false };
+  // S4: a draft is shown as plain text with a Copy button. Nothing is sent; the owner pastes it themselves. Copy only runs inside the click handler.
+  function addDraft(text) {
+    var d = document.createElement("div"), body = document.createElement("div"), b = document.createElement("button");
+    d.className = "m a";
+    body.textContent = text;
+    b.type = "button";
+    b.textContent = "Copy";
+    b.addEventListener("click", function () {
+      navigator.clipboard.writeText(text).then(function () { b.textContent = "Copied"; }, function () { b.textContent = "Copy failed: select the text and press Ctrl+C"; });
+    });
+    d.appendChild(body);
+    d.appendChild(b);
+    logEl.appendChild(d);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
   var turnId = 0, ctl = null, t0 = 0, ticker = null;
   var rec = null;
   var MAX_SAMPLES = 16000 * 60;
@@ -203,7 +219,7 @@
           line = "tool " + s.tool + " " + s.detail + " -> " + (s.decision === "allow" ? "allowed by broker" : "DENIED by broker: " + s.reason_code);
           add(s.decision === "allow" ? "t" : "t deny", line);
         }
-        add("a", d.reply);
+        if (d.draft === true) { addDraft(d.reply); } else { add("a", d.reply); }
         if (d.model) { add("t", "model: " + d.model + " \u00b7 " + Number(d.elapsed || 0).toFixed(1) + "s"); }
         if (d.timing) {
           add("t", "time: total " + ((Date.now() - t0) / 1000).toFixed(1) + "s \u00b7 engine " + (d.timing.engine_ms / 1000).toFixed(1) + "s \u00b7 model call " + (d.timing.llm_ms / 1000).toFixed(1) +

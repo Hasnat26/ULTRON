@@ -504,3 +504,9 @@ Numbering continues the owner's DL- series (earlier entries live outside this re
 - **Decision:** broker `remind.due` (level 1, user origin only, no args) returns open reminders due now and marks them fired in one `begin immediate` transaction (at-most-once; audit hash per item, any audit failure rolls back all). Cap 50 per call. Reminders older than 2 min (MISSED_AFTER) are flagged missed: listed, no desktop alert. Page polls `POST /remind/due` every 30 s, body exactly `{}`. Browser `Notification` is used only if permission is already granted; the page never requests it (verifier N1: Windows Action Center may keep the text; owner may remove it).
 - **Facts / source:** tests/security/test_s3_remind_due.py (18 functions), suite 1474 passed 6 skipped (logs\s3-suite-run1.txt), verifier PASS. T5 owner banner check still open (S7).
 - **Undo:** revert the S3 commit.
+
+## DL-098 - 2026-12-19 - Stage 1 S4 drafts and Copy
+- **Decision:** `draft email|whatsapp <topic>` = one tool-less llm.ask (origin user, chat=False) on the typed topic only (topic max 500 chars); reply carries a structural `draft` flag, shown as plain text with a Copy button (clipboard write only in the click handler). `send ...` commands are refused with no broker or model call. Shared `_open_task` extracted from `_turn`.
+- **Facts / source:** tests/security/test_s4_draft.py (18 cases), suite 1492 passed 6 skipped (logs\s4-suite-run2.txt). Audit of llm.ask stores sha256 and char count, not text (llm_gateway.py:47-48). Verifier: code PASS on 2 passes; its only open item is that the red-first run is a transcript record, not a saved file (logs\s4-red.txt says so).
+- **Limits:** UNVERIFIED navigator.clipboard on http://127.0.0.1 in the owner's browser (T8/T9 owner check at S7). The topic reaches FreeLLMAPI as typed: owner must not type employer or sensitive text.
+- **Undo:** revert the S4 commit.

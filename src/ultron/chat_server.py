@@ -61,7 +61,7 @@ def _clean_reply(r) -> dict:
     tm = r.get("timing") if isinstance(r.get("timing"), dict) else {}
     timing = {k: _ms(tm.get(k)) for k in ("engine_ms", "llm_ms", "router_ms", "tin", "tout", "retries")}
     return {"reply": str(r.get("reply", ""))[:16000], "steps": steps, "killed": bool(r.get("killed")), "model": str(r.get("model") or "")[:120],
-            "elapsed": min(el, 9999.0), "timing": timing}
+            "elapsed": min(el, 9999.0), "timing": timing, "draft": r.get("draft") is True}
 
 
 _MEM_ID = re.compile(r"[0-9a-f]{12}\Z")
