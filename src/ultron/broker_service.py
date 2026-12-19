@@ -171,6 +171,12 @@ def build_computer(policy_dir: Any) -> Any:
     return broker_computer.load(_P(policy_dir) / "computer.json")
 
 
+def build_todo(root: str):
+    """Stage 1 S2: the FIXED folder runtime\\todo (broker-written). A real folder, else None and todo.*/remind.* stay denied."""
+    p = os.path.join(root, "runtime", "todo")
+    return Path(p) if _real_dir(p) else None
+
+
 def build_memory(root: str) -> tuple:
     """M-E: the two FIXED folders (never read from config the agent could write): runtime\\memory (the broker writes it) and
     runtime\\approvals\\memory (the owner writes it). Both must be real folders, else (None, None) and memory.* stays denied."""
@@ -237,7 +243,7 @@ def _run(argv: list, d: Deps) -> int:
         raise StartupError("workspace", "workspace missing, not a folder, or outside the root")
     if not os.path.isdir(kill_dir):
         raise StartupError("kill", "kill folder missing")
-    secrets = [os.path.join(root, "runtime", n) for n in ("secrets", "approvals", "state", "kill", "memory")]
+    secrets = [os.path.join(root, "runtime", n) for n in ("secrets", "approvals", "state", "kill", "memory", "todo")]
     if not all(os.path.isabs(p) for p in secrets):
         raise StartupError("secret_paths", "secret path not absolute")
     audit_path = DailyAuditPath(audit_dir, d.clock)
@@ -268,6 +274,9 @@ def _run(argv: list, d: Deps) -> int:
     broker.memory_dir, broker.memory_approvals_dir = build_memory(root)
     if broker.memory_dir is None:
         d.stderr.write("ULTRON-BROKER NOTE memory off: runtime\\memory or runtime\\approvals\\memory is missing or not a real folder\n")
+    broker.todo_dir = build_todo(root)
+    if broker.todo_dir is None:
+        d.stderr.write("ULTRON-BROKER NOTE todo off: runtime\\todo is missing or not a real folder\n")
     if mode == "production":   # the key is read from THIS process's environment at call time (llm_provider); the engine never gets it
 
         def _llm_audit(rec: dict) -> None:

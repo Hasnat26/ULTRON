@@ -15,7 +15,10 @@ import threading
 import time
 import uuid
 
+from datetime import datetime
+
 from ultron.broker_client import BrokerUnavailable
+from ultron.todo import when as _when
 
 MAX_REPLY = 16000
 SLOW_AFTER_SECONDS = 20   # = the per-attempt model wait (the broker side timeout_seconds setting); the engine may not read policy, so it is repeated here. shortcut: time-based, not a signal from the broker; upgrade if the broker can report a retry mid-call
@@ -28,6 +31,35 @@ _RECALL = re.compile(r"\s*what\s+do\s+you\s+remember\s*\??\s*\Z", re.I)
 _FORGET = re.compile(rf"\s*forget\s+{_ID}\s*\Z", re.I)
 _FORGET_LAST = re.compile(r"\s*forget\s+last\s*\Z", re.I)
 _CHANGE = re.compile(rf"\s*{_ID}\s+change\s*:\s*(\S.*)\Z", re.I | re.S)
+# Stage 1 S2: tasks and reminders. Fixed English commands on the typed text; times are parsed here (todo/when.py, no model) and the broker re-checks them.
+_ADD = re.compile(r"\s*add\s+task\s+(\S.*)\Z", re.I | re.S)
+_REM_A = re.compile(r"\s*remind\s+me\s+(?!to\s)(.+?)\s+to\s+(\S.*)\Z", re.I | re.S)
+_REM_B = re.compile(r"\s*remind\s+me\s+to\s+(\S.*)\Z", re.I | re.S)
+_DUE = re.compile(r"\s*what(?:['\u2019]s|\s+is)\s+due\s+today\s*\??\s*\Z", re.I)
+_LIST = re.compile(r"\s*list\s+tasks\s*\Z", re.I)
+_DONE = re.compile(rf"\s*done\s+{_ID}\s*\Z", re.I)
+_CANCEL = re.compile(rf"\s*cancel\s+{_ID}\s*\Z", re.I)
+_TIMEISH = re.compile(r"[0-9]|\b(?:today|tomorrow|tonight|later|soon|morning|afternoon|evening|noon|midnight|next|week|month|in|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b", re.I)
+_DUE_SPLIT = re.compile(r"\s+due\s+", re.I)
+TODO_TEXT = {
+    "E_TODO_NOT_CONFIGURED": "Tasks are not set up yet: the folder runtime\\todo is missing (E_TODO_NOT_CONFIGURED).",
+    "E_TODO_FORMAT": "I did not save that: one line, at most 200 characters, no < > or \u00a7 and no invisible characters (E_TODO_FORMAT).",
+    "E_TODO_THREAT": "I did not save that: it looks like an instruction to an AI, not a task (E_TODO_THREAT).",
+    "E_TODO_TIME_INVALID": "That date or time is not valid, so I saved nothing (E_TODO_TIME_INVALID).",
+    "E_TODO_PAST": "That time has already passed, so I saved nothing (E_TODO_PAST).",
+    "E_TODO_DUPLICATE": "I already have that open.",
+    "E_TODO_FULL": "Too many open items (200). Finish or cancel some first (E_TODO_FULL).",
+    "E_TODO_DAILY_CAP": "Too many items added today (50). Try again tomorrow (E_TODO_DAILY_CAP).",
+    "E_TODO_NOT_FOUND": "No open item has that id. Type: list tasks.",
+    "E_TODO_UNREADABLE": "The task store cannot be read, so I changed nothing (E_TODO_UNREADABLE).",
+    "E_AUDIT_UNAVAILABLE": "The audit log is not available, so I changed nothing.",
+}
+WHEN_TEXT = {
+    "NEED_TIME": "At what time? Nothing was saved. Example: remind me at 9 tomorrow to stretch.",
+    "PAST": "That time has already passed. Nothing was saved.",
+    "INVALID": "That is not a valid date or time. Nothing was saved.",
+    "GAP": "That local time does not exist (clock change). Nothing was saved.",
+}
 # Stage 1 (charter v1.5): `open <name>` and `open workspace`, same rules: typed text only, no model call, broker tool with origin "user".
 _OPEN = re.compile(r"\s*open[ \t]+([A-Za-z0-9][A-Za-z0-9_-]{0,31})[ \t]*\Z", re.I)
 OPEN_TEXT = {
@@ -62,12 +94,14 @@ def _to_broker_path(root: str, path):
 
 
 class Engine:
-    def __init__(self, broker, model, workspace_root: str, max_steps: int = 4, nonce=None, speak_seconds: float = 2.0) -> None:
+    def __init__(self, broker, model, workspace_root: str, max_steps: int = 4, nonce=None, speak_seconds: float = 2.0, clock=None, to_aware=None) -> None:
         self.broker, self.model, self.root, self.max_steps = broker, model, workspace_root, max_steps
         self._nonce = nonce or (lambda: secrets.token_hex(16))
         self._state, self._kill = "idle", "clear"
         self._speak_until, self._speak_seconds = 0.0, speak_seconds
         self._lock = threading.Lock()
+        self._clock = clock or (lambda: datetime.now().astimezone())   # aware local time; tests inject one
+        self._to_aware = to_aware or _when._aware
         self._wait_start: float | None = None   # monotonic time the current model wait began (None = not waiting)
         self.task_id = "chat-" + uuid.uuid4().hex[:12]
         self._extract_for: str | None = None   # task id of the last answered plain chat turn that has not been extracted yet
@@ -122,6 +156,9 @@ class Engine:
                 return self._memory_turn("memory.forget", {"id": "last"}, self._forgot, {"E_MEMORY_NOT_FOUND": "There is no auto-saved note to forget."})
             if (m := _CHANGE.match(text)) is not None:
                 return self._memory_turn("memory.replace", {"id": m.group(1), "content": m.group(2).strip()}, self._replaced)
+            todo = self._todo_command(text)
+            if todo is not None:
+                return todo
             if (m := _OPEN.match(text)) is not None:
                 name = m.group(1).lower()
                 if name == "workspace":
@@ -132,6 +169,76 @@ class Engine:
             if not out.get("steps") and getattr(m, "chat_turn", False) and getattr(m, "last_model", "") and not out.get("killed"):
                 self._extract_for = self.task_id   # a plain answered chat turn: the page may now ask for the one extraction of this turn
             return out
+
+    def _todo_command(self, text: str):
+        """Tasks and reminders: a fixed command on the typed text, or None (ordinary chat). Times are parsed here, never by a model; nothing here calls one."""
+        now = self._clock()
+        try:
+            if (m := _ADD.match(text)) is not None:
+                body, due = m.group(1).strip(), ""
+                ms = list(_DUE_SPLIT.finditer(body))
+                shown = None
+                if ms and body[:ms[-1].start()].strip():   # the LAST " due " splits the text from the date; "add task due friday" is just text
+                    head, tail = body[:ms[-1].start()].strip(), body[ms[-1].end():]
+                    try:
+                        w = _when.parse(tail, now, self._to_aware)
+                    except _when.WhenError as e:
+                        return self._plain(f"I could not read the due date '{tail.strip()[:40]}'. Nothing was saved. Use: add task <text> due <day or date>." if e.code == "NEED_TIME"
+                                           else WHEN_TEXT.get(e.code, WHEN_TEXT["INVALID"]))
+                    body = head
+                    due = w.dt.isoformat(timespec="minutes") if w.has_time else w.dt.strftime("%Y-%m-%d")
+                    shown = _when.fmt(w.dt) if w.has_time else _when.fmt_date(w.dt)
+                return self._memory_turn("todo.add", {"content": body, "due": due},
+                                         lambda r: f"Added task: {r['text']} (id {r['id']}), " + (f"due {shown}." if shown else "no due date."), TODO_TEXT, "Tasks refused that")
+            if (m := _REM_A.match(text)) is not None:
+                if not _TIMEISH.search(m.group(1)):
+                    return None            # "remind me how to cook rice": ordinary chat, not a reminder
+                what, w = m.group(2).strip(), _when.parse(m.group(1), now, self._to_aware)
+            elif (m := _REM_B.match(text)) is not None:
+                what, w = _when.split_tail(m.group(1).strip(), now, self._to_aware)
+            else:
+                w = None
+            if w is not None:
+                if not w.has_time:
+                    raise _when.WhenError("NEED_TIME")
+                return self._memory_turn("remind.add", {"content": what, "at": w.dt.isoformat(timespec="minutes")},
+                                         lambda r: f"Reminder set: {_when.fmt(w.dt)}: {r['text']} (id {r['id']}). To cancel: cancel {r['id']}", TODO_TEXT, "Tasks refused that")
+        except _when.WhenError as e:
+            return self._plain(WHEN_TEXT.get(e.code, WHEN_TEXT["INVALID"]))
+        if _DUE.match(text) is not None:
+            return self._memory_turn("todo.list", {}, lambda r: self._due_today(r, now), TODO_TEXT, "Tasks refused that")
+        if _LIST.match(text) is not None:
+            return self._memory_turn("todo.list", {}, self._open_items, TODO_TEXT, "Tasks refused that")
+        if (m := _DONE.match(text)) is not None:
+            return self._memory_turn("todo.done", {"id": m.group(1)}, lambda r: f"Done: {r['text']} (id {r['id']}).", TODO_TEXT, "Tasks refused that")
+        if (m := _CANCEL.match(text)) is not None:
+            return self._memory_turn("remind.cancel", {"id": m.group(1)}, lambda r: f"Cancelled reminder: {r['text']} (id {r['id']}).", TODO_TEXT, "Tasks refused that")
+        return None
+
+    def _plain(self, reply: str) -> dict:
+        """A reply with no broker call and no model call (a command that was refused before anything was sent)."""
+        self._speak_until = time.monotonic() + self._speak_seconds
+        self._set("speaking")
+        return {"reply": reply, "steps": [], "killed": False, "model": "", "elapsed": 0.0,
+                "timing": {"engine_ms": 0, "llm_ms": 0, "router_ms": 0, "tin": 0, "tout": 0, "retries": 0}}
+
+    @staticmethod
+    def _items(r: dict) -> list:
+        return [i for i in r.get("items", []) if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in ("id", "kind", "text", "when"))]
+
+    def _due_today(self, r: dict, now) -> str:
+        today = now.strftime("%Y-%m-%d")
+        hit = [i for i in self._items(r) if i["when"] and i["when"][:10] <= today]   # today and overdue
+        return "Due today:\n" + "\n".join(f"{n}. {i['text']} (id {i['id']})" for n, i in enumerate(hit, 1)) if hit else "Nothing is due today."
+
+    def _open_items(self, r: dict) -> str:
+        items = self._items(r)
+        if not items:
+            return "No open tasks or reminders."
+        def line(n, i):
+            w = f" - {i['when'][:10]}" + (f" {i['when'][11:16]}" if "T" in i["when"] else "") if i["when"] else ""
+            return f"{n}. [{'reminder' if i['kind'] == 'remind' else 'task'}] {i['text']}{w} (id {i['id']})"
+        return "Open:\n" + "\n".join(line(n, i) for n, i in enumerate(items, 1))
 
     @staticmethod
     def _recall(r: dict) -> str:

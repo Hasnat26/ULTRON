@@ -57,6 +57,12 @@ REGISTRY: dict[str, ToolSpec] = {
     "memory.replace": ToolSpec("memory.replace", 1, {"id": str, "content": str}),
     "memory.list": ToolSpec("memory.list", 1, {}),
     "memory.context": ToolSpec("memory.context", 1, {}),
+    # Stage 1 S2 (charter v1.5): tasks and reminders. origin must be "user"; never sent to a model. "content" so the audit logs only length + sha256.
+    "todo.add": ToolSpec("todo.add", 1, {"content": str, "due": str}),
+    "todo.list": ToolSpec("todo.list", 1, {}),
+    "todo.done": ToolSpec("todo.done", 1, {"id": str}),
+    "remind.add": ToolSpec("remind.add", 1, {"content": str, "at": str}),
+    "remind.cancel": ToolSpec("remind.cancel", 1, {"id": str}),
 }
 
 
@@ -135,3 +141,6 @@ def check_schema(spec: ToolSpec, args: dict[str, Any]) -> None:
             raise Rejected("E_ARGS_OVERSIZE")
     if "app" in args and (not args["app"] or len(args["app"]) > 32):
         raise Rejected("E_SCHEMA_INVALID")
+    for key in ("due", "at"):   # S2: timestamps are short ASCII
+        if key in args and (len(args[key]) > 32 or not args[key].isascii()):
+            raise Rejected("E_SCHEMA_INVALID")

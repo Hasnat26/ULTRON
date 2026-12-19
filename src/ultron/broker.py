@@ -6,6 +6,7 @@ redacted), executors. Standard library only.
 """
 from __future__ import annotations
 
+import datetime
 import os
 import secrets
 import stat
@@ -17,7 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from ultron import broker_audit, broker_computer, broker_memory, broker_paths, broker_registry, broker_taint, broker_tools
+from ultron import broker_audit, broker_computer, broker_memory, broker_paths, broker_registry, broker_taint, broker_todo, broker_tools
 from ultron.broker_registry import Rejected
 
 ENFORCEMENT_POINT = "broker"
@@ -64,6 +65,8 @@ class Broker:
         self._llm_lock = threading.Lock()  # held while a (possibly abandoned) provider call is still running
         self.llm: Any = None  # S1: LlmGateway, built by the service; None = llm.ask denied
         self.memory_dir: Optional[Path] = None  # M-E: runtime\memory (broker-written); None = memory.* denied (E_MEMORY_NOT_CONFIGURED)
+        self.todo_dir: Optional[Path] = None  # Stage 1 S2: runtime\todo (broker-written); None = todo.*/remind.* denied (E_TODO_NOT_CONFIGURED)
+        self.todo_clock: Callable[[], Any] = lambda: datetime.datetime.now().astimezone()  # aware local time; tests inject a fixed one
         self.memory_approvals_dir: Optional[Path] = None  # M-E: runtime\approvals\memory, written by the owner console only
         self._typed: OrderedDict[str, str] = OrderedDict()  # M-E v1.4: per task id, the typed user message of its last answered chat turn; the extractor's only input
         self.audit_chain: Any = None  # DL-061: set by the service to an AuditChain; None = unchained records (tests, legacy)
@@ -129,6 +132,8 @@ class Broker:
             if not self._messages_ok(args["messages"]):
                 return "deny", "E_SCHEMA_INVALID", None
             return "allow", ALLOW, lambda: self._chat_ask(req["task_id"], args["messages"], args["chat"])
+        if spec.name.startswith(("todo.", "remind.")):            # Stage 1 S2, see broker_todo.py
+            return broker_todo.decide(self, spec, req)
         if spec.name.startswith("memory."):                       # M-E: owner-approved memory, see broker_memory.py
             return broker_memory.decide(self, spec, req)
         if spec.name in ("app.open", "folder.open", "system.status", "file.search"):
